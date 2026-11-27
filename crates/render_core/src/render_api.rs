@@ -745,7 +745,7 @@ fn create_instance() -> wgpu::Instance {
 
 fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> Option<wgpu::Adapter> {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: wgpu::PowerPreference::from_env().unwrap_or_else(|| wgpu::PowerPreference::HighPerformance),
         compatible_surface: surface,
         force_fallback_adapter: false,
     }));

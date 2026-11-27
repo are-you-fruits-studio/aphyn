@@ -25,7 +25,11 @@
 //! mesh's AABB, moved by the `GlobalTransform`, must intersect the camera frustum to be drawn into the
 //! view's passes, and a shadow map tile's light frustum to be drawn into that tile (so off-screen
 //! casters keep their shadows). Batched meshes and templates with `skip_frustum_culling` (the
-//! built-in UI ones) are never culled. Nothing is drawn without a camera: the app
+//! built-in UI ones) are never culled. When the material's template sets
+//! `should_use_vertex_batching` (all built-in templates do), its meshes of both kinds are transformed on
+//! the CPU and merged into vertex batches of at most [`MAX_VERTEX_COUNT_PER_BATCH`] vertices, one
+//! draw call per batch; a single mesh over that cap (or a `MeshComponent` whose mesh is not loaded)
+//! is drawn as if batching were off. Nothing is drawn without a camera: the app
 //! renders through the first [`CameraComponent`]. Lit materials are shaded by every
 //! [`StandardLightComponent`] (up to `LIGHTS_COUNT_MAX`); point and spot lights sit at their
 //! transform's position, spot and directional lights point along their local `-Y` axis. Point and spot
@@ -413,8 +417,9 @@
 //!
 //! 1. gathers one item per mesh component of every enabled entity whose material resolves
 //!    (template handle, material, instanced mesh handle or a raw pointer to the
-//!    `BatchedMeshComponent`, `local_to_world`, visibility) and sorts them by `(template, material, instanced
-//!    before batched, mesh)`. Visibility is `in_camera` plus a `shadow_mask` bit per
+//!    `BatchedMeshComponent`, `local_to_world`, visibility) and sorts them by `(template, material, kind,
+//!    mesh)`, kind being instanced, batched, then vertex batched (either source, chosen when the template
+//!    has `should_use_vertex_batching` and the source fits `MAX_VERTEX_COUNT_PER_BATCH`). Visibility is `in_camera` plus a `shadow_mask` bit per
 //!    `ShadowAtlasResource` view (at most `SHADOW_VIEWS_MAX` = 64, so a `u64`), tested with
 //!    `aphyn_math::Frustum`s built from `CurrentRenderingResource::world_to_clip` and each view's
 //!    `world_to_clip` (the globals feature is registered first, so the views are already laid out).
@@ -425,7 +430,13 @@
 //! 3. uploads the frame's geometry: per `(material, mesh)` run the camera-visible instance matrices,
 //!    then, when any item of the run casts, one compacted range per shadow view (kept in
 //!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material the CPU-transformed batched vertices (vertex
-//!    colors are taken as linear and copied as is) into one growing vertex buffer. All ranges of the frame
+//!    colors are taken as linear and copied as is) into one growing vertex buffer; per material the
+//!    vertex-batched items, laid out by `layout_vertex_batches` once for the camera-visible items and,
+//!    when any item casts, once per shadow view (ranges kept in `batch_shadow_ranges`): their vertices
+//!    (the mesh's RAM copy or the component's, CPU-transformed like batched ones) go into a growing
+//!    vertex buffer and their indices, offset to the vertices' absolute position, into a growing index
+//!    buffer, a new batch (an index range in `vertex_batches`) starting whenever the next source would
+//!    push the batch past `MAX_VERTEX_COUNT_PER_BATCH` vertices. All ranges of the frame
 //!    coexist in the buffers, so passes may run in any order,
 //! 4. builds one draw per (template pass, geometry run) whose material has GPU data for that pass;
 //!    a material whose template does not resolve or whose GPU data was never built is skipped and
@@ -446,8 +457,8 @@
 //! repeats the draw once per shadow view with no color target, the atlas as depth, the tile as
 //! viewport, that view's instance range and only that view's caster uniform at group 0 binding 0.
 //! Other passes draw the camera range; empty ranges issue no draw. The caster shader declares no
-//! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Batched draws pass a
-//! one-element identity instance buffer. The batched pointers are only dereferenced inside
+//! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Batched draws and
+//! vertex batches (one indexed draw per batch of the view's range) pass a one-element identity instance buffer. The batched pointers are only dereferenced inside
 //! `add_passes`, while no entity can change; the item vec is cleared before returning.
 //!
 //! #### Built-ins
@@ -460,6 +471,7 @@
 //! composed with `DEPTH_NORMALS` as [`BUILTIN_SHADER_DEPTH_NORMALS`], and `aphyn_render::SKYBOX_GRADIENT_SHADER_WGSL`
 //! as [`BUILTIN_SHADER_SKYBOX_GRADIENT`] with the fullscreen desc (each once), and the opaque,
 //! non-UI templates get a pass with each, at [`RENDER_ORDER_SHADOW`] and [`RENDER_ORDER_DEPTH_PREPASS`].
+//! Every built-in template sets `should_use_vertex_batching` (not yet measured against instancing).
 //! The standard pass and [`depth_normals_template_pass`] share one input-to-binding mapping
 //! (`standard_template_pass`), so the prepass sees the same material data. It needs the `RenderApiResource`, so it runs in `Start`; asset
 //! loading must run after it so material files can reference the built-in keys. A variant whose

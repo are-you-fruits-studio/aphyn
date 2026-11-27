@@ -9,8 +9,8 @@ use aphyn_render::{
     StandardMesh, StandardTexture, StandardVertex, write_buffer_elements_with,
 };
 use aphyn_render_core::{
-    GpuBinding, GpuBlendState, GpuColorWrites, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget, GpuShader,
-    GpuShaderDesc, GpuVertexBuffer, RenderApi,
+    GpuBinding, GpuBlendState, GpuColorWrites, GpuIndexBuffer, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget,
+    GpuShader, GpuShaderDesc, GpuVertexBuffer, RenderApi,
 };
 use aphyn_transform::{GlobalDisableableComponent, GlobalTransform};
 
@@ -21,11 +21,25 @@ use crate::{
     draw_fullscreen, fullscreen_shader_desc, texture_binding,
 };
 
+pub const MAX_VERTEX_COUNT_PER_BATCH: usize = 1 << 20;
+
 #[repr(C, u8)]
 #[derive(Clone)]
 enum ItemMesh {
     Instanced(AssetHandle<StandardMesh>),
     Batched(*const BatchedMeshComponent),
+    VertexBatchedMesh(AssetHandle<StandardMesh>),
+    VertexBatchedComponent(*const BatchedMeshComponent),
+}
+
+impl ItemMesh {
+    fn kind(&self) -> u8 {
+        match self {
+            ItemMesh::Instanced(_) => 0,
+            ItemMesh::Batched(_) => 1,
+            ItemMesh::VertexBatchedMesh(_) | ItemMesh::VertexBatchedComponent(_) => 2,
+        }
+    }
 }
 
 #[repr(C)]
@@ -44,14 +58,34 @@ impl MaterialItem {
     fn instanced_mesh(&self) -> Option<&AssetHandle<StandardMesh>> {
         match &self.mesh {
             ItemMesh::Instanced(mesh) => Some(mesh),
-            ItemMesh::Batched(_) => None,
+            _ => None,
         }
+    }
+
+    fn vertex_batch_source<'a>(
+        &'a self,
+        meshes: Option<&'a AssetStorageResource<StandardMesh>>,
+    ) -> Option<(&'a [StandardVertex], &'a [u32])> {
+        match &self.mesh {
+            ItemMesh::VertexBatchedMesh(mesh) => meshes
+                .and_then(|meshes| meshes.get(mesh))
+                .map(|mesh| (mesh.vertices(), mesh.indices())),
+            ItemMesh::VertexBatchedComponent(batched) => {
+                let batched = unsafe { &**batched };
+                Some((batched.vertices.as_slice(), batched.indices.as_slice()))
+            }
+            _ => None,
+        }
+    }
+
+    fn views_count(&self) -> usize {
+        self.in_camera as usize + self.shadow_mask.count_ones() as usize
     }
 
     fn cmp_sort_key(&self, other: &Self) -> Ordering {
         let mesh_key = |item: &Self| match &item.mesh {
-            ItemMesh::Instanced(mesh) => (0u8, mesh.clone()),
-            ItemMesh::Batched(_) => (1u8, AssetHandle::EMPTY),
+            ItemMesh::Instanced(mesh) | ItemMesh::VertexBatchedMesh(mesh) => (item.mesh.kind(), mesh.clone()),
+            ItemMesh::Batched(_) | ItemMesh::VertexBatchedComponent(_) => (item.mesh.kind(), AssetHandle::EMPTY),
         };
 
         (&self.template, &self.material, mesh_key(self)).cmp(&(&other.template, &other.material, mesh_key(other)))
@@ -72,6 +106,13 @@ enum DrawGeometry {
     Batched {
         vertex_start: u32,
         vertex_count: u32,
+    },
+    VertexBatches {
+        batches_start: u32,
+        batches_count: u32,
+        // per shadow view `(batches_start, batches_count)` in `batch_shadow_ranges`, empty when nothing casts
+        shadow_ranges_start: u32,
+        shadow_ranges_count: u32,
     },
 }
 
@@ -98,6 +139,11 @@ pub struct MaterialRenderFeature {
     instances: FfiOption<StandardInstanceBuffer>,
     identity_instance: FfiOption<StandardInstanceBuffer>,
     batched_vertices: FfiOption<GpuVertexBuffer>,
+    // `(index_start, index_count)` into `batch_indices`
+    vertex_batches: FfiVec<(u32, u32)>,
+    batch_shadow_ranges: FfiVec<(u32, u32)>,
+    batch_vertices: FfiOption<GpuVertexBuffer>,
+    batch_indices: FfiOption<GpuIndexBuffer>,
     transparent_composite: FfiOption<GpuShader>,
 }
 
@@ -151,6 +197,7 @@ impl MaterialRenderFeature {
             });
             let template = templates.and_then(|templates| templates.get(&asset.template));
             let is_culled = template.is_some_and(|template| !template.skip_frustum_culling);
+            let is_vertex_batched = template.is_some_and(|template| template.should_use_vertex_batching);
             let shadow_views = match template.is_some_and(has_shadow_pass) {
                 true => all_shadow_views,
                 false => 0,
@@ -168,19 +215,29 @@ impl MaterialRenderFeature {
             };
 
             if let Some(mesh) = mesh {
-                let bounds = meshes
-                    .and_then(|meshes| meshes.get(&mesh.mesh))
+                let mesh_asset = meshes.and_then(|meshes| meshes.get(&mesh.mesh));
+                let bounds = mesh_asset
                     .filter(|_| is_culled)
                     .map(|asset| asset.aabb().transformed(&local_to_world));
 
                 let (in_camera, shadow_mask) = visibility(bounds, camera.as_ref(), &self.shadow_frusta, shadow_views);
 
                 if in_camera || shadow_mask != 0 {
-                    push(ItemMesh::Instanced(mesh.mesh.clone()), in_camera, shadow_mask);
+                    let fits = mesh_asset.is_some_and(|asset| asset.vertices().len() <= MAX_VERTEX_COUNT_PER_BATCH);
+                    let item_mesh = match is_vertex_batched && fits {
+                        true => ItemMesh::VertexBatchedMesh(mesh.mesh.clone()),
+                        false => ItemMesh::Instanced(mesh.mesh.clone()),
+                    };
+                    push(item_mesh, in_camera, shadow_mask);
                 }
             }
             if let Some(batched) = batched {
-                push(ItemMesh::Batched(batched), true, shadow_views);
+                let fits = batched.vertices.len() as usize <= MAX_VERTEX_COUNT_PER_BATCH;
+                let item_mesh = match is_vertex_batched && fits {
+                    true => ItemMesh::VertexBatchedComponent(batched),
+                    false => ItemMesh::Batched(batched),
+                };
+                push(item_mesh, true, shadow_views);
             }
         }
 
@@ -199,11 +256,13 @@ impl MaterialRenderFeature {
         }
     }
 
-    fn upload_geometry(&mut self, render_api: &RenderApiResource) {
+    fn upload_geometry(&mut self, render_api: &RenderApiResource, meshes: Option<&AssetStorageResource<StandardMesh>>) {
         let core = render_api.core();
         self.geometry.clear();
 
         self.shadow_ranges.clear();
+        self.vertex_batches.clear();
+        self.batch_shadow_ranges.clear();
         let views_count = self.shadow_frusta.len() as u32;
 
         let instance_count = self
@@ -216,10 +275,19 @@ impl MaterialRenderFeature {
             .items
             .iter()
             .map(|item| match item.mesh {
-                ItemMesh::Instanced(_) => 0,
                 ItemMesh::Batched(batched) => unsafe { (*batched).indices.len() as usize },
+                _ => 0,
             })
             .sum::<usize>();
+        let (batch_vertex_count, batch_index_count) = self.items.iter().fold((0, 0), |(vertex_count, index_count), item| match item
+            .vertex_batch_source(meshes)
+        {
+            Some((vertices, indices)) => (
+                vertex_count + vertices.len() * item.views_count(),
+                index_count + indices.len() * item.views_count(),
+            ),
+            None => (vertex_count, index_count),
+        });
 
         let instance_capacity = self.instances.as_ref().map_or(0, StandardInstanceBuffer::len);
         if instance_capacity < instance_count {
@@ -233,6 +301,19 @@ impl MaterialRenderFeature {
                 FfiOption::Some(core.create_vertex_buffer(Some("batched vertices"), len, StandardVertex::desc()));
         }
 
+        let batch_vertex_capacity = self.batch_vertices.as_ref().map_or(0, GpuVertexBuffer::len);
+        if batch_vertex_capacity < batch_vertex_count {
+            let len = batch_vertex_count.max(batch_vertex_capacity * 2).max(1024);
+            self.batch_vertices =
+                FfiOption::Some(core.create_vertex_buffer(Some("vertex batches vertices"), len, StandardVertex::desc()));
+        }
+
+        let batch_index_capacity = self.batch_indices.as_ref().map_or(0, GpuIndexBuffer::len);
+        if batch_index_capacity < batch_index_count {
+            let len = batch_index_count.max(batch_index_capacity * 2).max(1024);
+            self.batch_indices = FfiOption::Some(core.create_index_buffer(Some("vertex batches indices"), len));
+        }
+
         if self.identity_instance.is_none() {
             let identity = render_api.create_instance_buffer(1);
             render_api.write_instances(&identity, 0, &[Mat4::IDENTITY]);
@@ -241,10 +322,12 @@ impl MaterialRenderFeature {
 
         let mut instance_start = 0;
         let mut vertex_start = 0;
+        let mut batch_cursor = BatchCursor::default();
         let mut index = 0;
 
         for chunk in self.items.chunk_by(|a, b| a.material == b.material) {
-            let batched_start = chunk.partition_point(|item| item.instanced_mesh().is_some());
+            let batched_start = chunk.partition_point(|item| item.mesh.kind() < 1);
+            let vertex_batched_start = chunk.partition_point(|item| item.mesh.kind() < 2);
 
             for instances in chunk[..batched_start].chunk_by(|a, b| a.instanced_mesh() == b.instanced_mesh()) {
                 let camera_start = instance_start;
@@ -291,7 +374,7 @@ impl MaterialRenderFeature {
                 index += instances.len();
             }
 
-            let batched = &chunk[batched_start..];
+            let batched = &chunk[batched_start..vertex_batched_start];
 
             if !batched.is_empty() {
                 let start = vertex_start;
@@ -316,6 +399,57 @@ impl MaterialRenderFeature {
                 ));
 
                 index += batched.len();
+            }
+
+            let vertex_batched = &chunk[vertex_batched_start..];
+
+            if !vertex_batched.is_empty() {
+                let mut write = |vertices: &[StandardVertex], indices: &[u32], local_to_world: &Mat4<f32>, cursor: BatchCursor| {
+                    if let (FfiOption::Some(vertex_buffer), FfiOption::Some(index_buffer)) =
+                        (&self.batch_vertices, &self.batch_indices)
+                    {
+                        write_buffer_elements_with(core, vertex_buffer, cursor.vertex, vertices.len(), |i| {
+                            transform_vertex(vertices[i], local_to_world)
+                        });
+                        write_buffer_elements_with(core, index_buffer, cursor.index, indices.len(), |i| {
+                            indices[i] + cursor.vertex as u32
+                        });
+                    }
+                };
+
+                let (batches_start, batches_count) = layout_vertex_batches(
+                    &mut self.vertex_batches,
+                    &mut batch_cursor,
+                    vertex_batch_sources(vertex_batched, meshes, |item| item.in_camera),
+                    &mut write,
+                );
+
+                let shadow_ranges_start = self.batch_shadow_ranges.len() as u32;
+                let casts = vertex_batched.iter().any(|item| item.shadow_mask != 0);
+                let shadow_ranges_count = if casts { views_count } else { 0 };
+
+                for view in 0..shadow_ranges_count {
+                    let range = layout_vertex_batches(
+                        &mut self.vertex_batches,
+                        &mut batch_cursor,
+                        vertex_batch_sources(vertex_batched, meshes, move |item| item.shadow_mask & (1 << view) != 0),
+                        &mut write,
+                    );
+                    self.batch_shadow_ranges.push(range);
+                }
+
+                self.geometry.push((
+                    index as u32,
+                    (index + vertex_batched.len()) as u32,
+                    DrawGeometry::VertexBatches {
+                        batches_start,
+                        batches_count,
+                        shadow_ranges_start,
+                        shadow_ranges_count,
+                    },
+                ));
+
+                index += vertex_batched.len();
             }
         }
     }
@@ -590,6 +724,43 @@ impl MaterialRenderFeature {
                             0..1,
                         );
                     }
+                    DrawGeometry::VertexBatches {
+                        batches_start,
+                        batches_count,
+                        shadow_ranges_start,
+                        shadow_ranges_count,
+                    } => {
+                        let (FfiOption::Some(vertices), FfiOption::Some(indices), FfiOption::Some(identity)) =
+                            (&self.batch_vertices, &self.batch_indices, &self.identity_instance)
+                        else {
+                            continue;
+                        };
+
+                        let (batches_start, batches_count) = match is_shadow {
+                            false => (*batches_start, *batches_count),
+                            true if (view_index as u32) < *shadow_ranges_count => {
+                                self.batch_shadow_ranges[(*shadow_ranges_start + view_index as u32) as u64]
+                            }
+                            true => (0, 0),
+                        };
+
+                        let vertex_buffers = [vertices, identity.buffer()];
+                        let pass = pass(&vertex_buffers);
+                        let batches =
+                            &self.vertex_batches.as_slice()[batches_start as usize..(batches_start + batches_count) as usize];
+                        for &(index_start, index_count) in batches {
+                            if index_count == 0 {
+                                continue;
+                            }
+
+                            core.draw_indexed(
+                                &pass,
+                                indices,
+                                index_start as usize..(index_start + index_count) as usize,
+                                0..1,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -705,22 +876,70 @@ fn write_batched_mesh(
     let count = indices.len().min(buffer.len().saturating_sub(start));
 
     write_buffer_elements_with(core, buffer, start, count, |i| {
-        let mut vertex = batched_mesh.vertices[indices[i] as u64];
-
-        vertex.position = local_to_world
-            .mul_with_projection(Vec3::from_array(vertex.position))
-            .into_array();
-        vertex.normal = local_to_world
-            .mul_with_projection_as_dir(Vec3::from_array(vertex.normal))
-            .into_array();
-        let [tx, ty, tz, handedness] = vertex.tangent;
-        let [tx, ty, tz] = local_to_world.mul_with_projection_as_dir(Vec3::new(tx, ty, tz)).into_array();
-        vertex.tangent = [tx, ty, tz, handedness];
-
-        vertex
+        transform_vertex(batched_mesh.vertices[indices[i] as u64], local_to_world)
     });
 
     count
+}
+
+fn transform_vertex(mut vertex: StandardVertex, local_to_world: &Mat4<f32>) -> StandardVertex {
+    vertex.position = local_to_world
+        .mul_with_projection(Vec3::from_array(vertex.position))
+        .into_array();
+    vertex.normal = local_to_world
+        .mul_with_projection_as_dir(Vec3::from_array(vertex.normal))
+        .into_array();
+    let [tx, ty, tz, handedness] = vertex.tangent;
+    let [tx, ty, tz] = local_to_world.mul_with_projection_as_dir(Vec3::new(tx, ty, tz)).into_array();
+    vertex.tangent = [tx, ty, tz, handedness];
+
+    vertex
+}
+
+#[derive(Default, Clone, Copy)]
+struct BatchCursor {
+    vertex: usize,
+    index: usize,
+}
+
+fn vertex_batch_sources<'a>(
+    items: &'a [MaterialItem],
+    meshes: Option<&'a AssetStorageResource<StandardMesh>>,
+    is_visible: impl Fn(&MaterialItem) -> bool + 'a,
+) -> impl Iterator<Item = (&'a [StandardVertex], &'a [u32], &'a Mat4<f32>)> + 'a {
+    items.iter().filter(move |item| is_visible(item)).filter_map(move |item| {
+        item.vertex_batch_source(meshes)
+            .map(|(vertices, indices)| (vertices, indices, &item.local_to_world))
+    })
+}
+
+// packs the sources into `batches` of at most `MAX_VERTEX_COUNT_PER_BATCH` vertices, returns `(batches_start, batches_count)`
+fn layout_vertex_batches<'a>(
+    batches: &mut FfiVec<(u32, u32)>,
+    cursor: &mut BatchCursor,
+    sources: impl Iterator<Item = (&'a [StandardVertex], &'a [u32], &'a Mat4<f32>)>,
+    write: &mut impl FnMut(&[StandardVertex], &[u32], &Mat4<f32>, BatchCursor),
+) -> (u32, u32) {
+    let batches_start = batches.len() as u32;
+    let mut batch_vertex_count = 0;
+
+    for (vertices, indices, local_to_world) in sources {
+        let is_first = batches.len() as u32 == batches_start;
+        if is_first || batch_vertex_count + vertices.len() > MAX_VERTEX_COUNT_PER_BATCH {
+            batches.push((cursor.index as u32, 0));
+            batch_vertex_count = 0;
+        }
+
+        write(vertices, indices, local_to_world, *cursor);
+
+        let last = batches.len() - 1;
+        batches[last].1 += indices.len() as u32;
+        batch_vertex_count += vertices.len();
+        cursor.vertex += vertices.len();
+        cursor.index += indices.len();
+    }
+
+    (batches_start, batches.len() as u32 - batches_start)
 }
 
 impl RenderFeature for MaterialRenderFeature {
@@ -734,7 +953,7 @@ impl RenderFeature for MaterialRenderFeature {
 
         if let Some(render_api) = &render_api {
             Self::upload_material_changes(&mut res, &self.items, render_api);
-            self.upload_geometry(render_api);
+            self.upload_geometry(render_api, res.get::<AssetStorageResource<StandardMesh>>());
         } else {
             self.geometry.clear();
         }
@@ -938,6 +1157,71 @@ mod tests {
 
         assert_eq!(feature.items().len(), 2);
         assert!(feature.items().iter().all(|item| item.in_camera));
+    }
+
+    #[test]
+    fn items_sort_vertex_batched_last() {
+        let b = &BatchedMeshComponent::default();
+        let mut items = [item(0, 1, None, b), item(0, 1, Some(3), b), item(0, 1, Some(2), b)];
+        items[0].mesh = ItemMesh::VertexBatchedComponent(b);
+        items[2].mesh = ItemMesh::VertexBatchedMesh(handle(2));
+
+        items.sort_unstable_by(MaterialItem::cmp_sort_key);
+
+        let kinds: Vec<_> = items.iter().map(|item| item.mesh.kind()).collect();
+        assert_eq!(kinds, [0, 2, 2]);
+    }
+
+    #[test]
+    fn vertex_batches_are_capped() {
+        let vertices = vec![StandardVertex::default(); MAX_VERTEX_COUNT_PER_BATCH / 2];
+        let indices = [0u32, 1, 2];
+        let matrix = Mat4::IDENTITY;
+        let sources = || std::iter::repeat_n((vertices.as_slice(), indices.as_slice(), &matrix), 5);
+
+        let mut batches = FfiVec::new();
+        let mut cursor = BatchCursor::default();
+        let mut written = Vec::new();
+        let range = layout_vertex_batches(&mut batches, &mut cursor, sources(), &mut |_, _, _, at: BatchCursor| {
+            written.push((at.vertex, at.index))
+        });
+
+        assert_eq!(range, (0, 3));
+        assert_eq!(batches.as_slice(), [(0, 6), (6, 6), (12, 3)]);
+        assert_eq!(written[1], (MAX_VERTEX_COUNT_PER_BATCH / 2, 3));
+        assert_eq!((cursor.vertex, cursor.index), (MAX_VERTEX_COUNT_PER_BATCH / 2 * 5, 15));
+
+        let range = layout_vertex_batches(&mut batches, &mut cursor, std::iter::empty(), &mut |_, _, _, _| {});
+        assert_eq!(range, (3, 0));
+    }
+
+    #[test]
+    fn batching_templates_gather_vertex_batched_items() {
+        let mut templates = AssetStorageResource::<MaterialTemplate>::new();
+        let template = templates.insert(MaterialTemplate {
+            should_use_vertex_batching: true,
+            ..Default::default()
+        });
+        let mut materials = AssetStorageResource::<Material>::new();
+        let material = materials.insert(Material::new(template, MaterialData::new()));
+
+        let mut world = WorldData::default();
+        {
+            let mut data = world.as_mut();
+            let mut resources = data.resources_mut();
+            resources.insert(templates);
+            resources.insert(materials);
+        }
+        spawn(&mut world, material, true, true);
+
+        let mut feature = MaterialRenderFeature::default();
+        let (res, entities, _) = world.as_mut().into_tuple_mut();
+        feature.gather(&res, &entities);
+
+        // the unloaded mesh can't be batched, so it stays instanced
+        let kinds: Vec<_> = feature.items().iter().map(|item| item.mesh.kind()).collect();
+        assert_eq!(kinds, [0, 2]);
+        assert!(matches!(feature.items()[1].mesh, ItemMesh::VertexBatchedComponent(_)));
     }
 
     #[test]

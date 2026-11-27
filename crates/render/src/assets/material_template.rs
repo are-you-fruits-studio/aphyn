@@ -81,6 +81,7 @@ pub struct MaterialTemplate {
     pub inputs: FfiIndexMap<FfiString, MaterialInput>,
     pub passes: FfiVec<MaterialTemplatePass>,
     pub skip_frustum_culling: bool,
+    pub should_use_vertex_batching: bool,
 }
 
 impl MaterialTemplate {

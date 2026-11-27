@@ -20,8 +20,9 @@
 //!
 //! Turn a vertex list and a `u32` index list into a [`StandardMesh`] that lives in GPU memory.
 //! The mesh also keeps the local-space [`Aabb`](aphyn_math::Aabb) of its vertex positions
-//! ([`aabb`](StandardMesh::aabb), a zero box at the origin for an empty mesh), which frustum culling uses.
-//! Most code reaches the resource through the world it is running in:
+//! ([`aabb`](StandardMesh::aabb), a zero box at the origin for an empty mesh), which frustum culling uses,
+//! and a RAM copy of its vertices and indices ([`vertices`](StandardMesh::vertices),
+//! [`indices`](StandardMesh::indices)), which CPU vertex batching reads. Most code reaches the resource through the world it is running in:
 //!
 //! ```ignore
 //! use aphyn_render::{RenderApiResource, StandardVertex};
@@ -118,7 +119,11 @@
 //! [`MaterialTextureBinding`] binds a texture input's texture and optionally its sampler. Group 0
 //! belongs to the engine (camera, lights and shadows, see [`StandardGlobalBindings`]); material inputs use
 //! groups 1 and up. `skip_frustum_culling` (default `false`) draws the template's meshes without
-//! frustum culling, for geometry that is not in world space (the built-in UI templates set it):
+//! frustum culling, for geometry that is not in world space (the built-in UI templates set it).
+//! `should_use_vertex_batching` (default `false`, set by every built-in template) makes
+//! `aphyn_render_features` merge the template's meshes per material into CPU-transformed vertex
+//! batches drawn with one call each, instead of instanced draws; its passes then see an identity instance matrix
+//! and world-space vertices:
 //!
 //! ```
 //! use aphyn_asset_storage::AssetHandle;
@@ -446,7 +451,7 @@
 //!
 //! The asset types hold core handles directly in `#[repr(C)]` fields and expose them through
 //! accessors: [`StandardTexture`] its texture and sampler, [`StandardMesh`] its vertex and index
-//! buffers, index count and the AABB computed once in `new` (not serialized), [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
+//! buffers, index count, the RAM copy of its vertices and indices and the AABB computed once in `new` (not serialized), [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
 //! its uniform and lights buffers, [`Shader`] its `GpuShader`, and [`ComputeShader`] its
 //! `GpuComputeShader`. Meshes, textures and both shader kinds keep their optional asset metadata so the
 //! asset can be saved back.

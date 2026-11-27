@@ -1,4 +1,4 @@
-use aphyn_ffi::{FfiOption, FfiString};
+use aphyn_ffi::{FfiOption, FfiString, FfiVec};
 use aphyn_math::{Aabb, Vec3};
 use aphyn_reflection::*;
 use aphyn_render_core::{
@@ -59,7 +59,9 @@ pub struct StandardMeshAssetMetadata {
 pub struct StandardMesh {
     vertex_buffer: GpuVertexBuffer,
     index_buffer: GpuIndexBuffer,
-    indices_count: usize,
+    // todo: optimize the RAM copy (e.g. drop it for meshes that are never vertex batched or never crate the copy if a flag is set)
+    vertices: FfiVec<StandardVertex>,
+    indices: FfiVec<u32>,
     aabb: Aabb,
     meta: FfiOption<StandardMeshAssetMetadata>,
 }
@@ -87,7 +89,8 @@ impl StandardMesh {
         Self {
             vertex_buffer,
             index_buffer,
-            indices_count: indices.len(),
+            vertices: vertices.to_vec().into(),
+            indices: indices.to_vec().into(),
             aabb,
             meta: meta.into(),
         }
@@ -105,8 +108,16 @@ impl StandardMesh {
         &self.index_buffer
     }
 
+    pub fn vertices(&self) -> &[StandardVertex] {
+        &self.vertices
+    }
+
+    pub fn indices(&self) -> &[u32] {
+        &self.indices
+    }
+
     pub fn indices_count(&self) -> usize {
-        self.indices_count
+        self.indices.len() as usize
     }
 
     pub fn aabb(&self) -> Aabb {
