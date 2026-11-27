@@ -1,5 +1,5 @@
 use aphyn_ffi::FfiVec;
-use aphyn_render_core::{GpuUniformStorageBuffer, GpuVertexBuffer, RenderApi};
+use aphyn_render_core::{GpuBufferWriter, GpuUniformStorageBuffer, GpuVertexBuffer, RenderApi};
 use aphyn_utils::mem::AllBitsInit;
 
 pub use aphyn_render_core::{GpuVertexBufferLayout, GpuVertexBufferLayoutEntry, GpuVertexBufferLayoutEntryTy, GpuVertexStepMode};
@@ -310,7 +310,7 @@ impl_gpu_vertex_value! {
 
 pub struct TypedVertexWriter<'a> {
     index: usize,
-    data: &'a mut [u8],
+    data: GpuBufferWriter<'a>,
     layout: &'a GpuVertexBufferLayout,
 }
 
@@ -328,7 +328,7 @@ impl TypedVertexWriter<'_> {
             return false;
         }
 
-        self.data[entry.offset..(entry.offset + entry.ty.gpu_size())].copy_from_slice(aphyn_utils::mem::as_bytes(&value));
+        self.data.write_at(entry.offset, aphyn_utils::mem::as_bytes(&value));
 
         true
     }
@@ -355,8 +355,8 @@ impl TypedVertexBuffer {
             return;
         }
 
-        core.write_vertex_buffer_with(&self.buffer, start * stride, count * stride, |view| {
-            for (i, chunk) in view.chunks_exact_mut(stride).enumerate() {
+        core.write_vertex_buffer_with(&self.buffer, start * stride, count * stride, |mut view| {
+            for (i, mut chunk) in view.chunks_exact(stride).enumerate() {
                 // staging memory is not zeroed, and unset attributes must not leak garbage
                 chunk.fill(0);
 

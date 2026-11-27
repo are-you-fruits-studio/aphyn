@@ -65,3 +65,27 @@ The same applies for color, roughness, metallic, ao.
 Simple cpu vertex batching.
 
 When rendering instanced geometry (and it is always instanced (when not batched ui) for materials), don't write and draw-with temp instance buffer, write and deaw-with a temp vertex buffer with all the vertex*instance entries inside them.
+
+## Idea of gpu-based batching
+
+All StandardMeshes are stored in a single GpuVertexBuffer and a single GpuIndexBuffer. They all store their offset and size into shared Gpu index buffer and gpu vertex buffer.
+StandardMeshes can be loaded - they just append to the shared buffers.
+StandardMeshes can be unloaded. When a StandardMesh is destroyed, the "freed" regions are remembered into a cpu buffer.
+Before rendering, a compute shader is scheduled for some of the meshes (not all - we can distribute the work among frames). The compute shader copies the copy regions that overlap into a separate temp buffer on pass 1. On pass 2 the shader copies everything from a temp buffer to it's final place as well as it copies the shifted elements to their final place. The triangles rate is limited by a rust constant.
+
+Each frame the cpu iterates through materials and stores their instances into a FrameInstanceBuffer. The instances of the same material are located closer to each other (it's already done in gathering render passes from render features and sorting them).
+(Everything below is executed after gathering and sorting passes registered by RenderFeatures).
+Each frame a cpu forms a list of virtual "draw calls". It decides what instances are batched together and what are not. It forms 2 lists: Vec<BatchRequest> each being BatchRequest { src_mesh_vertex_buffer_offset: u32, dst_batch_vertex_buffer_offset: u32, vertex_copy_size: u32, src_mesh_index_buffer_offset: u32, dst_batch_index_buffer_offset: u32, index_copy_size: u32, base_vertex_index: u32 } and a Vec<VirtualDrawCall> with each being either VirtualDrawCall::Instanced { mesh_buffer_offset: u32, mesh_buffer_size: u32, instance_buffer_offset: u32, instance_buffer_size: u32 } or VirtualDrawCall::Batched { batch_buffer_index_offset: u32, batch_buffer_index_count: u32 }.
+
+BatchRequest storage buffer also has a uniform buffer that stores the amount of storage buffer entries.
+
+Cpu BatchedMeshComponent can also participate there - the cpu just executes "its own BatchRequest entries" and appeands to the VirtualDrawCall entries.
+
+BatchRequest entries are passed to gpu using a storage buffer. The entries are ordered by dst_batch_buffer_offset. To find its BatchRequest storage buffer entry, the shader uses binary search: it starts in the middle entry, checks whether shader index is in BatchRequest bounds - if in bounds, execute copying, otherwise - execute the next step of the binary search. A single shader invocation copies both: a single vertex and a single index (but still checks whether it is not out-of bounds, so sometimes the shader invocation results in only copying a vertex and skipping the index copying or vice versa).
+
+The gpu is then dispatched:
+- A 2-pass compute shader "defragments" a part of the shared mesh buffer (both index buffer and vertex buffer).
+- A single compute shader pass that executes the BatchRequest commands and copies data from the mesh buffer into the batch buffer.
+    - Every shader invocation copies a single vertex and a single index from src_mesh_buffer to a single vertex and a single index of dst_batch_buffer.
+- a single draw call for every batch
+- a single draw call for every instanced draw
