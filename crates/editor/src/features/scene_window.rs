@@ -20,7 +20,6 @@ use crate::{
 const MOVE_SPEED: f32 = 5.0;
 const LOOK_SENSITIVITY: f32 = 0.004;
 const PITCH_LIMIT: f32 = 89.0_f32.to_radians();
-const CLEAR_COLOR: [f32; 4] = [0.05, 0.05, 0.05, 1.0];
 const FOCUS_DISTANCE_SCALE: f32 = 3.0;
 const FOCUS_MIN_DISTANCE: f32 = 2.0;
 
@@ -374,11 +373,9 @@ pub fn render_simulated_view(
 
     material_c.material = material_handle.clone();
 
-    let target = textures.get(texture_handle).unwrap().clone();
-
-    clear_color_target(render_api, Some("clear scene view"), &target, CLEAR_COLOR);
-
     return_if_not!(Some(camera) = camera);
+
+    let target = textures.get(texture_handle).unwrap().clone();
 
     render.render_view(
         data,

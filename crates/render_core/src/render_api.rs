@@ -1239,64 +1239,76 @@ impl RenderApiInner {
         })
     }
 
-    fn clear_color_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, color: [f32; 4]) -> bool {
-        if texture.format == GpuTextureFormat::Depth32Float {
+    fn clear_textures(&self, label: Option<&str>, colors: &[GpuClearColor], depth: Option<&GpuClearDepth>) -> bool {
+        if colors.len() > MAX_CLEAR_COLORS || (colors.is_empty() && depth.is_none()) {
             return false;
         }
 
-        self.clear_texture_resource(texture, mip_level, |encoder, view| {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label.unwrap_or("aphyn clear pass")),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: GpuPassOps::Clear(color).to_wgpu(),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                ..Default::default()
-            });
-        })
-    }
-
-    fn clear_depth_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, depth: f32) -> bool {
-        if texture.format != GpuTextureFormat::Depth32Float {
+        let is_depth_valid = depth.is_none_or(|depth| depth.texture.format == GpuTextureFormat::Depth32Float);
+        if !is_depth_valid
+            || colors
+                .iter()
+                .any(|color| color.texture.format == GpuTextureFormat::Depth32Float)
+        {
             return false;
         }
 
-        self.clear_texture_resource(texture, mip_level, |encoder, view| {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label.unwrap_or("aphyn clear pass")),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: GpuPassOps::Clear(depth).to_wgpu(),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-        })
-    }
+        let mip_size = |texture: &GpuTexture, mip_level: usize| texture.size.map(|x| (x >> mip_level).max(1));
+        let mut sizes = colors
+            .iter()
+            .map(|color| mip_size(color.texture, color.mip_level))
+            .chain(depth.map(|depth| mip_size(depth.texture, depth.mip_level)));
+        let first_size = sizes.next();
+        if sizes.any(|size| Some(size) != first_size) {
+            return false;
+        }
 
-    fn clear_texture_resource(
-        &self,
-        texture: &GpuTexture,
-        mip_level: usize,
-        begin_pass: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
-    ) -> bool {
         let Self { device, queue, .. } = self;
 
         let state = self.state.lock().unwrap();
 
-        let Some(texture) = state.resources.textures.get(texture.id) else {
+        let view = |texture: &GpuTexture, mip_level: usize| {
+            state
+                .resources
+                .textures
+                .get(texture.id)
+                .and_then(|texture| texture.mip_views().get(mip_level))
+        };
+
+        let Some(color_attachments) = colors
+            .iter()
+            .map(|color| {
+                Some(Some(wgpu::RenderPassColorAttachment {
+                    view: view(color.texture, color.mip_level)?,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: GpuPassOps::Clear(color.color).to_wgpu(),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                }))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
             return false;
         };
-        let Some(view) = texture.mip_views().get(mip_level) else {
-            return false;
+
+        let depth_stencil_attachment = match depth {
+            Some(depth) => {
+                let Some(view) = view(depth.texture, depth.mip_level) else {
+                    return false;
+                };
+
+                Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: GpuPassOps::Clear(depth.depth).to_wgpu(),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                })
+            }
+            None => None,
         };
 
         device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -1305,12 +1317,17 @@ impl RenderApiInner {
             label: Some("aphyn clear encoder"),
         });
 
-        begin_pass(&mut encoder, view);
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label.unwrap_or("aphyn clear pass")),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment,
+            ..Default::default()
+        });
 
         queue.submit([encoder.finish()]);
 
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
-            println!("failed to clear texture: {err}");
+            println!("failed to clear textures: {err}");
             return false;
         }
 
@@ -1992,19 +2009,11 @@ struct RenderApiVTable {
         instances: FfiRange,
     ) -> bool,
     dispatch_fn: unsafe extern "C-unwind" fn(this: *const c_void, pass: FfiComputePass<'_>) -> bool,
-    clear_color_texture_fn: unsafe extern "C-unwind" fn(
+    clear_textures_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
         label: FfiOption<FfiStrSliceRef<'_>>,
-        texture: &GpuTexture,
-        mip_level: usize,
-        color: FfiArray<f32, 4>,
-    ) -> bool,
-    clear_depth_texture_fn: unsafe extern "C-unwind" fn(
-        this: *const c_void,
-        label: FfiOption<FfiStrSliceRef<'_>>,
-        texture: &GpuTexture,
-        mip_level: usize,
-        depth: f32,
+        colors: FfiSliceRef<'_, GpuClearColor<'_>>,
+        depth: Option<&GpuClearDepth<'_>>,
     ) -> bool,
     copy_texture_fn: unsafe extern "C-unwind" fn(this: *const c_void, src: &GpuTexture, dst: &GpuTexture) -> bool,
     read_texture_fn:
@@ -2170,23 +2179,13 @@ impl RenderApi {
         unsafe extern "C-unwind" fn ffi_dispatch(this: *const c_void, pass: FfiComputePass<'_>) -> bool {
             unsafe { inner_ref(this) }.dispatch(pass)
         }
-        unsafe extern "C-unwind" fn ffi_clear_color_texture(
+        unsafe extern "C-unwind" fn ffi_clear_textures(
             this: *const c_void,
             label: FfiOption<FfiStrSliceRef<'_>>,
-            texture: &GpuTexture,
-            mip_level: usize,
-            color: FfiArray<f32, 4>,
+            colors: FfiSliceRef<'_, GpuClearColor<'_>>,
+            depth: Option<&GpuClearDepth<'_>>,
         ) -> bool {
-            unsafe { inner_ref(this) }.clear_color_texture(label_from_ffi(label), texture, mip_level, color.0)
-        }
-        unsafe extern "C-unwind" fn ffi_clear_depth_texture(
-            this: *const c_void,
-            label: FfiOption<FfiStrSliceRef<'_>>,
-            texture: &GpuTexture,
-            mip_level: usize,
-            depth: f32,
-        ) -> bool {
-            unsafe { inner_ref(this) }.clear_depth_texture(label_from_ffi(label), texture, mip_level, depth)
+            unsafe { inner_ref(this) }.clear_textures(label_from_ffi(label), colors.into_slice(), depth)
         }
         unsafe extern "C-unwind" fn ffi_copy_texture(this: *const c_void, src: &GpuTexture, dst: &GpuTexture) -> bool {
             unsafe { inner_ref(this) }.copy_texture(src, dst)
@@ -2227,8 +2226,7 @@ impl RenderApi {
                 draw_indexed_fn: ffi_draw_indexed,
                 draw_to_surface_fn: ffi_draw_to_surface,
                 dispatch_fn: ffi_dispatch,
-                clear_color_texture_fn: ffi_clear_color_texture,
-                clear_depth_texture_fn: ffi_clear_depth_texture,
+                clear_textures_fn: ffi_clear_textures,
                 copy_texture_fn: ffi_copy_texture,
                 read_texture_fn: ffi_read_texture,
                 read_buffer_fn: ffi_read_buffer,
@@ -2410,12 +2408,32 @@ impl RenderApi {
         unsafe { (self.vtable.dispatch_fn)(self.data.get(), pass) }
     }
 
+    pub fn clear_textures(&self, label: Option<&str>, colors: &[GpuClearColor], depth: Option<&GpuClearDepth>) -> bool {
+        unsafe { (self.vtable.clear_textures_fn)(self.data.get(), label_to_ffi(label), FfiSliceRef::from_slice(colors), depth) }
+    }
+
     pub fn clear_color_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, color: [f32; 4]) -> bool {
-        unsafe { (self.vtable.clear_color_texture_fn)(self.data.get(), label_to_ffi(label), texture, mip_level, FfiArray(color)) }
+        self.clear_textures(
+            label,
+            &[GpuClearColor {
+                texture,
+                mip_level,
+                color,
+            }],
+            None,
+        )
     }
 
     pub fn clear_depth_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, depth: f32) -> bool {
-        unsafe { (self.vtable.clear_depth_texture_fn)(self.data.get(), label_to_ffi(label), texture, mip_level, depth) }
+        self.clear_textures(
+            label,
+            &[],
+            Some(&GpuClearDepth {
+                texture,
+                mip_level,
+                depth,
+            }),
+        )
     }
 
     pub fn copy_texture(&self, src: &GpuTexture, dst: &GpuTexture) -> bool {
@@ -2885,6 +2903,21 @@ pub struct GpuRenderPassDepth<'a> {
     pub ops: GpuPassOps<f32>,
 }
 
+pub const MAX_CLEAR_COLORS: usize = 8;
+
+#[repr(C)]
+pub struct GpuClearColor<'a> {
+    pub texture: &'a GpuTexture,
+    pub mip_level: usize,
+    pub color: [f32; 4],
+}
+#[repr(C)]
+pub struct GpuClearDepth<'a> {
+    pub texture: &'a GpuTexture,
+    pub mip_level: usize,
+    pub depth: f32,
+}
+
 #[repr(C)]
 #[derive(Clone)]
 pub struct GpuTexture {
@@ -3221,6 +3254,70 @@ mod tests {
         let pixels = read_texture_rgba8(&api, &texture, 0);
 
         assert_eq!(pixels, [255, 0, 255, 0].repeat(16));
+    }
+
+    #[test]
+    fn clears_several_textures_in_one_pass() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let a = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let b = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+
+        assert!(api.clear_textures(
+            None,
+            &[
+                GpuClearColor {
+                    texture: &a,
+                    mip_level: 0,
+                    color: [1.0, 0.0, 1.0, 0.0],
+                },
+                GpuClearColor {
+                    texture: &b,
+                    mip_level: 0,
+                    color: [0.0, 1.0, 0.0, 1.0],
+                },
+            ],
+            Some(&GpuClearDepth {
+                texture: &depth,
+                mip_level: 0,
+                depth: 0.0,
+            }),
+        ));
+
+        assert_eq!(read_texture_rgba8(&api, &a, 0), [255, 0, 255, 0].repeat(16));
+        assert_eq!(read_texture_rgba8(&api, &b, 0), [0, 255, 0, 255].repeat(16));
+    }
+
+    #[test]
+    fn rejects_invalid_combined_clears() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let color = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
+        let small = api.create_texture(None, [2, 2], GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let clear_color = |texture, mip_level| GpuClearColor {
+            texture,
+            mip_level,
+            color: [0.0; 4],
+        };
+        let clear_depth = |texture| GpuClearDepth {
+            texture,
+            mip_level: 0,
+            depth: 0.0,
+        };
+
+        assert!(!api.clear_textures(None, &[], None));
+        assert!(!api.clear_textures(None, &[clear_color(&color, 0), clear_color(&small, 0)], None));
+        assert!(!api.clear_textures(None, &[clear_color(&depth, 0)], None));
+        assert!(!api.clear_textures(None, &[], Some(&clear_depth(&color))));
+        assert!(!api.clear_textures(None, &[clear_color(&color, 2)], None));
+        assert!(api.clear_textures(None, &[clear_color(&color, 1), clear_color(&small, 0)], None));
+        assert!(!api.clear_textures(None, &[clear_color(&color, 1)], Some(&clear_depth(&depth))));
     }
 
     #[test]

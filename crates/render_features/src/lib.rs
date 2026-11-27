@@ -293,7 +293,7 @@
 //! with the [`ScreenSpaceResource`] depth range, `CurrentRenderingResource::ambient_light` when set,
 //! else the [`AmbientLightResource`] color, else zero), and replaces [`DepthTextureResource`],
 //! [`SceneNormalsTextureResource`] and [`TransparentTargetResource`] when their size differs from the
-//! target. Its pass at [`RENDER_ORDER_PREPARE`] clears all three (depth, like the shadow atlas, to 0: depth is reversed, 1 is
+//! target. Its pass at [`RENDER_ORDER_PREPARE`] clears all three in one `clear_textures` pass (depth, like the shadow atlas, to 0: depth is reversed, 1 is
 //! near and 0 is far, so every engine shader tests with `GreaterEqual`). The uploads are queued writes that land at the next
 //! submit, which is before any draw. Lights are uploaded directional first; the uniform's
 //! `directional_lights_count` marks where the clustered (point and spot) lights start. The uniform

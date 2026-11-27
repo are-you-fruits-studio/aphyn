@@ -61,8 +61,11 @@
 //! Sampling a level that the same pass renders into fails, as does any mip level out of range.
 //! [`GpuTexture::mip_level_count`] returns the number of levels.
 //!
-//! [`RenderApiNew::clear_color_texture`] and [`RenderApiNew::clear_depth_texture`] clear one mip level
-//! of a texture without a shader, and return `false` for a texture of the other kind.
+//! [`RenderApiNew::clear_textures`] clears up to [`MAX_CLEAR_COLORS`] color textures ([`GpuClearColor`])
+//! and an optional depth texture ([`GpuClearDepth`]) in one render pass without a shader, one mip level
+//! each. It returns `false` when nothing is given, a texture is of the other kind, a mip level is out of
+//! range, or the cleared levels differ in size. [`RenderApiNew::clear_color_texture`] and
+//! [`RenderApiNew::clear_depth_texture`] are shorthands for a single texture.
 //!
 //! [`RenderApiNew::copy_texture`] copies mip level 0 of one texture over mip level 0 of another.
 //! The sizes must match and the formats must be equal up to sRGB, so `Rgba8Unorm` and `Rgba8UnormSrgb`
@@ -227,7 +230,8 @@
 //! Labels cross the FFI boundary as `FfiOption<FfiStrSliceRef>` and are copied into the resources,
 //! so the cache can name what it creates. Those names are built from the cache keys on a cache miss
 //! only, which is why shared layouts are named by their entries rather than by a shader. Pass labels
-//! cross the same way, inside `FfiRenderPass` / `FfiComputePass` or as a clear's argument. Texture
+//! cross the same way, inside `FfiRenderPass` / `FfiComputePass` or as a clear's argument. The single-texture
+//! clears are built on the wrapper side and cross as one `clear_textures` call. Texture
 //! views and command encoders keep fixed labels.
 //!
 //! Each `TextureResource` has a view of all mip levels and one view per level, all created with the
