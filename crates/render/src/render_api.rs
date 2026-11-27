@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ecs::Resource;
-use aphyn_math::Mat4;
+use aphyn_math::Mat4x3;
 use aphyn_render_core::{GpuCullMode, GpuSampler, GpuShader, GpuShaderDesc, GpuTexture, RenderApi};
 use winit::window::Window;
 
@@ -196,11 +196,11 @@ impl RenderApiResource {
         StandardInstanceBuffer::new(&self.core, len)
     }
 
-    pub fn write_instances(&self, buffer: &StandardInstanceBuffer, start: u32, matrices: &[Mat4<f32>]) {
+    pub fn write_instances(&self, buffer: &StandardInstanceBuffer, start: u32, matrices: &[Mat4x3<f32>]) {
         buffer.write(&self.core, start, matrices);
     }
 
-    pub fn write_instances_with(&self, buffer: &StandardInstanceBuffer, start: u32, count: u32, f: impl FnMut(u32) -> Mat4<f32>) {
+    pub fn write_instances_with(&self, buffer: &StandardInstanceBuffer, start: u32, count: u32, f: impl FnMut(u32) -> Mat4x3<f32>) {
         buffer.write_with(&self.core, start, count, f);
     }
 

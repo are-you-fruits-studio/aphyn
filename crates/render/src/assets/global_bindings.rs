@@ -1,4 +1,4 @@
-use aphyn_math::{Mat4, Vec3, Vec4};
+use aphyn_math::{Mat4x4, Vec3, Vec4};
 use aphyn_reflection::*;
 use aphyn_render_core::{GpuUniformStorageBuffer, RenderApi};
 use aphyn_serialization::*;
@@ -66,10 +66,10 @@ impl Default for StandardGenericLight {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct StandardUniformGlobal {
-    pub world_to_clip: Mat4<f32>,
-    pub window_to_clip: Mat4<f32>,
-    pub world_to_view: Mat4<f32>,
-    pub clip_to_view: Mat4<f32>,
+    pub world_to_clip: Mat4x4<f32>,
+    pub window_to_clip: Mat4x4<f32>,
+    pub world_to_view: Mat4x4<f32>,
+    pub clip_to_view: Mat4x4<f32>,
     pub camera_position_world: Vec3<f32>,
     pub lights_count: u32,
     pub ambient_color: Vec3<f32>,
@@ -95,10 +95,10 @@ unsafe impl AllBitsInit for StandardUniformGlobal {}
 impl Default for StandardUniformGlobal {
     fn default() -> Self {
         Self {
-            world_to_clip: Mat4::IDENTITY,
-            window_to_clip: Mat4::IDENTITY,
-            world_to_view: Mat4::IDENTITY,
-            clip_to_view: Mat4::IDENTITY,
+            world_to_clip: Mat4x4::IDENTITY,
+            window_to_clip: Mat4x4::IDENTITY,
+            world_to_view: Mat4x4::IDENTITY,
+            clip_to_view: Mat4x4::IDENTITY,
             camera_position_world: Vec3::splat(0.0),
             lights_count: 0,
             ambient_color: Vec3::splat(0.0),
@@ -123,7 +123,7 @@ impl Default for StandardUniformGlobal {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct StandardSsrUniform {
-    pub world_to_clip_previous: Mat4<f32>,
+    pub world_to_clip_previous: Mat4x4<f32>,
     pub max_distance: f32,
     pub max_steps: u32,
     pub thickness: f32,
@@ -142,7 +142,7 @@ unsafe impl AllBitsInit for StandardSsrUniform {}
 impl Default for StandardSsrUniform {
     fn default() -> Self {
         Self {
-            world_to_clip_previous: Mat4::IDENTITY,
+            world_to_clip_previous: Mat4x4::IDENTITY,
             max_distance: 0.0,
             max_steps: 0,
             thickness: 0.0,
@@ -160,7 +160,7 @@ impl Default for StandardSsrUniform {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct StandardShadowView {
-    pub world_to_clip: Mat4<f32>,
+    pub world_to_clip: Mat4x4<f32>,
     // uv offset in xy, uv scale in zw
     pub atlas_rect: Vec4<f32>,
     pub split_far: f32,
@@ -173,7 +173,7 @@ unsafe impl AllBitsInit for StandardShadowView {}
 impl Default for StandardShadowView {
     fn default() -> Self {
         Self {
-            world_to_clip: Mat4::IDENTITY,
+            world_to_clip: Mat4x4::IDENTITY,
             atlas_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
             split_far: 0.0,
             _padding: [0.0; 3],

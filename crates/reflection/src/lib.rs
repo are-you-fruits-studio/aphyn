@@ -88,7 +88,7 @@
 //!
 //! A [`ListReflector`] reads and writes elements of an indexed list. `Vec<T>` and
 //! [`FfiVec<T>`](aphyn_ffi::FfiVec) also insert and remove; fixed-size `[T; N]` and
-//! [`Mat<N, T>`](aphyn_math::Mat) (a list of columns) are rigid
+//! [`Mat<C, R, T>`](aphyn_math::Mat) (a list of `C` columns) are rigid
 //! ([`is_rigid`](ListReflector::is_rigid) is `true`): the builder got no insert/remove pair.
 //!
 //! ```

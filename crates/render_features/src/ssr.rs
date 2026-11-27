@@ -1,5 +1,5 @@
 use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
-use aphyn_math::Mat4;
+use aphyn_math::Mat4x4;
 use aphyn_render::{CurrentRenderingResource, FilterMode, RenderApiResource, StandardSsrUniform};
 use aphyn_render_core::{
     GpuCompareFunction, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuResourceId, GpuSampler, GpuShader, GpuShaderDesc,
@@ -17,7 +17,7 @@ const HISTORY_UNUSED_CALLS_MAX: u64 = 64;
 struct SsrHistory {
     target: GpuResourceId,
     color: GpuTexture,
-    world_to_clip_previous: Mat4<f32>,
+    world_to_clip_previous: Mat4x4<f32>,
     is_valid: bool,
     last_used_call: u64,
 }
@@ -106,7 +106,7 @@ impl RenderFeature for SsrRenderFeature {
                         self.histories.push(SsrHistory {
                             target: target.id(),
                             color: create_history_texture(core, target),
-                            world_to_clip_previous: Mat4::IDENTITY,
+                            world_to_clip_previous: Mat4x4::IDENTITY,
                             is_valid: false,
                             last_used_call: calls,
                         });
@@ -206,7 +206,7 @@ impl SsrRenderFeature {
         );
     }
 
-    fn capture_history(&mut self, index: usize, world_to_clip: Mat4<f32>, ctx: &mut RenderPassCtx) {
+    fn capture_history(&mut self, index: usize, world_to_clip: Mat4x4<f32>, ctx: &mut RenderPassCtx) {
         let (Some(history), Some(current)) = (
             self.histories.get_mut(index),
             ctx.world.resources().get::<CurrentRenderingResource>(),

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use aphyn_math::{Mat4, Vec3};
+use aphyn_math::{Mat4x4, Vec3};
 use aphyn_render::{StandardLight, WgslComposer};
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuPassOps, GpuRenderPass, GpuRenderPassTarget, GpuShader, GpuShaderDesc, GpuTexture, GpuViewport,
@@ -12,12 +12,12 @@ use crate::StandardLightComponent;
 
 pub const GIZMO_LINES_PER_DRAW_MAX: usize = 1024 * 16;
 
-pub fn create_window_to_clip_matrix(width: f32, height: f32, near: f32, far: f32) -> Mat4<f32> {
+pub fn create_window_to_clip_matrix(width: f32, height: f32, near: f32, far: f32) -> Mat4x4<f32> {
     let z_near_to_far_inv = 1.0 / (far - near);
 
     // todo: make window space bottom-to-top (not inverted like it is right now compared to the clip and world space)
 
-    Mat4::from_array([
+    Mat4x4::from_array([
         [2.0 / width, 0.0, 0.0, 0.0],
         [0.0, -2.0 / height, 0.0, 0.0],
         [0.0, 0.0, -z_near_to_far_inv, 0.0],

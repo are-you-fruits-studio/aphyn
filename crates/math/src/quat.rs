@@ -3,7 +3,7 @@ use std::ops::Mul;
 use aphyn_utils::mem::{AllBitVariationsValid, AllBitsInit};
 use serde::{Deserialize, Serialize};
 
-use crate::{Mat3, Number, Vec3, Vec4};
+use crate::{Mat3x3, Number, Vec3, Vec4};
 
 #[derive(Default, Copy, Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
 #[repr(C)]
@@ -42,7 +42,7 @@ impl<N: Number> Quat<N> {
     pub const IDENTITY: Self = Self::new(N::ZERO, N::ZERO, N::ZERO, N::ONE);
 
     // todo: check (maybe need transposing)
-    pub fn to_matrix(&self) -> Mat3<N> {
+    pub fn to_matrix(&self) -> Mat3x3<N> {
         let Quat { x, y, z, w } = *self;
 
         let n_1 = N::ONE;
@@ -58,7 +58,7 @@ impl<N: Number> Quat<N> {
         let yz2 = y * z * n_2;
         let xw2 = x * w * n_2;
 
-        Mat3::from_array([
+        Mat3x3::from_array([
             [n_1 - yy2 - zz2, xy2 + zw2, xz2 - yw2],
             [xy2 - zw2, n_1 - xx2 - zz2, yz2 + xw2],
             [xz2 + yw2, yz2 - xw2, n_1 - xx2 - yy2],
@@ -66,7 +66,7 @@ impl<N: Number> Quat<N> {
     }
 
     // todo: check (maybe need transposing)
-    pub fn from_matrix(m: Mat3<N>) -> Self {
+    pub fn from_matrix(m: Mat3x3<N>) -> Self {
         let n_1 = N::ONE;
         let n_2 = n_1 + n_1;
         let n_4 = n_2 + n_2;
@@ -192,7 +192,7 @@ impl<N: Number> Quat<N> {
         let corrected_up = Vec3::cross(forward, right);
 
         // Construct rotation matrix
-        let m = Mat3::<N>::from_array([right.into_array(), corrected_up.into_array(), forward.into_array()]);
+        let m = Mat3x3::<N>::from_array([right.into_array(), corrected_up.into_array(), forward.into_array()]);
 
         // Convert matrix to quaternion
         Self::from_matrix(m)

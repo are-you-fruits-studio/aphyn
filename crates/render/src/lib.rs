@@ -171,7 +171,7 @@
 //!
 //! #### Drawing instances of a mesh
 //!
-//! A [`StandardInstanceBuffer`] is a fixed-length GPU array of `local_to_world` matrices. Fill it with
+//! A [`StandardInstanceBuffer`] is a fixed-length GPU array of affine `local_to_world` [`Mat4x3`](aphyn_math::Mat4x3) matrices. Fill it with
 //! [`write_instances`](RenderApiResource::write_instances) from a slice, or with
 //! [`write_instances_with`](RenderApiResource::write_instances_with), which asks a callback for each
 //! element and writes it straight into the upload staging memory; both clamp the written range to
@@ -182,8 +182,8 @@
 //! use aphyn::*;
 //!
 //! let instances = render_api.create_instance_buffer(1024);
-//! let shifted = Mat3::<f32>::IDENTITY.into_4x4_with_offset(Vec3::new(2.0, 0.0, 0.0));
-//! render_api.write_instances(&instances, 0, &[Mat4::IDENTITY, shifted]);
+//! let shifted = Mat4x3::<f32>::offset(Vec3::new(2.0, 0.0, 0.0));
+//! render_api.write_instances(&instances, 0, &[Mat4x3::IDENTITY, shifted]);
 //! ```
 //!
 //! #### Runtime-layout GPU buffers
@@ -237,7 +237,7 @@
 //! Custom passes that draw standard geometry declare the buffer layouts it is fed through.
 //! [`StandardVertex::desc`] describes the per-vertex stream (position, normal, tangent, color, uv
 //! at shader locations 0–4) and [`StandardInstance::desc`] the per-instance stream (a
-//! `local_to_world` matrix at locations 5–8):
+//! `local_to_world` `mat4x3`, one `vec3` column per location 5–8):
 //!
 //! ```
 //! use aphyn_render::{GpuVertexBufferLayoutEntryTy as Ty, GpuVertexStepMode, StandardInstance, StandardVertex};
@@ -255,7 +255,7 @@
 //! assert_eq!(instance_layout.step_mode(), GpuVertexStepMode::Instance);
 //! assert_eq!(
 //!     instance_layout.entries().iter().map(|e| (e.location, e.ty)).collect::<Vec<_>>(),
-//!     [(5, Ty::Float4), (6, Ty::Float4), (7, Ty::Float4), (8, Ty::Float4)],
+//!     [(5, Ty::Float3), (6, Ty::Float3), (7, Ty::Float3), (8, Ty::Float3)],
 //! );
 //! ```
 //!

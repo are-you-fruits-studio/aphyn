@@ -79,8 +79,8 @@ pub struct SceneCameraResource {
 }
 
 impl SceneCameraResource {
-    pub fn scale_rotation(&self) -> Mat3<f32> {
-        Mat3::rotation_y(self.yaw as f64) * Mat3::rotation_x(self.pitch as f64)
+    pub fn scale_rotation(&self) -> Mat3x3<f32> {
+        Mat3x3::rotation_y(self.yaw as f64) * Mat3x3::rotation_x(self.pitch as f64)
     }
 }
 
@@ -309,7 +309,7 @@ pub fn render_scene_window_system(
 
 pub struct ViewCamera {
     pub position: Vec3<f32>,
-    pub scale_rotation: Mat3<f32>,
+    pub scale_rotation: Mat3x3<f32>,
     pub camera: Camera,
     pub light: Option<StandardLight>,
     pub ambient_light: Option<Vec3<f32>>,

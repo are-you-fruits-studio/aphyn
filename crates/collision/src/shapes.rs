@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 
-use aphyn_math::{Mat4, Quat, Vec3};
+use aphyn_math::{Mat4x3, Quat, Vec3};
 use aphyn_reflection::*;
 use aphyn_serialization::*;
 
@@ -117,40 +117,40 @@ impl CollisionShape {
         }
     }
 
-    pub fn apply_matrix_lossy(&self, mat: Mat4<f32>) -> Self {
+    pub fn apply_matrix_lossy(&self, mat: Mat4x3<f32>) -> Self {
         // todo: check
         match self {
-            CollisionShape::Point(collision_point) => CollisionShape::Point(mat.mul_with_projection(*collision_point)),
+            CollisionShape::Point(collision_point) => CollisionShape::Point(mat.transform_point(*collision_point)),
             CollisionShape::Line(collision_line) => CollisionShape::Line(CollisionLine {
-                start: mat.mul_with_projection(collision_line.start),
-                end: mat.mul_with_projection(collision_line.end),
+                start: mat.transform_point(collision_line.start),
+                end: mat.transform_point(collision_line.end),
                 bounds: collision_line.bounds,
             }),
             CollisionShape::Aabb(collision_aabb) => CollisionShape::Aabb(CollisionAabb {
-                center: mat.mul_with_projection(collision_aabb.center),
+                center: mat.transform_point(collision_aabb.center),
                 extents: collision_aabb.extents,
             }),
             CollisionShape::Box(collision_box) => {
-                let (lossy_scale, rotation) = mat.ignored(3, 3).to_lossy_scale_rotation();
+                let (lossy_scale, rotation) = mat.scale_rotation().to_lossy_scale_rotation();
 
                 CollisionShape::Box(CollisionBox {
-                    center: mat.mul_with_projection(collision_box.center),
+                    center: mat.transform_point(collision_box.center),
                     extents: lossy_scale * collision_box.extents,
                     rotation: rotation * collision_box.rotation,
                 })
             }
             CollisionShape::Sphere(collision_sphere) => {
-                let lossy_scale = mat.ignored(3, 3).to_lossy_scale();
+                let lossy_scale = mat.scale_rotation().to_lossy_scale();
 
                 let avg_scale = lossy_scale.into_array().iter().sum::<f32>() / 3.0;
 
                 CollisionShape::Sphere(CollisionSphere {
-                    center: mat.mul_with_projection(collision_sphere.center),
+                    center: mat.transform_point(collision_sphere.center),
                     radius: avg_scale * collision_sphere.radius,
                 })
             }
             CollisionShape::Triangle(collision_triangle) => {
-                CollisionShape::Triangle(collision_triangle.map(|p| mat.mul_with_projection(p)))
+                CollisionShape::Triangle(collision_triangle.map(|p| mat.transform_point(p)))
             }
         }
     }
@@ -245,8 +245,8 @@ impl CollisionAabb {
         })
     }
 
-    pub fn transformed(&self, mat: Mat4<f32>) -> Self {
-        Self::from_points(self.corners().into_iter().map(|p| mat.mul_with_projection(p)))
+    pub fn transformed(&self, mat: Mat4x3<f32>) -> Self {
+        Self::from_points(self.corners().into_iter().map(|p| mat.transform_point(p)))
     }
 }
 

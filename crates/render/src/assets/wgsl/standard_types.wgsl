@@ -76,20 +76,20 @@ struct VertexAttributes {
 };
 
 struct InstanceRawAttributes {
-    @location(5) local_to_world_c0: vec4<f32>,
-    @location(6) local_to_world_c1: vec4<f32>,
-    @location(7) local_to_world_c2: vec4<f32>,
-    @location(8) local_to_world_c3: vec4<f32>,
+    @location(5) local_to_world_c0: vec3<f32>,
+    @location(6) local_to_world_c1: vec3<f32>,
+    @location(7) local_to_world_c2: vec3<f32>,
+    @location(8) local_to_world_c3: vec3<f32>,
 };
 
 struct InstanceAttributes {
-    local_to_world: mat4x4<f32>,
+    local_to_world: mat4x3<f32>,
 };
 
 fn map_instance_data(input: InstanceRawAttributes) -> InstanceAttributes {
     var output: InstanceAttributes;
 
-    output.local_to_world = mat4x4<f32>(
+    output.local_to_world = mat4x3<f32>(
         input.local_to_world_c0,
         input.local_to_world_c1,
         input.local_to_world_c2,

@@ -21,11 +21,11 @@ struct VertexOutput {
 fn customer_vertex(vertex: VertexAttributes, instance: InstanceAttributes) -> VertexOutput {
     var out: VertexOutput;
 
-    var position_world = instance.local_to_world * vec4<f32>(vertex.position, 1.0);
+    var position_world = vec4<f32>(instance.local_to_world * vec4<f32>(vertex.position, 1.0), 1.0);
 
     out.position_clip = global_data.matrix_world_to_clip * position_world;
     out.color = vertex.color * material_data.color;
-    out.normal_world = (instance.local_to_world * vec4<f32>(vertex.normal, 0.0)).xyz;
+    out.normal_world = instance.local_to_world * vec4<f32>(vertex.normal, 0.0);
     out.uv = vertex.uv;
 
     return out;
@@ -57,14 +57,14 @@ struct VertexOutput {
 fn customer_vertex(vertex: VertexAttributes, instance: InstanceAttributes) -> VertexOutput {
     var out: VertexOutput;
 
-    var position_world = instance.local_to_world * vec4<f32>(vertex.position, 1.0);
+    var position_world = vec4<f32>(instance.local_to_world * vec4<f32>(vertex.position, 1.0), 1.0);
 
     out.position_clip = global_data.matrix_world_to_clip * position_world;
     out.color = vertex.color * material_data.color;
 #ifdef TRANSPARENT
-    out.normal_world = (instance.local_to_world * vec4<f32>(vertex.normal, 0.0)).xyz;
+    out.normal_world = instance.local_to_world * vec4<f32>(vertex.normal, 0.0);
 #endif
-    out.tangent_world = vec4<f32>((instance.local_to_world * vec4<f32>(vertex.tangent.xyz, 0.0)).xyz, vertex.tangent.w);
+    out.tangent_world = vec4<f32>(instance.local_to_world * vec4<f32>(vertex.tangent.xyz, 0.0), vertex.tangent.w);
     out.position_world = position_world.xyz;
     out.uv = vertex.uv;
 
@@ -89,7 +89,7 @@ struct VertexOutput {
 fn customer_vertex(vertex: VertexAttributes, instance: InstanceAttributes) -> VertexOutput {
     var out: VertexOutput;
 
-    var position_world = instance.local_to_world * vec4<f32>(vertex.position, 1.0);
+    var position_world = vec4<f32>(instance.local_to_world * vec4<f32>(vertex.position, 1.0), 1.0);
 
 #ifdef UI
     out.position_clip = global_data.matrix_window_to_clip * position_world;

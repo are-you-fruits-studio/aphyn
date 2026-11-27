@@ -1,6 +1,6 @@
 //! # aphyn_math
 //!
-//! Linear-algebra and numeric primitives the engine builds on: vectors, square
+//! Linear-algebra and numeric primitives the engine builds on: vectors,
 //! matrices, quaternions, color parsing, and interpolation helpers.
 //!
 //! # How to use
@@ -51,29 +51,57 @@
 //!
 //! #### Transforms with matrices
 //!
-//! [`Mat2`], [`Mat3`], and [`Mat4`] are square matrices used for transforms.
-//! Build them from the helper constructors ([`offset`](Mat4::offset),
-//! [`scale`](Mat4::scale), the `rotation_*` family) and apply them with `*`.
-//! Matrices are column-major and multiply a column vector on the right.
+//! [`Mat<C, R, T>`](Mat) has `C` columns and `R` rows, named like WGSL's `matCxR`:
+//! [`Mat2x2`] through [`Mat4x4`] cover every size from 2 to 4. Matrices are column-major
+//! and multiply a column vector on the right; `*` between matrices works for any
+//! compatible shapes (`Mat<C, R> * Mat<K, C>` is a `Mat<K, R>`). Build square ones from
+//! the helper constructors ([`offset`](Mat4x4::offset), [`scale`](Mat4x4::scale), the
+//! `rotation_*` family) and apply them with `*`.
 //!
 //! ```
-//! use aphyn_math::{Mat4, Vec3, Vec4};
+//! use aphyn_math::{Mat2x3, Mat3x2, Mat3x3, Mat4x4, Vec3, Vec4};
 //!
-//! let translate = Mat4::<f32>::offset(Vec3::new(1.0, 2.0, 3.0));
+//! let translate = Mat4x4::<f32>::offset(Vec3::new(1.0, 2.0, 3.0));
 //! let point = translate * Vec4::new(0.0, 0.0, 0.0, 1.0);
 //!
 //! assert_eq!(point, Vec4::new(1.0, 2.0, 3.0, 1.0));
+//!
+//! let product: Mat3x3<i32> = Mat2x3::IDENTITY * Mat3x2::IDENTITY;
+//! ```
+//!
+//! #### Affine transforms with Mat4x3
+//!
+//! [`Mat4x3`] is a scale-rotation [`Mat3x3`] plus an offset column, with an implicit
+//! `[0, 0, 0, 1]` bottom row. Use it instead of [`Mat4x4`] wherever no projection is
+//! involved: it is 48 bytes instead of 64 and skips the fourth row and the `w` divide.
+//! It has no operators; apply it with [`transform_point`](Mat4x3::transform_point) /
+//! [`transform_dir`](Mat4x3::transform_dir) and chain with [`combine`](Mat4x3::combine)
+//! (`a.combine(&b)` is `a * b`, so `b` applies first). [`into_4x4`](Mat4x3::into_4x4)
+//! widens it to feed a projection.
+//!
+//! ```
+//! use aphyn_math::{Mat3x3, Mat4x3, Vec3};
+//!
+//! let local_to_parent = Mat3x3::<f32>::scale(Vec3::splat(2.0)).into_4x3_with_offset(Vec3::new(1.0, 0.0, 0.0));
+//! let parent_to_world = Mat4x3::offset(Vec3::new(0.0, 5.0, 0.0));
+//! let local_to_world = parent_to_world.combine(&local_to_parent);
+//!
+//! assert_eq!(local_to_world.transform_point(Vec3::new(1.0, 1.0, 0.0)), Vec3::new(3.0, 7.0, 0.0));
+//! assert_eq!(local_to_world.transform_dir(Vec3::new(1.0, 0.0, 0.0)), Vec3::new(2.0, 0.0, 0.0));
+//!
+//! let world_to_local = local_to_world.inverse().unwrap();
+//! assert_eq!(world_to_local.transform_point(Vec3::new(3.0, 7.0, 0.0)), Vec3::new(1.0, 1.0, 0.0));
 //! ```
 //!
 //! #### Inverting a matrix
 //!
-//! [`inverse`](Mat3::inverse) returns [`None`] for a singular (zero-determinant)
+//! [`inverse`](Mat3x3::inverse) returns [`None`] for a singular (zero-determinant)
 //! matrix.
 //!
 //! ```
-//! use aphyn_math::Mat3;
+//! use aphyn_math::Mat3x3;
 //!
-//! let rotation = Mat3::<f32>::rotation_z(std::f64::consts::FRAC_PI_2);
+//! let rotation = Mat3x3::<f32>::rotation_z(std::f64::consts::FRAC_PI_2);
 //! let inverse = rotation.inverse().expect("rotations are invertible");
 //!
 //! let _identity_ish = rotation * inverse;
@@ -82,7 +110,7 @@
 //! #### Rotations with quaternions
 //!
 //! [`Quat`] builds rotations from an axis and angle, from per-axis angles, or
-//! from a look direction, and converts to and from a [`Mat3`].
+//! from a look direction, and converts to and from a [`Mat3x3`].
 //!
 //! ```
 //! use aphyn_math::{Quat, Vec3};
@@ -129,13 +157,13 @@
 //! outside a corner.
 //!
 //! ```
-//! use aphyn_math::{Aabb, Frustum, Mat4, Vec3, perspective_proj_matrix};
+//! use aphyn_math::{Aabb, Frustum, Mat4x3, Vec3, perspective_proj_matrix};
 //!
 //! let frustum = Frustum::from_world_to_clip(&perspective_proj_matrix(1.5, 0.1, 100.0, 1.0));
 //! let unit = Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5));
 //!
-//! assert!(frustum.intersects_aabb(&unit.transformed(&Mat4::offset(Vec3::new(0.0, 0.0, 10.0)))));
-//! assert!(!frustum.intersects_aabb(&unit.transformed(&Mat4::offset(Vec3::new(0.0, 0.0, -10.0)))));
+//! assert!(frustum.intersects_aabb(&unit.transformed(&Mat4x3::offset(Vec3::new(0.0, 0.0, 10.0)))));
+//! assert!(!frustum.intersects_aabb(&unit.transformed(&Mat4x3::offset(Vec3::new(0.0, 0.0, -10.0)))));
 //! ```
 //!
 //! #### Interpolation
@@ -226,18 +254,30 @@
 //!
 //! #### Matrix storage
 //!
-//! [`Mat`] stores `[[T; N]; N]` **column-major**: `data[x]` is column `x`, so
-//! `mat[(x, y)]` and `mat[x][y]` address column `x`, row `y`. [`col`](Mat::col)
-//! returns a borrow and is cheap; [`row`](Mat::row) copies elements out of each
-//! column and is therefore a rebuild, not a view. [`Mat2`]/[`Mat3`]/[`Mat4`] are
-//! type aliases for `Mat<2/3/4, T>` carrying the dimension-specific constructors.
-//! Multiplication is defined as row-of-`self` dotted with column-of-`rhs`.
+//! [`Mat<C, R, T>`](Mat) stores `[[T; R]; C]` **column-major**: `data[x]` is column `x`, so
+//! `mat[(x, y)]` and `mat[x][y]` address column `x`, row `y`. This matches WGSL's
+//! `matCxR` and the GPU value impls in `aphyn_render`. [`col`](Mat::col) returns a borrow
+//! and is cheap; [`row`](Mat::row) copies elements out of each column and is therefore a
+//! rebuild, not a view. The `Mat2x2`..`Mat4x4` aliases live in `mat.rs`; the
+//! dimension-specific methods live in `mat2x2.rs`, `mat3x3.rs`, `mat4x4.rs` and
+//! `mat4x3.rs`. The matrix product is one generic impl (`Mat<C, R> * Mat<K, C>`),
+//! row-of-`self` dotted with column-of-`rhs`; `Mul<VecN>` exists only for square
+//! matrices. [`IDENTITY`](Mat::IDENTITY) puts ones on the diagonal for any shape, and
+//! [`transposed`](Mat::transposed) returns the `Mat<R, C>`, while the in-place
+//! [`transpose`](Mat::transpose) is square-only.
+//!
+//! [`Mat4x3`] deliberately has no `*`: `Mat4x3 * Mat4x3` doesn't fit the generic
+//! product (it relies on the implicit bottom row), and `Mat4x3 * Vec3` would be ambiguous
+//! between point and direction. [`combine`](Mat4x3::combine) and
+//! [`inverse`](Mat4x3::inverse) handle the implicit row explicitly (the inverse is
+//! `inv(M)` with offset `-inv(M) * offset`). [`Mat4x4::to_affine_lossy`] drops the bottom
+//! row and is only exact for affine input.
 //!
 //! #### Determinants and inverses
 //!
-//! [`inverse`](Mat3::inverse) uses the adjugate method: build the matrix of
-//! [`minors`](Mat3::minors), apply [`cofactor`](Mat3::cofactor) sign flips,
-//! [`transpose`](Mat::transpose), then divide by the [`determinant`](Mat3::determinant),
+//! [`inverse`](Mat3x3::inverse) uses the adjugate method: build the matrix of
+//! [`minors`](Mat3x3::minors), apply [`cofactor`](Mat3x3::cofactor) sign flips,
+//! [`transpose`](Mat::transpose), then divide by the [`determinant`](Mat3x3::determinant),
 //! returning [`None`] when the determinant is zero. `minors` is computed via
 //! `ignored`, which drops one row and column using the private
 //! [`ignored_element`](Mat) index-shift helper. `cofactor` multiplies by
@@ -250,7 +290,7 @@
 //! [`normalized`](Quat::normalized). [`to_matrix`](Quat::to_matrix) /
 //! [`from_matrix`](Quat::from_matrix) carry `// todo: check (maybe need
 //! transposing)` comments — the column/row convention there has not been fully
-//! verified against the column-major [`Mat3`]. [`look_rotation`](Quat::look_rotation)
+//! verified against the column-major [`Mat3x3`]. [`look_rotation`](Quat::look_rotation)
 //! falls back to alternate up axes when `forward` is parallel to `up`, and the
 //! multiplication order in `Mul` composes `rhs` then `self`.
 //!
@@ -269,8 +309,8 @@
 //! height instead of fov. Both are column-major (each inner array of `from_array` is a
 //! column), left-handed, and map view-space z in `[near, far]` to depth `[1, 0]` (reversed Z:
 //! near is 1, far is 0, so depth tests use `GreaterEqual` and depth buffers clear to 0).
-//! [`into_matrix4x4_with_pos`] embeds a [`Mat3`] rotation plus a [`Vec3`]
-//! translation into a [`Mat4`]. The free slice helpers (`dot`, `cross`,
+//! [`into_matrix4x3_with_pos`] embeds a [`Mat3x3`] rotation plus a [`Vec3`]
+//! translation into a [`Mat4x3`]. The free slice helpers (`dot`, `cross`,
 //! `normalized`, `lerp_slice`, …) operate on `[T; N]` directly and back the
 //! method versions; the standing `// todo`s suggest loosening their [`Number`]
 //! bound and making more of them `const`.
@@ -302,9 +342,10 @@ mod bounds;
 mod colors;
 mod equations;
 mod mat;
-mod mat2;
-mod mat3;
-mod mat4;
+mod mat2x2;
+mod mat3x3;
+mod mat4x3;
+mod mat4x4;
 mod num;
 mod quat;
 mod vec;
@@ -313,27 +354,19 @@ pub use bounds::*;
 pub use colors::*;
 pub use equations::*;
 pub use mat::*;
-pub use mat2::*;
-pub use mat3::*;
-pub use mat4::*;
 pub use num::*;
 pub use quat::*;
 pub use vec::*;
 
-pub fn into_matrix4x4_with_pos<T: Primitive>(mat: Mat3<T>, pos: Vec3<T>) -> Mat4<T> {
-    Mat4::from_array([
-        [mat[0][0], mat[0][1], mat[0][2], T::ZERO],
-        [mat[1][0], mat[1][1], mat[1][2], T::ZERO],
-        [mat[2][0], mat[2][1], mat[2][2], T::ZERO],
-        [pos.x, pos.y, pos.z, T::ONE],
-    ])
+pub const fn into_matrix4x3_with_pos<T: Primitive>(mat: Mat3x3<T>, pos: Vec3<T>) -> Mat4x3<T> {
+    Mat4x3::from_scale_rotation_offset(mat, pos)
 }
 
-pub fn perspective_proj_matrix(fov: f32, near: f32, far: f32, aspect: f32) -> Mat4<f32> {
+pub fn perspective_proj_matrix(fov: f32, near: f32, far: f32, aspect: f32) -> Mat4x4<f32> {
     // todo
     // let s = -1.0 / ((fov / 2.0).tan());
 
-    // Mat4::<f32>::from_array([
+    // Mat4x4::<f32>::from_array([
     //     [s, 0.0, 0.0, 0.0],
     //     [0.0, s, 0.0, 0.0],
     //     [0.0, 0.0, (-far / (far - near)), 1.0],
@@ -342,7 +375,7 @@ pub fn perspective_proj_matrix(fov: f32, near: f32, far: f32, aspect: f32) -> Ma
 
     let s = 1.0 / ((fov / 2.0).tan());
 
-    Mat4::<f32>::from_array([
+    Mat4x4::<f32>::from_array([
         [(s / aspect), 0.0, 0.0, 0.0],
         [0.0, s, 0.0, 0.0],
         [0.0, 0.0, (-near / (far - near)), 1.0],
@@ -350,10 +383,10 @@ pub fn perspective_proj_matrix(fov: f32, near: f32, far: f32, aspect: f32) -> Ma
     ])
 }
 
-pub fn orthographic_proj_matrix(height: f32, near: f32, far: f32, aspect: f32) -> Mat4<f32> {
+pub fn orthographic_proj_matrix(height: f32, near: f32, far: f32, aspect: f32) -> Mat4x4<f32> {
     let s = 2.0 / height;
 
-    Mat4::<f32>::from_array([
+    Mat4x4::<f32>::from_array([
         [(s / aspect), 0.0, 0.0, 0.0],
         [0.0, s, 0.0, 0.0],
         [0.0, 0.0, (-1.0 / (far - near)), 0.0],

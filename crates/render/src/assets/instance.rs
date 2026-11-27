@@ -1,10 +1,10 @@
-use aphyn_math::Mat4;
+use aphyn_math::Mat4x3;
 use aphyn_render_core::{GpuVertexBuffer, GpuVertexBufferLayout, GpuVertexBufferLayoutEntryTy, GpuVertexStepMode, RenderApi};
 
 #[repr(C)]
 #[derive(Copy, Clone, Default, Debug)]
 pub struct StandardInstance {
-    pub local_to_world: [[f32; 4]; 4],
+    pub local_to_world: [[f32; 3]; 4],
 }
 
 impl StandardInstance {
@@ -12,10 +12,10 @@ impl StandardInstance {
         GpuVertexBufferLayout::new(
             GpuVertexStepMode::Instance,
             [
-                (5, GpuVertexBufferLayoutEntryTy::Float4),
-                (6, GpuVertexBufferLayoutEntryTy::Float4),
-                (7, GpuVertexBufferLayoutEntryTy::Float4),
-                (8, GpuVertexBufferLayoutEntryTy::Float4),
+                (5, GpuVertexBufferLayoutEntryTy::Float3),
+                (6, GpuVertexBufferLayoutEntryTy::Float3),
+                (7, GpuVertexBufferLayoutEntryTy::Float3),
+                (8, GpuVertexBufferLayoutEntryTy::Float3),
             ],
         )
         .unwrap()
@@ -36,15 +36,15 @@ impl StandardInstanceBuffer {
         }
     }
 
-    pub(crate) fn write(&self, core: &RenderApi, start: u32, matrices: &[Mat4<f32>]) {
+    pub(crate) fn write(&self, core: &RenderApi, start: u32, matrices: &[Mat4x3<f32>]) {
         let [start, count] = self.clamp_range(start, matrices.len().min(u32::MAX as usize) as u32);
         let matrices = &matrices[..count as usize];
 
-        let offset = start as usize * size_of::<Mat4<f32>>();
+        let offset = start as usize * size_of::<Mat4x3<f32>>();
         crate::write_buffer_bytes(core, &self.buffer, offset, aphyn_utils::mem::as_bytes_slice(matrices));
     }
 
-    pub(crate) fn write_with(&self, core: &RenderApi, start: u32, count: u32, mut f: impl FnMut(u32) -> Mat4<f32>) {
+    pub(crate) fn write_with(&self, core: &RenderApi, start: u32, count: u32, mut f: impl FnMut(u32) -> Mat4x3<f32>) {
         let [start, count] = self.clamp_range(start, count);
 
         crate::write_buffer_elements_with(core, &self.buffer, start as usize, count as usize, |i| f(i as u32));

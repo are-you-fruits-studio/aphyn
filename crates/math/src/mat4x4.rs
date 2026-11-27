@@ -1,12 +1,10 @@
 use std::ops::Mul;
 
-use crate::{Mat, Mat3, Primitive};
+use crate::{Mat3x3, Mat4x3, Mat4x4, Primitive};
 
 use super::{Vec3, Vec4, num::Number};
 
-pub type Mat4<T> = Mat<4, T>;
-
-impl<T: Primitive> Mat4<T> {
+impl<T: Primitive> Mat4x4<T> {
     pub const fn offset(offset: Vec3<T>) -> Self {
         Self::from_array([
             [T::ONE, T::ZERO, T::ZERO, T::ZERO],
@@ -25,8 +23,20 @@ impl<T: Primitive> Mat4<T> {
         ])
     }
 
-    pub const fn ignored(&self, x: usize, y: usize) -> Mat3<T> {
-        Mat3::from_array([
+    // drops the bottom row, so only exact for affine matrices
+    pub const fn to_affine_lossy(&self) -> Mat4x3<T> {
+        let d = self.as_array();
+
+        Mat4x3::from_array([
+            [d[0][0], d[0][1], d[0][2]],
+            [d[1][0], d[1][1], d[1][2]],
+            [d[2][0], d[2][1], d[2][2]],
+            [d[3][0], d[3][1], d[3][2]],
+        ])
+    }
+
+    pub const fn ignored(&self, x: usize, y: usize) -> Mat3x3<T> {
+        Mat3x3::from_array([
             [
                 self.ignored_element(x, y, 0, 0),
                 self.ignored_element(x, y, 0, 1),
@@ -46,7 +56,7 @@ impl<T: Primitive> Mat4<T> {
     }
 }
 
-impl<T: Number> Mat4<T> {
+impl<T: Number> Mat4x4<T> {
     pub fn determinant(&self) -> T {
         let data = self.as_array();
 
@@ -122,40 +132,7 @@ impl<T: Number> Mat4<T> {
     }
 }
 
-impl<T: Number> Mul for Mat4<T> {
-    type Output = Self;
-
-    fn mul(self, rhs: Self) -> Self::Output {
-        Self::from_array([
-            [
-                Vec4::from(self.row(0)).dot(Vec4::from(*rhs.col(0))),
-                Vec4::from(self.row(1)).dot(Vec4::from(*rhs.col(0))),
-                Vec4::from(self.row(2)).dot(Vec4::from(*rhs.col(0))),
-                Vec4::from(self.row(3)).dot(Vec4::from(*rhs.col(0))),
-            ],
-            [
-                Vec4::from(self.row(0)).dot(Vec4::from(*rhs.col(1))),
-                Vec4::from(self.row(1)).dot(Vec4::from(*rhs.col(1))),
-                Vec4::from(self.row(2)).dot(Vec4::from(*rhs.col(1))),
-                Vec4::from(self.row(3)).dot(Vec4::from(*rhs.col(1))),
-            ],
-            [
-                Vec4::from(self.row(0)).dot(Vec4::from(*rhs.col(2))),
-                Vec4::from(self.row(1)).dot(Vec4::from(*rhs.col(2))),
-                Vec4::from(self.row(2)).dot(Vec4::from(*rhs.col(2))),
-                Vec4::from(self.row(3)).dot(Vec4::from(*rhs.col(2))),
-            ],
-            [
-                Vec4::from(self.row(0)).dot(Vec4::from(*rhs.col(3))),
-                Vec4::from(self.row(1)).dot(Vec4::from(*rhs.col(3))),
-                Vec4::from(self.row(2)).dot(Vec4::from(*rhs.col(3))),
-                Vec4::from(self.row(3)).dot(Vec4::from(*rhs.col(3))),
-            ],
-        ])
-    }
-}
-
-impl<T: Number> Mul<Vec4<T>> for Mat4<T> {
+impl<T: Number> Mul<Vec4<T>> for Mat4x4<T> {
     type Output = Vec4<T>;
 
     fn mul(self, rhs: Vec4<T>) -> Self::Output {

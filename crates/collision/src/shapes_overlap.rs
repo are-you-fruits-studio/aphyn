@@ -1,4 +1,4 @@
-use aphyn_math::{Mat3, QuadraticEquationResult, Vec3, eq_quadratic};
+use aphyn_math::{Mat3x3, QuadraticEquationResult, Vec3, eq_quadratic};
 
 use crate::*;
 
@@ -405,7 +405,7 @@ fn overlaps_centered_aa_ln(ext: Vec3<f32>, ln: CollisionLine) -> bool {
     t_min <= t_max
 }
 
-fn overlaps_centered_aa_bx(ext: Vec3<f32>, bx_center: Vec3<f32>, bx_ext: Vec3<f32>, bx_rot: Mat3<f32>) -> bool {
+fn overlaps_centered_aa_bx(ext: Vec3<f32>, bx_center: Vec3<f32>, bx_ext: Vec3<f32>, bx_rot: Mat3x3<f32>) -> bool {
     let s2_axes = [bx_rot * Vec3::X, bx_rot * Vec3::Y, bx_rot * Vec3::Z]; // OBB axes
 
     let axes = [

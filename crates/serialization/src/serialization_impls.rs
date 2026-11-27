@@ -741,7 +741,7 @@ impl<S: SerializerCtxState<T>, T> Serializable<S> for Vec4<T>
 }
 
 // todo
-impl<const N: usize, S: SerializerCtxState<[[T; N]; N]>, T> Serializable<S> for Mat<N, T>
+impl<const C: usize, const R: usize, S: SerializerCtxState<[[T; R]; C]>, T> Serializable<S> for Mat<C, R, T>
     where Self: Default
 {
     fn serialize(&self, mut ctx: SerializerCtx<S>, path: &str) -> SerializedValue {

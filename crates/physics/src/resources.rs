@@ -1,6 +1,6 @@
 use aphyn_collision::{ColliderBvh, ColliderShape, CollisionLayer, CollisionLine, CollisionShape, RayHit};
 use aphyn_ecs::{EntityId, Resource};
-use aphyn_math::{Mat4, Vec3};
+use aphyn_math::{Mat4x3, Vec3};
 
 use crate::PhysicsMaterial;
 
@@ -98,7 +98,7 @@ pub struct PhysicsWorldResource {
 }
 
 impl PhysicsWorldResource {
-    pub fn new(values: impl Iterator<Item = (ColliderShape, Mat4<f32>, CollisionLayer, PhysicsColliderRef)>) -> Self {
+    pub fn new(values: impl Iterator<Item = (ColliderShape, Mat4x3<f32>, CollisionLayer, PhysicsColliderRef)>) -> Self {
         Self {
             colliders: ColliderBvh::new(values),
         }

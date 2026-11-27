@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ecs::{EntitiesHolderMut, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter, WorldDataMut};
 use aphyn_ffi::{FfiIndexSet, FfiOption, FfiVec};
-use aphyn_math::{Aabb, Frustum, Mat4, Vec3};
+use aphyn_math::{Aabb, Frustum, Mat4x3, Vec3};
 use aphyn_render::{
     CurrentRenderingResource, Material, MaterialPassTarget, MaterialTemplate, RenderApiResource, StandardInstanceBuffer,
     StandardMesh, StandardTexture, StandardVertex, write_buffer_elements_with,
@@ -48,7 +48,7 @@ pub(crate) struct MaterialItem {
     template: AssetHandle<MaterialTemplate>,
     material: AssetHandle<Material>,
     mesh: ItemMesh,
-    local_to_world: Mat4<f32>,
+    local_to_world: Mat4x3<f32>,
     in_camera: bool,
     // bit `i` set: drawn into shadow view `i`
     shadow_mask: u64,
@@ -133,7 +133,7 @@ pub struct MaterialRenderFeature {
     geometry: FfiVec<(u32, u32, DrawGeometry)>,
     shadow_frusta: FfiVec<Frustum>,
     shadow_ranges: FfiVec<(u32, u32)>,
-    matrices: FfiVec<Mat4<f32>>,
+    matrices: FfiVec<Mat4x3<f32>>,
     draws: FfiVec<MaterialDraw>,
     logged: FfiIndexSet<AssetHandle<Material>>,
     instances: FfiOption<StandardInstanceBuffer>,
@@ -192,8 +192,8 @@ impl MaterialRenderFeature {
                 continue;
             };
 
-            let local_to_world = transform.map_or(Mat4::IDENTITY, |transform| {
-                transform.scale_rotation.into_4x4_with_offset(transform.position)
+            let local_to_world = transform.map_or(Mat4x3::IDENTITY, |transform| {
+                transform.scale_rotation.into_4x3_with_offset(transform.position)
             });
             let template = templates.and_then(|templates| templates.get(&asset.template));
             let is_culled = template.is_some_and(|template| !template.skip_frustum_culling);
@@ -316,7 +316,7 @@ impl MaterialRenderFeature {
 
         if self.identity_instance.is_none() {
             let identity = render_api.create_instance_buffer(1);
-            render_api.write_instances(&identity, 0, &[Mat4::IDENTITY]);
+            render_api.write_instances(&identity, 0, &[Mat4x3::IDENTITY]);
             self.identity_instance = FfiOption::Some(identity);
         }
 
@@ -404,7 +404,7 @@ impl MaterialRenderFeature {
             let vertex_batched = &chunk[vertex_batched_start..];
 
             if !vertex_batched.is_empty() {
-                let mut write = |vertices: &[StandardVertex], indices: &[u32], local_to_world: &Mat4<f32>, cursor: BatchCursor| {
+                let mut write = |vertices: &[StandardVertex], indices: &[u32], local_to_world: &Mat4x3<f32>, cursor: BatchCursor| {
                     if let (FfiOption::Some(vertex_buffer), FfiOption::Some(index_buffer)) =
                         (&self.batch_vertices, &self.batch_indices)
                     {
@@ -845,7 +845,7 @@ fn has_shadow_pass(template: &MaterialTemplate) -> bool {
 fn write_instances_filtered(
     render_api: &RenderApiResource,
     buffer: &FfiOption<StandardInstanceBuffer>,
-    matrices: &mut FfiVec<Mat4<f32>>,
+    matrices: &mut FfiVec<Mat4x3<f32>>,
     items: &[MaterialItem],
     start: u32,
     is_visible: impl Fn(&MaterialItem) -> bool,
@@ -869,7 +869,7 @@ fn write_batched_mesh(
     core: &RenderApi,
     buffer: &GpuVertexBuffer,
     batched_mesh: &BatchedMeshComponent,
-    local_to_world: &Mat4<f32>,
+    local_to_world: &Mat4x3<f32>,
     start: usize,
 ) -> usize {
     let indices = batched_mesh.indices.as_slice();
@@ -882,15 +882,11 @@ fn write_batched_mesh(
     count
 }
 
-fn transform_vertex(mut vertex: StandardVertex, local_to_world: &Mat4<f32>) -> StandardVertex {
-    vertex.position = local_to_world
-        .mul_with_projection(Vec3::from_array(vertex.position))
-        .into_array();
-    vertex.normal = local_to_world
-        .mul_with_projection_as_dir(Vec3::from_array(vertex.normal))
-        .into_array();
+fn transform_vertex(mut vertex: StandardVertex, local_to_world: &Mat4x3<f32>) -> StandardVertex {
+    vertex.position = local_to_world.transform_point(Vec3::from_array(vertex.position)).into_array();
+    vertex.normal = local_to_world.transform_dir(Vec3::from_array(vertex.normal)).into_array();
     let [tx, ty, tz, handedness] = vertex.tangent;
-    let [tx, ty, tz] = local_to_world.mul_with_projection_as_dir(Vec3::new(tx, ty, tz)).into_array();
+    let [tx, ty, tz] = local_to_world.transform_dir(Vec3::new(tx, ty, tz)).into_array();
     vertex.tangent = [tx, ty, tz, handedness];
 
     vertex
@@ -906,7 +902,7 @@ fn vertex_batch_sources<'a>(
     items: &'a [MaterialItem],
     meshes: Option<&'a AssetStorageResource<StandardMesh>>,
     is_visible: impl Fn(&MaterialItem) -> bool + 'a,
-) -> impl Iterator<Item = (&'a [StandardVertex], &'a [u32], &'a Mat4<f32>)> + 'a {
+) -> impl Iterator<Item = (&'a [StandardVertex], &'a [u32], &'a Mat4x3<f32>)> + 'a {
     items.iter().filter(move |item| is_visible(item)).filter_map(move |item| {
         item.vertex_batch_source(meshes)
             .map(|(vertices, indices)| (vertices, indices, &item.local_to_world))
@@ -917,8 +913,8 @@ fn vertex_batch_sources<'a>(
 fn layout_vertex_batches<'a>(
     batches: &mut FfiVec<(u32, u32)>,
     cursor: &mut BatchCursor,
-    sources: impl Iterator<Item = (&'a [StandardVertex], &'a [u32], &'a Mat4<f32>)>,
-    write: &mut impl FnMut(&[StandardVertex], &[u32], &Mat4<f32>, BatchCursor),
+    sources: impl Iterator<Item = (&'a [StandardVertex], &'a [u32], &'a Mat4x3<f32>)>,
+    write: &mut impl FnMut(&[StandardVertex], &[u32], &Mat4x3<f32>, BatchCursor),
 ) -> (u32, u32) {
     let batches_start = batches.len() as u32;
     let mut batch_vertex_count = 0;
@@ -986,6 +982,7 @@ impl RenderFeature for MaterialRenderFeature {
 mod tests {
     use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
     use aphyn_ecs::*;
+    use aphyn_math::Mat4x4;
     use aphyn_render::{Material, MaterialData, MaterialTemplate};
     use aphyn_transform::GlobalTransform;
     use aphyn_utils::index_version_collection::VersionIndex;
@@ -1023,7 +1020,7 @@ mod tests {
                 Some(mesh) => ItemMesh::Instanced(handle(mesh)),
                 None => ItemMesh::Batched(batched),
             },
-            local_to_world: Mat4::IDENTITY,
+            local_to_world: Mat4x3::IDENTITY,
             in_camera: true,
             shadow_mask: 0,
         }
@@ -1108,10 +1105,12 @@ mod tests {
 
         let camera = Frustum::from_world_to_clip(&perspective_proj_matrix(1.5, 0.1, 100.0, 1.0));
         // a light box around the origin, reaching behind the camera
-        let light =
-            Frustum::from_world_to_clip(&(orthographic_proj_matrix(20.0, 0.0, 40.0, 1.0) * Mat4::offset(Vec3::new(0.0, 0.0, 20.0))));
-        let far_light =
-            Frustum::from_world_to_clip(&(orthographic_proj_matrix(2.0, 0.0, 2.0, 1.0) * Mat4::offset(Vec3::new(500.0, 0.0, 0.0))));
+        let light = Frustum::from_world_to_clip(
+            &(orthographic_proj_matrix(20.0, 0.0, 40.0, 1.0) * Mat4x4::offset(Vec3::new(0.0, 0.0, 20.0))),
+        );
+        let far_light = Frustum::from_world_to_clip(
+            &(orthographic_proj_matrix(2.0, 0.0, 2.0, 1.0) * Mat4x4::offset(Vec3::new(500.0, 0.0, 0.0))),
+        );
         let shadows = [light, far_light];
         let cube = |z: f32| Some(Aabb::new(Vec3::new(-0.5, -0.5, z - 0.5), Vec3::new(0.5, 0.5, z + 0.5)));
 
@@ -1176,7 +1175,7 @@ mod tests {
     fn vertex_batches_are_capped() {
         let vertices = vec![StandardVertex::default(); MAX_VERTEX_COUNT_PER_BATCH / 2];
         let indices = [0u32, 1, 2];
-        let matrix = Mat4::IDENTITY;
+        let matrix = Mat4x3::IDENTITY;
         let sources = || std::iter::repeat_n((vertices.as_slice(), indices.as_slice(), &matrix), 5);
 
         let mut batches = FfiVec::new();

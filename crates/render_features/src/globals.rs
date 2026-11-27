@@ -1,6 +1,6 @@
 use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
 use aphyn_ffi::FfiVec;
-use aphyn_math::{Mat4, Vec3, Vec4};
+use aphyn_math::{Mat4x4, Vec3, Vec4};
 use aphyn_render::{
     CLUSTER_DIMS, CurrentRenderingResource, FilterMode, LIGHTS_COUNT_MAX, RenderApiResource, StandardGenericLight, StandardLight,
     StandardTextureAssetMetadata, StandardTextureFormat, StandardUniformGlobal,
@@ -125,8 +125,8 @@ impl RenderFeature for GlobalsRenderFeature {
         let uniform = StandardUniformGlobal {
             world_to_clip,
             window_to_clip: create_window_to_clip_matrix(target_size[0] as f32, target_size[1] as f32, near, far),
-            world_to_view,
-            clip_to_view: view_to_clip.inverse().unwrap_or(Mat4::IDENTITY),
+            world_to_view: world_to_view.into_4x4(),
+            clip_to_view: view_to_clip.inverse().unwrap_or(Mat4x4::IDENTITY),
             camera_position_world: camera_position,
             lights_count: lights.len() as u32,
             ambient_color,

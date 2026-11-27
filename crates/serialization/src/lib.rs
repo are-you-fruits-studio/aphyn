@@ -406,7 +406,7 @@
 //! errors, it deserializes the key from the raw string, reporting errors normally. This keeps
 //! string- and integer-keyed data in its natural form (`"42"`, `"name"`). Caveats: on a
 //! registry-backed context the key type needs a registered serializer too; a key whose field
-//! name contains `/` cannot be addressed by path; `HashMap` field order is unspecified. The `Mat<N, T>` impl is a
+//! name contains `/` cannot be addressed by path; `HashMap` field order is unspecified. The `Mat<C, R, T>` impl is a
 //! `todo!()` and panics if called. The numerous `// todo: ffi` markers flag where the FFI
 //! surface is still being built out, alongside the crate root's `todo` list.
 //!

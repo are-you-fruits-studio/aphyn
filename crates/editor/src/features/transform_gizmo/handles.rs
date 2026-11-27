@@ -31,8 +31,8 @@ pub struct GizmoView {
     pub forward: Vec3<f32>,
     pub camera: Camera,
     pub size: Vec2<f32>,
-    world_to_clip: Mat4<f32>,
-    clip_to_world: Mat4<f32>,
+    world_to_clip: Mat4x4<f32>,
+    clip_to_world: Mat4x4<f32>,
 }
 
 impl GizmoView {
@@ -40,8 +40,8 @@ impl GizmoView {
         let size = Vec2::new(size[0] as f32, size[1] as f32);
         let rotation = camera_res.scale_rotation();
 
-        let view_matrix = rotation.into_4x4_with_offset(camera_res.position).inverse()?;
-        let world_to_clip = camera_res.camera.projection_matrix(size.x / size.y) * view_matrix;
+        let view_matrix = rotation.into_4x3_with_offset(camera_res.position).inverse()?;
+        let world_to_clip = camera_res.camera.projection_matrix(size.x / size.y) * view_matrix.into_4x4();
 
         Some(Self {
             camera_position: camera_res.position,

@@ -1,5 +1,5 @@
 use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
-use aphyn_math::{Mat4, Vec2, Vec4};
+use aphyn_math::{Mat4x4, Vec2, Vec4};
 use aphyn_render::{CurrentRenderingResource, RenderApiResource, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuPassOps, GpuShader, GpuTexture, GpuTextureFormat, GpuUniformStorageBuffer, RenderApi,
@@ -17,9 +17,9 @@ const AMBIENT_OCCLUSION_FORMAT: GpuTextureFormat = GpuTextureFormat::Rgba8Unorm;
 #[repr(C)]
 #[derive(Copy, Clone)]
 struct SsaoUniform {
-    view_to_clip: Mat4<f32>,
-    clip_to_view: Mat4<f32>,
-    world_to_view: Mat4<f32>,
+    view_to_clip: Mat4x4<f32>,
+    clip_to_view: Mat4x4<f32>,
+    world_to_view: Mat4x4<f32>,
     target_size: Vec2<f32>,
     radius: f32,
     intensity: f32,
@@ -122,8 +122,8 @@ impl RenderFeature for SsaoRenderFeature {
                 let view_to_clip = current.view_to_clip();
                 let uniform = SsaoUniform {
                     view_to_clip,
-                    clip_to_view: view_to_clip.inverse().unwrap_or(Mat4::IDENTITY),
-                    world_to_view: current.world_to_view(),
+                    clip_to_view: view_to_clip.inverse().unwrap_or(Mat4x4::IDENTITY),
+                    world_to_view: current.world_to_view().into_4x4(),
                     target_size: Vec2::new(size[0] as f32, size[1] as f32),
                     radius: settings.radius,
                     intensity: settings.intensity,
