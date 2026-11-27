@@ -6,8 +6,8 @@ use aphyn_audio::{AudioClip, AudioStateResource};
 use aphyn_ecs::{ResourcesHolderMut, TypesRegistryCache};
 use aphyn_prefab::{Prefab, Scene};
 use aphyn_render::{
-    ComputeShader, ComputeShaderAssetMetadata, Material, MaterialTemplate, RenderApiResource, Shader, ShaderAssetMetadata,
-    StandardMesh, StandardTexture, StandardTextureAssetMetadata,
+    ComputeShader, ComputeShaderAssetMetadata, Material, MaterialTemplate, MeshBatchingMode, MeshBatchingResource,
+    RenderApiResource, Shader, ShaderAssetMetadata, StandardMesh, StandardTexture, StandardTextureAssetMetadata,
 };
 use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
@@ -29,6 +29,7 @@ pub fn load_asset_transitively_from_world<R>(
         load_asset_transitively::<R>(
             &*res.get_ptr::<RenderApiResource>()?,
             material_loader,
+            crate::mesh::batching_mode(res.get::<MeshBatchingResource>()),
             &mut *res.get_ptr::<AudioStateResource>()?,
             &*res.get_ptr::<SerializersResource>()?,
             res.types(),
@@ -52,6 +53,7 @@ pub fn load_asset_transitively_from_world<R>(
 pub fn load_asset_transitively<R>(
     render_api: &RenderApiResource,
     material_loader: MaterialLoader,
+    mesh_mode: MeshBatchingMode,
     audio_state: &mut AudioStateResource,
     serializers: &TransSerializerRegistry,
     local_types: &TypesRegistryCache,
@@ -97,7 +99,11 @@ pub fn load_asset_transitively<R>(
     });
     let mesh_loader = asset_loader(|mut ctx, value, assets_dir_path| {
         // todo: use real path?
-        MeshLoader { render_api }.load_from_deserialized(ctx.deserialize_default("", value), assets_dir_path)
+        MeshLoader {
+            render_api,
+            mode: mesh_mode,
+        }
+        .load_from_deserialized(ctx.deserialize_default("", value), assets_dir_path)
     });
     let audio_clip_loader = asset_loader(|mut ctx, value, assets_dir_path| {
         // todo: use real path?

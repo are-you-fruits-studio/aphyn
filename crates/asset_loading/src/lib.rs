@@ -241,7 +241,8 @@
 //!   `RenderApiResource::rebuild_material_gpu` (reconcile the data with the template, build the GPU
 //!   data). Without a render API it only reconciles the data; such a material, or one whose template
 //!   does not resolve, has no GPU data and is skipped (and logged once) by the material render feature.
-//! - **Mesh** — [`MeshLoader`] parses `raw_mesh` as Wavefront `.obj` with `aphyn_wavefront`.
+//! - **Mesh** — [`MeshLoader`] parses `raw_mesh` as Wavefront `.obj` with `aphyn_wavefront`. It creates
+//!   the mesh in the world's `MeshBatchingResource` mode (`MeshBatchingMode::Cpu` when the resource is missing).
 //!   Faces are flattened into a non-indexed vertex list (a face missing a position, normal, or
 //!   UV fails the load), each face gets a tangent with handedness, and the vertices are fixed
 //!   up per `coordinate_space` (`RightHandZBack` negates Z, `RightHandZUp` swaps Y and Z).

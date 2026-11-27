@@ -38,6 +38,58 @@ impl GpuVertexBuffer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum GpuBufferRef<'a> {
+    Vertex(&'a GpuVertexBuffer),
+    Index(&'a GpuIndexBuffer),
+    UniformStorage(&'a GpuUniformStorageBuffer),
+}
+
+impl GpuBufferRef<'_> {
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Vertex(buffer) => buffer.size(),
+            Self::Index(buffer) => buffer.size(),
+            Self::UniformStorage(buffer) => buffer.size(),
+        }
+    }
+
+    pub(crate) fn to_ffi(self) -> FfiBufferRef {
+        let id = match self {
+            Self::Vertex(buffer) => buffer.id,
+            Self::Index(buffer) => buffer.id,
+            Self::UniformStorage(buffer) => buffer.id,
+        };
+
+        FfiBufferRef { id, size: self.size() }
+    }
+}
+
+impl<'a> From<&'a GpuVertexBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuVertexBuffer) -> Self {
+        Self::Vertex(buffer)
+    }
+}
+
+impl<'a> From<&'a GpuIndexBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuIndexBuffer) -> Self {
+        Self::Index(buffer)
+    }
+}
+
+impl<'a> From<&'a GpuUniformStorageBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuUniformStorageBuffer) -> Self {
+        Self::UniformStorage(buffer)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FfiBufferRef {
+    pub(crate) id: VersionIndex,
+    pub(crate) size: usize,
+}
+
 #[repr(C)]
 #[derive(Clone)]
 pub struct GpuUniformStorageBuffer {

@@ -100,7 +100,8 @@
 //! key. [`insert_and_register`](AssetStorageResource::insert_and_register) does both
 //! steps at once, and [`get_registration`](AssetStorageResource::get_registration) /
 //! [`get_all`](AssetStorageResource::get_all) read the keys back, which is how assets
-//! are saved by key. The FFI types exist because storages cross the engine's FFI
+//! are saved by key. [`get_all_mut`](AssetStorageResource::get_all_mut) visits every asset mutably, e.g. to
+//! rebuild all of them in place. The FFI types exist because storages cross the engine's FFI
 //! boundary; the `Send`/`Sync` impls for `AssetStorageResource<T>` are written
 //! manually and conditioned on `T`. [`AssetHandle::EMPTY`] (also the `Default`) is a
 //! handle that never resolves.
@@ -239,6 +240,10 @@ impl<T: 'static> AssetStorageResource<T> {
 
     pub fn get_all(&self) -> impl Iterator<Item = (&T, Option<&str>)> {
         self.assets.iter().map(|(i, r)| (i, r.as_ref().map(|s| s.as_str())))
+    }
+
+    pub fn get_all_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.assets.iter_mut().map(|(asset, _)| asset)
     }
 }
 

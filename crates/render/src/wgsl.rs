@@ -20,6 +20,7 @@ const ENGINE_LIBRARIES: &[(&str, &str)] = &[
     ("aphyn/clusters.wgsl", include_str!("./assets/wgsl/clusters.wgsl")),
     ("aphyn/skybox.wgsl", include_str!("./assets/wgsl/skybox.wgsl")),
     ("aphyn/ssr.wgsl", include_str!("./assets/wgsl/ssr.wgsl")),
+    ("aphyn/mesh_copy.wgsl", include_str!("./assets/wgsl/mesh_copy.wgsl")),
 ];
 
 #[derive(Default, Clone)]
@@ -243,6 +244,12 @@ mod tests {
 
         validate(&composer, "shader_shadow_caster.wgsl", super::SHADOW_CASTER_SHADER_WGSL);
         validate(&composer, "shader_skybox_gradient.wgsl", super::SKYBOX_GRADIENT_SHADER_WGSL);
+        validate(&composer, "mesh_defrag.wgsl", include_str!("./assets/wgsl/mesh_defrag.wgsl"));
+        validate(
+            &composer,
+            "mesh_batch_copy.wgsl",
+            include_str!("./assets/wgsl/mesh_batch_copy.wgsl"),
+        );
 
         let standard_defs: &[&[&str]] = &[
             &[],

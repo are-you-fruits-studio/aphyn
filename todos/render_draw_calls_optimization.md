@@ -68,6 +68,10 @@ When rendering instanced geometry (and it is always instanced (when not batched 
 
 ## Idea of gpu-based batching
 
+Both CPU and GPU batching exist, chosen by `aphyn_render::MeshBatchingResource` (CPU by default; changing it converts every mesh).
+
+Implemented (replaced the CPU vertex batching of `StandardMesh`es): `aphyn_render::MeshArena` and the material feature of `aphyn_render_features`. Differences from the idea below: `BatchRequest` also carries `instance_index` (the copy shader transforms to world space), defrag moves contiguous runs so each pass needs at most 2 requests, and `BatchedMeshComponent`s are always written into the batch buffers by the CPU.
+
 All StandardMeshes are stored in a single GpuVertexBuffer and a single GpuIndexBuffer. They all store their offset and size into shared Gpu index buffer and gpu vertex buffer.
 StandardMeshes can be loaded - they just append to the shared buffers.
 StandardMeshes can be unloaded. When a StandardMesh is destroyed, the "freed" regions are remembered into a cpu buffer.
@@ -88,4 +92,4 @@ The gpu is then dispatched:
 - A single compute shader pass that executes the BatchRequest commands and copies data from the mesh buffer into the batch buffer.
     - Every shader invocation copies a single vertex and a single index from src_mesh_buffer to a single vertex and a single index of dst_batch_buffer.
 - a single draw call for every batch
-- a single draw call for every instanced draw
+- a single draw call for every instanced draw

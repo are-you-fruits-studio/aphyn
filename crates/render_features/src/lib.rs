@@ -25,11 +25,15 @@
 //! mesh's AABB, moved by the `GlobalTransform`, must intersect the camera frustum to be drawn into the
 //! view's passes, and a shadow map tile's light frustum to be drawn into that tile (so off-screen
 //! casters keep their shadows). Batched meshes and templates with `skip_frustum_culling` (the
-//! built-in UI ones) are never culled. When the material's template sets
-//! `should_use_vertex_batching` (all built-in templates do), its meshes of both kinds are transformed on
-//! the CPU and merged into vertex batches of at most [`MAX_VERTEX_COUNT_PER_BATCH`] vertices, one
-//! draw call per batch; a single mesh over that cap (or a `MeshComponent` whose mesh is not loaded)
-//! is drawn as if batching were off. Nothing is drawn without a camera: the app
+//! built-in UI ones) are never culled. `BatchedMeshComponent`s are transformed on the CPU and merged per
+//! material into vertex batches of at most [`MAX_VERTEX_COUNT_PER_BATCH`] vertices, one draw call per
+//! batch. When the material's template sets `should_use_vertex_batching` (all built-in templates do),
+//! its `MeshComponent`s join those batches too: with `aphyn_render::MeshBatchingMode::Cpu` (the default
+//! of `MeshBatchingResource`) transformed on the CPU from the mesh's RAM copy, with `Gpu` copied and
+//! transformed on the GPU from the shared mesh arena of `aphyn_render`; a mesh over that cap (or one that
+//! is not loaded) is drawn instanced instead. Changing `MeshBatchingResource::mode` converts every loaded
+//! mesh to the new mode on the next frame. Each frame also defragments at most
+//! [`MAX_DEFRAG_VERTICES_PER_FRAME`] vertices of the mesh arena (at least one mesh). Nothing is drawn without a camera: the app
 //! renders through the first [`CameraComponent`]. Lit materials are shaded by every
 //! [`StandardLightComponent`] (up to `LIGHTS_COUNT_MAX`); point and spot lights sit at their
 //! transform's position, spot and directional lights point along their local `-Y` axis. Point and spot
@@ -418,26 +422,35 @@
 //! 1. gathers one item per mesh component of every enabled entity whose material resolves
 //!    (template handle, material, instanced mesh handle or a raw pointer to the
 //!    `BatchedMeshComponent`, `local_to_world`, visibility) and sorts them by `(template, material, kind,
-//!    mesh)`, kind being instanced, batched, then vertex batched (either source, chosen when the template
-//!    has `should_use_vertex_batching` and the source fits `MAX_VERTEX_COUNT_PER_BATCH`). Visibility is `in_camera` plus a `shadow_mask` bit per
+//!    mesh)`, kind being instanced, then batched: a GPU-batched (arena) or CPU-batched (own buffers) mesh,
+//!    chosen by the mesh's storage when the template has `should_use_vertex_batching` and the mesh is loaded
+//!    and fits `MAX_VERTEX_COUNT_PER_BATCH`, or a CPU-batched `BatchedMeshComponent`. Before gathering, a
+//!    `MeshBatchingResource` mode other than the last applied one (`applied_mode`, none at first) converts
+//!    every mesh of `AssetStorageResource<StandardMesh>` with `RenderApiResource::convert_mesh`. Visibility is `in_camera` plus a `shadow_mask` bit per
 //!    `ShadowAtlasResource` view (at most `SHADOW_VIEWS_MAX` = 64, so a `u64`), tested with
 //!    `aphyn_math::Frustum`s built from `CurrentRenderingResource::world_to_clip` and each view's
 //!    `world_to_clip` (the globals feature is registered first, so the views are already laid out).
 //!    Shadow bits are only set when the template has a `Shadow` pass. Items with nothing to test
 //!    (batched, `skip_frustum_culling`, mesh or template not loaded) are visible everywhere; items
 //!    visible nowhere are dropped,
-//! 2. calls `RenderApiResource::upload_material_changes` once per material (snapshot-driven),
-//! 3. uploads the frame's geometry: per `(material, mesh)` run the camera-visible instance matrices,
+//! 2. calls `RenderApiResource::upload_material_changes` once per material (snapshot-driven), then
+//!    `RenderApiResource::defragment_meshes`, which may move meshes inside the arena,
+//! 3. resolves every arena mesh's `MeshSlot` (after the defragmentation, so the ranges are final for
+//!    the frame), then uploads the frame's geometry: per `(material, mesh)` run the camera-visible instance matrices,
 //!    then, when any item of the run casts, one compacted range per shadow view (kept in
-//!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material the CPU-transformed batched vertices (vertex
-//!    colors are taken as linear and copied as is) into one growing vertex buffer; per material the
-//!    vertex-batched items, laid out by `layout_vertex_batches` once for the camera-visible items and,
-//!    when any item casts, once per shadow view (ranges kept in `batch_shadow_ranges`): their vertices
-//!    (the mesh's RAM copy or the component's, CPU-transformed like batched ones) go into a growing
-//!    vertex buffer and their indices, offset to the vertices' absolute position, into a growing index
-//!    buffer, a new batch (an index range in `vertex_batches`) starting whenever the next source would
-//!    push the batch past `MAX_VERTEX_COUNT_PER_BATCH` vertices. All ranges of the frame
-//!    coexist in the buffers, so passes may run in any order,
+//!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material one
+//!    instance per batched item (read by the batch copy, not drawn), then the batched items laid out by
+//!    `layout_vertex_batches` once for the camera-visible items and, when any item casts, once per shadow
+//!    view (ranges kept in `batch_shadow_ranges`). Each source gets the next vertex and index range of the
+//!    growing batch vertex and index buffers; a new batch (an index range in `vertex_batches`) starts
+//!    whenever the next source would push the batch past `MAX_VERTEX_COUNT_PER_BATCH` vertices. A
+//!    `BatchedMeshComponent` is CPU-transformed (vertex colors taken as linear, copied as is) and written
+//!    there right away, its indices offset to the vertices' absolute position; a GPU-batched mesh adds an
+//!    `aphyn_render::BatchRequest` (arena source ranges, destination ranges, `base_vertex` = destination
+//!    vertex, its instance). The requests, sorted by destination because the cursor only grows, are
+//!    uploaded to a growing storage buffer and executed by `MeshArena::copy_batches`. The batch buffers
+//!    are capped at `MAX_MESH_BUFFER_BYTES`; sources past that are not drawn and printed once. All ranges
+//!    of the frame coexist in the buffers, so passes may run in any order,
 //! 4. builds one draw per (template pass, geometry run) whose material has GPU data for that pass;
 //!    a material whose template does not resolve or whose GPU data was never built is skipped and
 //!    printed once (tracked in `logged`),
@@ -457,8 +470,11 @@
 //! repeats the draw once per shadow view with no color target, the atlas as depth, the tile as
 //! viewport, that view's instance range and only that view's caster uniform at group 0 binding 0.
 //! Other passes draw the camera range; empty ranges issue no draw. The caster shader declares no
-//! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Batched draws and
-//! vertex batches (one indexed draw per batch of the view's range) pass a one-element identity instance buffer. The batched pointers are only dereferenced inside
+//! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Instanced draws
+//! use the mesh's own buffers, or for an arena mesh the shared vertex and index buffers of its page (both
+//! pages' buffers are cloned once per pass closure, since a loader may grow them) with the mesh's index
+//! range and its first vertex as `base_vertex`. Vertex batches (one indexed
+//! draw per batch of the view's range) pass a one-element identity instance buffer. The batched pointers are only dereferenced inside
 //! `add_passes`, while no entity can change; the item vec is cleared before returning.
 //!
 //! #### Built-ins
@@ -559,7 +575,7 @@ pub use utils::*;
 
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
-use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
+use aphyn_render::{ComputeShader, Material, MaterialTemplate, MeshBatchingResource, Shader, StandardMesh, StandardTexture};
 
 pub const SYSTEM_GROUP_RENDER: &str = "aphyn_render";
 
@@ -586,6 +602,7 @@ pub fn add_render_features_module_to(
     resources.insert(AssetStorageResource::<Shader>::new());
     resources.insert(AssetStorageResource::<ComputeShader>::new());
     resources.insert(AssetStorageResource::<StandardMesh>::new());
+    resources.insert(MeshBatchingResource::default());
     resources.insert(AssetStorageResource::<StandardTexture>::new());
     resources.insert(GizmosResource::default());
     resources.insert(GizmosFrameResource::default());

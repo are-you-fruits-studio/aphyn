@@ -203,6 +203,13 @@ impl<T> VersionCollection<T> {
             next_index: 0,
         }
     }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.items.iter_mut().filter_map(|item| match &mut item.data {
+            FfiOption::Some(data) => Some(data),
+            FfiOption::None => None,
+        })
+    }
 }
 
 impl<'a, T> IntoIterator for &'a VersionCollection<T> {

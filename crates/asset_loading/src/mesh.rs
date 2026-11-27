@@ -3,13 +3,17 @@ use std::path::Path;
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{ResourcesHolderMut, ResourcesHolderRef};
 use aphyn_math::{Vec2, Vec3, Vec4};
-use aphyn_render::{CoordinateSpaceType, RenderApiResource, StandardMesh, StandardMeshAssetMetadata, StandardVertex};
+use aphyn_render::{
+    CoordinateSpaceType, MeshBatchingMode, MeshBatchingResource, RenderApiResource, StandardMesh, StandardMeshAssetMetadata,
+    StandardVertex,
+};
 use aphyn_serialization::*;
 
 use crate::AssetLoader;
 
 pub struct MeshHandleLoader<'a> {
     pub render_api: &'a RenderApiResource,
+    pub mode: MeshBatchingMode,
     pub meshes: &'a mut AssetStorageResource<StandardMesh>,
 }
 
@@ -18,6 +22,7 @@ impl<'a> MeshHandleLoader<'a> {
         Some(unsafe {
             Self {
                 render_api: &*res.get_ptr::<RenderApiResource>()?,
+                mode: batching_mode(res.get::<MeshBatchingResource>()),
                 meshes: &mut *res.get_ptr::<AssetStorageResource<StandardMesh>>()?,
             }
         })
@@ -43,6 +48,7 @@ impl<'a, S: Copy + SerializerCtxState<StandardMeshAssetMetadata>> AssetLoader<S>
     ) -> Option<Self::Asset> {
         MeshLoader {
             render_api: self.render_api,
+            mode: self.mode,
         }
         .load_from_deserialized(ctx.deserialize_default("", value), assets_dir_path)
     }
@@ -52,12 +58,14 @@ impl<'a, S: Copy + SerializerCtxState<StandardMeshAssetMetadata>> AssetLoader<S>
 
 pub struct MeshLoader<'a> {
     pub render_api: &'a RenderApiResource,
+    pub mode: MeshBatchingMode,
 }
 
 impl<'a> MeshLoader<'a> {
     pub fn from_world(res: ResourcesHolderRef<'a>) -> Option<Self> {
         Some(Self {
             render_api: res.get::<RenderApiResource>()?,
+            mode: batching_mode(res.get::<MeshBatchingResource>()),
         })
     }
 
@@ -74,7 +82,7 @@ impl<'a> MeshLoader<'a> {
         assets_dir_path: impl AsRef<Path>,
     ) -> Option<StandardMesh> {
         if value.raw_mesh.as_str().is_empty() {
-            return Some(self.render_api.create_mesh(&[], &[], Some(value)));
+            return Some(self.render_api.create_mesh(self.mode, &[], &[], Some(value)));
         }
 
         let mut path = assets_dir_path.as_ref().to_path_buf();
@@ -155,7 +163,7 @@ impl<'a> MeshLoader<'a> {
             }
         }
 
-        let mesh = self.render_api.create_mesh(&vertices, &indices, Some(value));
+        let mesh = self.render_api.create_mesh(self.mode, &vertices, &indices, Some(value));
 
         Some(mesh)
     }
@@ -189,4 +197,8 @@ pub fn calculate_tangent_bitangent(pos: [Vec3<f32>; 3], uv: [Vec2<f32>; 3]) -> (
     let bitangent = (edge2 * duv1.x - edge1 * duv2.x) * r;
 
     (tangent.normalized(), bitangent.normalized())
+}
+
+pub(crate) fn batching_mode(resource: Option<&MeshBatchingResource>) -> MeshBatchingMode {
+    resource.map(|resource| resource.mode).unwrap_or_default()
 }

@@ -28,8 +28,8 @@ use crate::{
     BufferResource, ComputeShaderResource, RenderApiCache, RenderApiResources, RenderApiState, SamplerResource, ShaderResource,
     TextureResource,
     buffers::{
-        GpuBufferWriter, GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer, GpuVertexBufferLayout,
-        GpuVertexBufferLayoutEntryTy,
+        FfiBufferRef, GpuBufferRef, GpuBufferWriter, GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer,
+        GpuVertexBufferLayout, GpuVertexBufferLayoutEntryTy,
     },
     compute_pipeline_name,
 };
@@ -1619,11 +1619,46 @@ impl RenderApiInner {
         pass: FfiRenderPass,
         index_buffer: &GpuIndexBuffer,
         indices: Range<usize>,
+        base_vertex: i32,
         instances: Range<usize>,
     ) -> bool {
         self.encode_pass(pass, Some(index_buffer), None, |render_pass| {
-            render_pass.draw_indexed(to_u32_range(indices), 0, to_u32_range(instances));
+            render_pass.draw_indexed(to_u32_range(indices), base_vertex, to_u32_range(instances));
         })
+    }
+
+    fn copy_buffer(&self, src: FfiBufferRef, src_offset: usize, dst: FfiBufferRef, dst_offset: usize, size: usize) -> bool {
+        if src.id == dst.id || [src_offset, dst_offset, size].iter().any(|x| x % 4 != 0) {
+            return false;
+        }
+        if src_offset.checked_add(size).is_none_or(|end| end > src.size)
+            || dst_offset.checked_add(size).is_none_or(|end| end > dst.size)
+        {
+            return false;
+        }
+        if size == 0 {
+            return true;
+        }
+
+        let (src, dst) = {
+            let state = self.state.lock().unwrap();
+            let buffers = &state.resources.buffers;
+            (
+                buffers.get(src.id).map(|resource| resource.buffer.clone()),
+                buffers.get(dst.id).map(|resource| resource.buffer.clone()),
+            )
+        };
+        let (Some(src), Some(dst)) = (src, dst) else {
+            return false;
+        };
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("aphyn buffer copy encoder"),
+        });
+        encoder.copy_buffer_to_buffer(&src, src_offset as u64, &dst, dst_offset as u64, size as u64);
+        self.queue.submit([encoder.finish()]);
+
+        true
     }
 
     // todo: indirect draws
@@ -2091,7 +2126,16 @@ struct RenderApiVTable {
         pass: FfiRenderPass<'_>,
         index_buffer: &GpuIndexBuffer,
         indices: FfiRange,
+        base_vertex: i32,
         instances: FfiRange,
+    ) -> bool,
+    copy_buffer_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        src: FfiBufferRef,
+        src_offset: usize,
+        dst: FfiBufferRef,
+        dst_offset: usize,
+        size: usize,
     ) -> bool,
     draw_to_surface_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
@@ -2255,9 +2299,20 @@ impl RenderApi {
             pass: FfiRenderPass<'_>,
             index_buffer: &GpuIndexBuffer,
             indices: FfiRange,
+            base_vertex: i32,
             instances: FfiRange,
         ) -> bool {
-            unsafe { inner_ref(this) }.draw_indexed(pass, index_buffer, indices.into_range(), instances.into_range())
+            unsafe { inner_ref(this) }.draw_indexed(pass, index_buffer, indices.into_range(), base_vertex, instances.into_range())
+        }
+        unsafe extern "C-unwind" fn ffi_copy_buffer(
+            this: *const c_void,
+            src: FfiBufferRef,
+            src_offset: usize,
+            dst: FfiBufferRef,
+            dst_offset: usize,
+            size: usize,
+        ) -> bool {
+            unsafe { inner_ref(this) }.copy_buffer(src, src_offset, dst, dst_offset, size)
         }
         unsafe extern "C-unwind" fn ffi_draw_to_surface(
             this: *const c_void,
@@ -2316,6 +2371,7 @@ impl RenderApi {
                 write_texture_fn: ffi_write_texture,
                 draw_fn: ffi_draw,
                 draw_indexed_fn: ffi_draw_indexed,
+                copy_buffer_fn: ffi_copy_buffer,
                 draw_to_surface_fn: ffi_draw_to_surface,
                 dispatch_fn: ffi_dispatch,
                 clear_textures_fn: ffi_clear_textures,
@@ -2454,6 +2510,7 @@ impl RenderApi {
         pass: &GpuRenderPass,
         index_buffer: &GpuIndexBuffer,
         indices: Range<usize>,
+        base_vertex: i32,
         instances: Range<usize>,
     ) -> bool {
         pass.with_ffi(|pass| unsafe {
@@ -2462,9 +2519,23 @@ impl RenderApi {
                 pass,
                 index_buffer,
                 FfiRange::from_range(indices),
+                base_vertex,
                 FfiRange::from_range(instances),
             )
         })
+    }
+
+    // byte offsets and size
+    pub fn copy_buffer<'a, 'b>(
+        &self,
+        src: impl Into<GpuBufferRef<'a>>,
+        src_offset: usize,
+        dst: impl Into<GpuBufferRef<'b>>,
+        dst_offset: usize,
+        size: usize,
+    ) -> bool {
+        let (src, dst) = (src.into().to_ffi(), dst.into().to_ffi());
+        unsafe { (self.vtable.copy_buffer_fn)(self.data.get(), src, src_offset, dst, dst_offset, size) }
     }
 
     // todo: allow several draws per frame
@@ -3304,6 +3375,29 @@ mod tests {
 
         let data = api.read_uniform_storage_buffer(&buffer).unwrap();
         assert_eq!(data.to_vec(), [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn copies_between_buffers() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let indices = api.create_index_buffer(None, 4);
+        assert!(api.write_index_buffer_with(&indices, 0, 16, |mut bytes| bytes.copy_from_slice(&[1u8; 16])));
+        let buffer = api.create_uniform_storage_buffer(None, 16);
+
+        assert!(api.copy_buffer(&indices, 4, &buffer, 8, 8));
+        assert_eq!(
+            api.read_uniform_storage_buffer(&buffer).unwrap().to_vec(),
+            [[0; 8], [1; 8]].concat()
+        );
+
+        assert!(!api.copy_buffer(&buffer, 0, &buffer, 8, 4), "same buffer");
+        assert!(!api.copy_buffer(&indices, 2, &buffer, 0, 4), "unaligned");
+        assert!(!api.copy_buffer(&indices, 8, &buffer, 0, 12), "source out of range");
+        assert!(!api.copy_buffer(&indices, 0, &buffer, 12, 8), "destination out of range");
+        assert!(api.copy_buffer(&indices, 0, &buffer, 0, 0));
     }
 
     #[test]
@@ -4177,9 +4271,9 @@ mod tests {
             ..pass_without_target(&shader)
         };
 
-        assert!(api.draw_indexed(&pass, &filled, 0..3, 0..1));
-        assert!(!api.draw_indexed(&pass, &empty, 0..0, 0..1));
-        assert!(!api.draw_indexed(&pass, &empty, 0..3, 0..1));
+        assert!(api.draw_indexed(&pass, &filled, 0..3, 0, 0..1));
+        assert!(!api.draw_indexed(&pass, &empty, 0..0, 0, 0..1));
+        assert!(!api.draw_indexed(&pass, &empty, 0..3, 0, 0..1));
     }
 
     #[test]
@@ -5385,7 +5479,7 @@ mod tests {
             ..pass_without_target(&shader)
         };
 
-        assert!(api.draw_indexed(&pass, &indices, 0..3, 0..1));
+        assert!(api.draw_indexed(&pass, &indices, 0..3, 0, 0..1));
         assert_eq!(read_texture_rgba8(&api, &target, 0), [255, 255, 0, 255].repeat(16));
     }
 

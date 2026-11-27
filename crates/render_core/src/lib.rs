@@ -119,6 +119,16 @@
 //! [`fill`](GpuBufferWriter::fill)) and split ([`slice`](GpuBufferWriter::slice),
 //! [`chunks_exact`](GpuBufferWriter::chunks_exact)), never read. Bytes it leaves unwritten are undefined.
 //!
+//! [`RenderApi::copy_buffer`] copies bytes between two buffers of any kind, named through
+//! [`GpuBufferRef`] (`&GpuVertexBuffer`, `&GpuIndexBuffer` and `&GpuUniformStorageBuffer` convert into
+//! it). It submits its own copy, like a dispatch, and returns `false` when both are the same buffer,
+//! when an offset or the size is not a multiple of 4, or when a range does not fit its buffer. Growing a
+//! buffer is creating a larger one and copying the old content into it.
+//!
+//! [`RenderApi::draw_indexed`] takes a `base_vertex` that is added to every index before the vertex
+//! fetch, so meshes packed into one shared vertex buffer can keep indices relative to their own
+//! first vertex.
+//!
 //! Buffers may be empty, and writes to an empty buffer return `false`. A draw with an empty vertex
 //! or index buffer returns `false`, even when its ranges are empty. An empty [`GpuUniformStorageBuffer`]
 //! can be bound where the shader's binding fits into 4 bytes; a larger binding makes the draw fail.
