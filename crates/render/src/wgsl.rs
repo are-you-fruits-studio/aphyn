@@ -242,6 +242,19 @@ mod tests {
             include_str!("./assets/mip_fill_shader.wgsl"),
         );
 
+        let spd_defs: &[&[&str]] = &[&[], &["SPD_RGBA8"], &["SPD_MIPS_6"], &["SPD_RGBA8", "SPD_MIPS_6"]];
+
+        for defs in spd_defs {
+            let code = composer
+                .compose("spd_downsample.wgsl", include_str!("./assets/spd_downsample.wgsl"), defs)
+                .unwrap();
+            let module =
+                naga::front::wgsl::parse_str(&code).unwrap_or_else(|error| panic!("{defs:?}\n{}", error.emit_to_string(&code)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|error| panic!("{defs:?}\n{}", error.emit_to_string(&code)));
+        }
+
         validate(&composer, "shader_shadow_caster.wgsl", super::SHADOW_CASTER_SHADER_WGSL);
         validate(&composer, "shader_skybox_gradient.wgsl", super::SKYBOX_GRADIENT_SHADER_WGSL);
         validate(&composer, "mesh_defrag.wgsl", include_str!("./assets/wgsl/mesh_defrag.wgsl"));

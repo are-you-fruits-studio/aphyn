@@ -797,11 +797,19 @@ fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -
     }
 }
 
+const PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE: u32 = 6;
+
 fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)> {
+    let mut required_limits = wgpu::Limits::default();
+
+    if adapter.limits().max_storage_textures_per_shader_stage >= PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE {
+        required_limits.max_storage_textures_per_shader_stage = PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE;
+    }
+
     let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         // without it, sampling an `R32Float` texture fails validation
         required_features: adapter.features() & wgpu::Features::FLOAT32_FILTERABLE,
-        required_limits: wgpu::Limits::default(),
+        required_limits,
         label: None,
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
@@ -902,6 +910,14 @@ impl RenderApiInner {
 
     fn surface_size(&self) -> [usize; 2] {
         self.surface.as_ref().map_or([0, 0], |surface| surface.lock().unwrap().size)
+    }
+
+    fn limits(&self) -> GpuLimits {
+        let limits = self.device.limits();
+
+        GpuLimits {
+            max_storage_textures_per_shader_stage: limits.max_storage_textures_per_shader_stage as usize,
+        }
     }
 
     fn resize_surface(&self, size: [usize; 2]) {
@@ -2070,6 +2086,7 @@ impl FfiBinding<'_> {
 #[repr(C)]
 struct RenderApiVTable {
     surface_size_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> FfiArray<usize, 2>,
+    limits_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> GpuLimits,
     resize_surface_fn: unsafe extern "C-unwind" fn(this: *const c_void, size: FfiArray<usize, 2>),
     set_vsync_fn: unsafe extern "C-unwind" fn(this: *const c_void, is_vsync: bool),
     create_vertex_buffer_fn: unsafe extern "C-unwind" fn(
@@ -2199,6 +2216,9 @@ impl RenderApi {
     fn from_inner(inner: RenderApiInner) -> Self {
         unsafe extern "C-unwind" fn ffi_surface_size(this: *const c_void) -> FfiArray<usize, 2> {
             FfiArray(unsafe { inner_ref(this) }.surface_size())
+        }
+        unsafe extern "C-unwind" fn ffi_limits(this: *const c_void) -> GpuLimits {
+            unsafe { inner_ref(this) }.limits()
         }
         unsafe extern "C-unwind" fn ffi_resize_surface(this: *const c_void, size: FfiArray<usize, 2>) {
             unsafe { inner_ref(this) }.resize_surface(size.0)
@@ -2358,6 +2378,7 @@ impl RenderApi {
             data: FfiDroppable::new(Arc::new(inner)),
             vtable: FfiStaticRef::new(&RenderApiVTable {
                 surface_size_fn: ffi_surface_size,
+                limits_fn: ffi_limits,
                 resize_surface_fn: ffi_resize_surface,
                 set_vsync_fn: ffi_set_vsync,
                 create_vertex_buffer_fn: ffi_create_vertex_buffer,
@@ -2392,6 +2413,10 @@ impl RenderApi {
 
     pub fn surface_size(&self) -> [usize; 2] {
         unsafe { (self.vtable.surface_size_fn)(self.data.get()) }.0
+    }
+
+    pub fn limits(&self) -> GpuLimits {
+        unsafe { (self.vtable.limits_fn)(self.data.get()) }
     }
 
     pub fn resize_surface(&self, size: [usize; 2]) {
@@ -2636,6 +2661,12 @@ impl GpuShader {
             .iter()
             .find(|entry| entry.binding == binding)
     }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct GpuLimits {
+    pub max_storage_textures_per_shader_stage: usize,
 }
 
 #[repr(C)]
@@ -5234,6 +5265,22 @@ mod tests {
             bind_groups: bindings,
             workgroups: [1, 1, 1],
         }
+    }
+
+    #[test]
+    fn reports_the_requested_storage_texture_limit() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let limits = api.limits();
+        let device_limits = api.inner().device.limits();
+
+        assert_eq!(
+            limits.max_storage_textures_per_shader_stage,
+            device_limits.max_storage_textures_per_shader_stage as usize
+        );
+        assert!(matches!(limits.max_storage_textures_per_shader_stage, 4 | 6));
     }
 
     #[test]

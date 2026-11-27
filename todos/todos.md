@@ -1,6 +1,5 @@
 # Immediate
 
-- control gpu device selection with env variable
 - optimize rendering
     - upload geometry
     - MaterialRenderFeature::gather
@@ -87,7 +86,6 @@
 # Not prioritized yet
 
 - make gpu batching universal (allows multiple big meshes) and not limited to the size of 2 pages of vertex arena. GPU batching works better on discrete gpu. Integrated gpu handles both cpu and gpu batching with similar performance
-- SPD (Single Pass Downsampling)
 - subsurface scattering
 - scroll while RMB pressed changes camera movement speed
 - cubemaps support

@@ -91,7 +91,8 @@
 //! shallow: the clone names the same GPU texture and has the same [`id`](StandardTexture::id).
 //! [`clear_color_target`] clears a color texture to a color, and
 //! [`generate_mipmaps`](RenderApiResource::generate_mipmaps) refills mip levels `1..` of any color
-//! core texture from its level 0 (e.g. after drawing into it).
+//! core texture from its level 0 (e.g. after drawing into it), with a compute downsampler for
+//! `Rgba16Float` and `Rgba8Unorm` and a raster fill for the other formats.
 //!
 //! #### Shaders
 //!
@@ -544,11 +545,25 @@
 //! pads any source with fewer than four channels out to RGBA with opaque alpha; `Rgba16Float` data
 //! must already be 8 bytes per pixel. Empty data skips the upload and leaves the texture zeroed,
 //! which is how render targets are created. Its sampler uses the caller's [`FilterMode`], which is
-//! core's `GpuFilterMode`. With `should_generate_mipmaps` it allocates the full mip chain and fills
-//! each level `n` by drawing a fullscreen triangle with `mip_fill_shader.wgsl` into level `n` while
-//! sampling level `n - 1` (instance `n - 1`), with the `Linear` mip fill sampler and no culling. The
-//! fill keeps alpha. That loop is `assets::texture::generate_mipmaps`, which
-//! [`generate_mipmaps`](RenderApiResource::generate_mipmaps) exposes for any core texture.
+//! core's `GpuFilterMode`. With `should_generate_mipmaps` it allocates the full mip chain and fills it
+//! with `assets::texture::generate_mipmaps`, which
+//! [`generate_mipmaps`](RenderApiResource::generate_mipmaps) exposes for any core texture. Both keep
+//! alpha, and `MipGenerator` (owned by [`RenderApiResource`]) holds their shaders:
+//!
+//! - `Rgba16Float` and `Rgba8Unorm` go through `spd_downsample.wgsl`, an AMD-SPD-style compute
+//!   downsampler. One dispatch reads level `b` with `textureLoad` and writes levels `b + 1 ..= b + N`
+//!   as storage textures. Each workgroup of 64 threads reduces a `2^N` texel tile: its first levels in
+//!   registers, the rest in an 8x8 workgroup shared array with a barrier per level. `N` is 6 (64x64 tiles,
+//!   levels 1-3 in registers) when core's `limits()` grants 6 storage textures per stage, and 4 otherwise
+//!   (16x16 tiles, level 1 in registers). Keep the shared array at 1 KB: under Nsight Graphics (DX12 and
+//!   Vulkan) a 256-thread variant with a 4 KB array hung the GPU, while it ran fine without Nsight;
+//!   the defines `SPD_MIPS_6` and `SPD_RGBA8` select the variant. The filter is a 2x2 box. For odd sizes the
+//!   last row or column is dropped, as in AMD SPD, and a parent read is clamped only where that level is
+//!   1 texel wide. Outputs past the last level of a shorter final pass bind distinct mips of a per-format
+//!   dummy texture. There is no cross-workgroup atomic: WGSL has no globally coherent memory, so every
+//!   `N` levels take one dispatch.
+//! - Every other format draws a fullscreen triangle with `mip_fill_shader.wgsl` into each level `n` while
+//!   sampling level `n - 1` (instance `n - 1`), with the `Linear` mip fill sampler and no culling.
 //!
 //! The world-to-clip and window-to-clip matrices live in [`StandardUniformGlobal`] (written by the
 //! globals feature of `aphyn_render_features` once per view), and a shader decides which one to use.
@@ -690,7 +705,7 @@
 //! shaders `mesh_defrag.wgsl` and `mesh_batch_copy.wgsl`; its `MeshCopyRequest` must match
 //! [`BatchRequest`], and `MESH_VERTEX_WORDS` / `INSTANCE_WORDS` the sizes of [`StandardVertex`] and
 //! [`StandardInstance`]. The `engine_shaders_are_valid` unit test
-//! composes every library, `mip_fill_shader.wgsl`, `shader_shadow_caster.wgsl`, `shader_skybox_gradient.wgsl`, both mesh copy shaders, and the seven `shader_standard.wgsl` define sets,
+//! composes every library, `mip_fill_shader.wgsl`, the four `spd_downsample.wgsl` variants, `shader_shadow_caster.wgsl`, `shader_skybox_gradient.wgsl`, both mesh copy shaders, and the seven `shader_standard.wgsl` define sets,
 //! and `custom_shader_with_user_library_is_valid` composes a custom standard shader with a user
 //! library; both validate with `naga`, so no GPU is needed. The composer uses std types because it
 //! runs at shader creation and is not stored in the world.

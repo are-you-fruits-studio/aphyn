@@ -176,6 +176,10 @@
 //!
 //! Every dispatch submits its own work, like a draw, so later draws and dispatches see its writes.
 //!
+//! The device is requested with wgpu's default limits, except that it asks for 6 storage textures per
+//! shader stage when the adapter supports that (the default is 4). [`RenderApi::limits`] returns the
+//! granted [`GpuLimits`], so a caller can pick a shader variant that fits.
+//!
 //! #### Storage bindings
 //!
 //! `texture_storage_2d` bindings reflect as [`GpuBindingTy::StorageTexture`] with the format and a
