@@ -15,6 +15,7 @@ use crate::{
         ui_interaction::{ButtonClickEvent, DOUBLE_CLICK_INTERVAL, HoverAreaComponent, check_ui_interaction_system},
         world_preload::{SimulatedWorldResource, preload_assets_into_simulated_world_system, tick_simulated_world_system},
     },
+    theme::PAL,
 };
 
 const MOVE_SPEED: f32 = 5.0;
