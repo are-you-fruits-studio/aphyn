@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aphyn::*;
 
@@ -11,6 +11,7 @@ use crate::{
             systems::update_hierarchy_window_system,
         },
         scene_light::SceneLightResource,
+        scroll::WHEEL_LINE_PIXELS,
         transform_gizmo::{TransformGizmoMeshResource, TransformGizmoResource, build_transform_gizmo_mesh},
         ui_interaction::{ButtonClickEvent, DOUBLE_CLICK_INTERVAL, HoverAreaComponent, check_ui_interaction_system},
         world_preload::{SimulatedWorldResource, preload_assets_into_simulated_world_system, tick_simulated_world_system},
@@ -18,7 +19,11 @@ use crate::{
     theme::PAL,
 };
 
-const MOVE_SPEED: f32 = 5.0;
+const DEFAULT_MOVE_SPEED: f32 = 5.0;
+const MIN_MOVE_SPEED: f32 = 0.1;
+const MAX_MOVE_SPEED: f32 = 500.0;
+const SPEED_STEP: f32 = 1.2;
+const SPEED_OVERLAY_DURATION: Duration = Duration::from_secs(1);
 const LOOK_SENSITIVITY: f32 = 0.004;
 const PITCH_LIMIT: f32 = 89.0_f32.to_radians();
 const FOCUS_DISTANCE_SCALE: f32 = 3.0;
@@ -37,6 +42,7 @@ pub fn register_feature(ctx: FeatureInitCtx) {
     update
         .group(SYSTEM_GROUP)
         .insert_child_system(control_scene_camera_system)
+        .insert_child_system(update_scene_speed_overlay_system)
         .insert_child_system(focus_scene_camera_on_entity_system)
         .insert_child_system(sync_simulated_window_system)
         .insert_child_system(render_scene_window_system);
@@ -63,10 +69,19 @@ pub fn register_feature(ctx: FeatureInitCtx) {
     update
         .order_system(focus_scene_camera_on_entity_system)
         .before_system(update_hierarchy_window_system);
+
+    update
+        .order_system(control_scene_camera_system)
+        .before_system(update_scene_speed_overlay_system);
 }
 
 #[derive(Component, Default, Debug)]
 pub struct SceneViewImageComponent;
+
+#[derive(Component, Debug)]
+pub struct SceneSpeedOverlayComponent {
+    pub text: EntityId,
+}
 
 #[derive(Resource)]
 pub struct SceneCameraResource {
@@ -77,6 +92,8 @@ pub struct SceneCameraResource {
     pub is_controlling: bool,
     pub last_mouse_pos: Vec2<f32>,
     pub last_tick: Instant,
+    pub move_speed: f32,
+    pub speed_changed_at: Option<Instant>,
 }
 
 impl SceneCameraResource {
@@ -101,6 +118,8 @@ impl Default for SceneCameraResource {
             is_controlling: false,
             last_mouse_pos: Vec2::splat(0.0),
             last_tick: Instant::now(),
+            move_speed: DEFAULT_MOVE_SPEED,
+            speed_changed_at: None,
         }
     }
 }
@@ -146,6 +165,12 @@ pub fn control_scene_camera_system(
         return;
     }
 
+    let wheel_notches = input.mouse.scroll_delta_lines[1] + input.mouse.scroll_delta_pixels[1] as f32 / WHEEL_LINE_PIXELS;
+    if wheel_notches != 0.0 {
+        camera_res.move_speed = (camera_res.move_speed * SPEED_STEP.powf(wheel_notches)).clamp(MIN_MOVE_SPEED, MAX_MOVE_SPEED);
+        camera_res.speed_changed_at = Some(now);
+    }
+
     camera_res.yaw += mouse_delta.x * LOOK_SENSITIVITY;
     camera_res.pitch = (camera_res.pitch + mouse_delta.y * LOOK_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
 
@@ -156,7 +181,42 @@ pub fn control_scene_camera_system(
     let local_dir = Vec3::new(axis(KeyCode::KeyD, KeyCode::KeyA), 0.0, axis(KeyCode::KeyW, KeyCode::KeyS));
     let world_dir = camera_res.scale_rotation() * local_dir;
 
-    camera_res.position += world_dir * (MOVE_SPEED * dt);
+    let speed = camera_res.move_speed;
+    camera_res.position += world_dir * (speed * dt);
+}
+
+fn update_scene_speed_overlay_system(mut world: WorldDataMut) {
+    let Some(camera_res) = world.resources().get::<SceneCameraResource>() else {
+        return;
+    };
+    let speed = camera_res.move_speed;
+    let is_visible = camera_res
+        .speed_changed_at
+        .is_some_and(|t| t.elapsed() < SPEED_OVERLAY_DURATION);
+
+    let overlays = world
+        .entities()
+        .query::<(&SceneSpeedOverlayComponent, EntityId)>()
+        .iter()
+        .map(|(overlay_c, ent)| (ent, overlay_c.text))
+        .collect::<Vec<_>>();
+
+    let text = match speed {
+        s if s < 10.0 => format!("Speed: {s:.2}"),
+        s if s < 100.0 => format!("Speed: {s:.1}"),
+        s => format!("Speed: {s:.0}"),
+    };
+
+    let mut ec = world.entities_mut();
+    for (ent_overlay, ent_text) in overlays {
+        set_locally_disabled(ec.as_mut(), ent_overlay, !is_visible);
+        if is_visible
+            && let Some(text_c) = ec.get_component_mut::<TextComponent>(ent_text)
+            && text_c.text.as_str() != text
+        {
+            text_c.text = text.as_str().into();
+        }
+    }
 }
 
 fn focus_scene_camera_on_entity_system(

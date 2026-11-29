@@ -6,7 +6,7 @@ use crate::{
             SceneAmbientOverrideButtonComponent, SceneLightButtonComponent, SceneLightField, SceneLightFieldComponent,
             SceneLightPanelComponent, SceneLightSettings, SceneShadowsButtonComponent,
         },
-        scene_window::SceneViewImageComponent,
+        scene_window::{SceneSpeedOverlayComponent, SceneViewImageComponent},
         transform_gizmo::{GizmoSpaceButtonComponent, GizmoTool, GizmoToolButtonComponent},
         ui_interaction::HoverAreaComponent,
     },
@@ -30,6 +30,7 @@ const PANEL_ROWS: f32 = 5.0;
 const SWITCH_WIDTH: f32 = 28.0;
 const SWITCH_HEIGHT: f32 = 14.0;
 const SWITCH_KNOB: f32 = 10.0;
+const SPEED_OVERLAY_WIDTH: f32 = 96.0;
 
 pub fn init_window_as_scene(mut world: WorldDataMut, ent_window: EntityId) {
     let ent_image = init_window_as_view(world.as_mut(), ent_window, SceneViewImageComponent);
@@ -75,9 +76,11 @@ pub fn init_window_as_scene(mut world: WorldDataMut, ent_window: EntityId) {
         ent.as_mut(),
         assets_res,
         ent_image,
-        "RMB look · WASD fly · double-click in Hierarchy to focus",
+        "RMB look · WASD fly · RMB+wheel speed · double-click in Hierarchy to focus",
         1.0,
     );
+
+    spawn_speed_overlay(ent.as_mut(), assets_res, ent_image);
 
     for (text, width, tool) in buttons {
         match tool {
@@ -409,6 +412,63 @@ fn spawn_view_hint(mut ent: EntitiesHolderMut, assets_res: &StandardAssetsResour
         ),
     );
     set_parent(ent.as_mut(), ent_hint, ent_image);
+}
+
+fn spawn_speed_overlay(mut ent: EntitiesHolderMut, assets_res: &StandardAssetsResource, ent_image: EntityId) {
+    let ent_overlay = ent.create_entity();
+    let ent_text = ent.create_entity();
+
+    ent.set_components(
+        ent_overlay,
+        (
+            GlobalRectComponent::default(),
+            LocalDisabledComponent,
+            LocalRectComponent {
+                anchor: Vec2::new(1.0, 0.0),
+                pivot: Vec2::new(1.0, 0.0),
+                offset: Vec2::new(UiVal::px(-TOOLBAR_MARGIN), UiVal::px(TOOLBAR_MARGIN)),
+                scale: Vec2::new(UiVal::px(SPEED_OVERLAY_WIDTH).into(), UiVal::px(TOOLBAR_HEIGHT).into()),
+                ..Default::default()
+            },
+            BatchedMeshComponent::default(),
+            MaterialComponent {
+                material: assets_res.material_panel.clone(),
+            },
+            ImageComponent {
+                color: PAL.surface_overlay,
+                ..Default::default()
+            },
+            SceneSpeedOverlayComponent { text: ent_text },
+        ),
+    );
+    set_parent(ent.as_mut(), ent_overlay, ent_image);
+
+    ent.set_components(
+        ent_text,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                parent_padding_min: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
+                parent_padding_max: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
+                ..Default::default()
+            },
+            BatchedMeshComponent::default(),
+            MaterialComponent {
+                material: assets_res.material_text_mono.clone(),
+            },
+            TextComponent {
+                color: PAL.text_1,
+                font: assets_res.font_mono.clone(),
+                font_size: UiVal::px(theme::FONT_MONO),
+                horizontal_align: HorizontalAlign::Middle,
+                vertical_align: VerticalAlign::Middle,
+                horizontal_spacing: UiVal::px(0.0),
+                is_y_inverted: true,
+                text: "".into(),
+            },
+        ),
+    );
+    set_parent(ent.as_mut(), ent_text, ent_overlay);
 }
 
 fn init_window_as_view<C: 'static + Component>(mut world: WorldDataMut, ent_window: EntityId, view_image_c: C) -> EntityId {

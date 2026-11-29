@@ -1,12 +1,10 @@
 # 1st day
 
-11. make sure prefab root entity is the first one serialized
-10. implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window). Use "aphyn" virtual subfolder and prohibit using this name for user-made assets
-9. show opened asset with different kind of selection
-8. drag-drop files to move/assign them
-7. convenient LayerMask inspector
-6. turn Disableable (both local and global) bool into Disabled (both local and global) marker component 
-5. (editor) scroll while RMB pressed changes camera movement speed
+9. make sure prefab root entity is the first one serialized
+8. implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window). Use "aphyn" virtual subfolder and prohibit using this name for user-made assets
+7. show opened asset with different kind of selection
+6. drag-drop files to move/assign them
+5. convenient LayerMask inspector
 4. compact matrix visualization in inspector
 3. when interacting with scene window, stop editing input fields
 2. refactor/optimize/make-prettier lib compilation waiting

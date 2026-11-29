@@ -3,7 +3,7 @@ use aphyn::*;
 use crate::{SYSTEM_GROUP, features::ui_interaction::UiRaycastResource};
 
 const MIN_HANDLE_HEIGHT: f32 = 20.0;
-const WHEEL_LINE_PIXELS: f32 = 40.0;
+pub(crate) const WHEEL_LINE_PIXELS: f32 = 40.0;
 
 pub fn register_feature(ctx: FeatureInitCtx) {
     let FeatureInitCtx {
