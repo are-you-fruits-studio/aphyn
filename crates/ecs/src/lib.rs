@@ -243,6 +243,30 @@
 //! `AnyMut` tagged with the world's types registry, or `None` when the id belongs to another
 //! types registry or the entity lacks the component. The world, resource and entity views expose that registry through `types()`.
 //!
+//! Serialized entity references are plain `u64` ids. `encode_entity_as_id` maps a live entity to its
+//! slot index + 1 (0 for a missing or destroyed entity), and `decode_entity_from_id` reverses it,
+//! returning [`EntityId::EMPTY`] for 0 or an id whose slot holds no entity.
+//!
+//! ```
+//! use aphyn_ecs::*;
+//!
+//! let mut data = WorldData::default();
+//! let mut entities = data.entities_mut();
+//!
+//! let all = [entities.create_entity(), entities.create_entity(), entities.create_entity()];
+//! for e in all {
+//!     let id = entities.encode_entity_as_id(e);
+//!     assert_ne!(id, 0);
+//!     assert_eq!(entities.decode_entity_from_id(id), e);
+//! }
+//! assert_eq!(entities.decode_entity_from_id(0), EntityId::EMPTY);
+//!
+//! let id = entities.encode_entity_as_id(all[1]);
+//! entities.destroy_entity(all[1]);
+//! assert_eq!(entities.encode_entity_as_id(all[1]), 0);
+//! assert_eq!(entities.decode_entity_from_id(id), EntityId::EMPTY);
+//! ```
+//!
 //! #### Ordering systems and grouping them
 //!
 //! By default systems in a pass run in any order that respects their data dependencies. Pin a

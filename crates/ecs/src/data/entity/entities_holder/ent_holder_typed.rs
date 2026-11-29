@@ -298,21 +298,11 @@ impl<'e> EntitiesHolderMut<'e> {
     }
 
     pub fn encode_entity_as_id(&self, entity: EntityId) -> u64 {
-        if self.contains_entity(entity) {
-            entity.version_index().index + 1
-        } else {
-            0
-        }
+        self.as_ref().encode_entity_as_id(entity)
     }
 
     pub fn decode_entity_from_id(&self, id: u64) -> EntityId {
-        if id != 0
-            && let Some(entity) = self.get_entity_by_idx_only(id)
-        {
-            entity
-        } else {
-            EntityId::EMPTY
-        }
+        self.as_ref().decode_entity_from_id(id)
     }
 
     pub fn create_entity(&mut self) -> EntityId {
@@ -474,7 +464,7 @@ impl<'e> EntitiesHolderRef<'e> {
 
     pub fn decode_entity_from_id(&self, id: u64) -> EntityId {
         if id != 0
-            && let Some(entity) = self.get_entity_by_idx_only(id)
+            && let Some(entity) = self.get_entity_by_idx_only(id - 1)
         {
             entity
         } else {

@@ -121,12 +121,7 @@ impl<T> VersionCollection<T> {
     }
 
     pub fn get_by_idx_only(&self, idx: u64) -> Option<VersionIndex> {
-        let data_with_version = self.items.get(idx)?;
-
-        Some(VersionIndex {
-            index: idx,
-            version: data_with_version.version,
-        })
+        self.get_by_idx_only_ref(idx).map(|(index, _)| index)
     }
 
     pub fn get_by_idx_only_ref(&self, idx: u64) -> Option<(VersionIndex, &T)> {
