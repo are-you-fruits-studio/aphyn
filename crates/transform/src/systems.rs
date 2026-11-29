@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use aphyn_ecs::{EntityId, OrFilter, QueryFilter, Res, ThreadPoolAccess, WithFilter, WithoutFilter, WorldDataMut, WorldQuery};
 use aphyn_math::Vec2;
 use aphyn_window::WindowResource;
 
 use crate::{
-    GlobalDisableableComponent, GlobalRectComponent, LocalDisableableComponent, LocalRectComponent, RectChildAlignComponent,
+    GlobalDisabledComponent, GlobalRectComponent, LocalDisabledComponent, LocalRectComponent, RectChildAlignComponent,
     StaticComponent, TransformSettingsResource, UiDirection, UiSpacing, UiVal, utils,
 };
 
@@ -48,22 +50,6 @@ pub fn adjust_component_sets(world: WorldDataMut) {
             .unwrap();
     }
 
-    buffer.extend(
-        entities_components
-            .as_ref()
-            .query_filtered::<EntityId, (
-                WithFilter<LocalDisableableComponent>,
-                WithoutFilter<GlobalDisableableComponent>,
-            )>()
-            .iter(),
-    );
-    for e in buffer.drain(..) {
-        entities_components
-            .add_component(e, GlobalDisableableComponent::default())
-            .ok()
-            .unwrap();
-    }
-
     //
 
     // todo: remove?
@@ -81,11 +67,7 @@ pub fn adjust_component_sets(world: WorldDataMut) {
         entities_components
             .as_ref()
             .query_filtered::<EntityId, (
-                OrFilter<(
-                    WithFilter<GlobalTransform>,
-                    WithFilter<GlobalRectComponent>,
-                    WithFilter<GlobalDisableableComponent>,
-                )>,
+                OrFilter<(WithFilter<GlobalTransform>, WithFilter<GlobalRectComponent>)>,
                 WithoutFilter<ParentComponent>,
             )>()
             .iter(),
@@ -536,32 +518,57 @@ pub fn calculate_global_rect_pos(
     });
 }
 
-// - Calculate GlobalDisableableComponent from LocalDisableableComponent and child-parent relation with tree-ordering from a root parent to all the child leaves.
-pub fn calculate_global_disableable(
-    hierarchy_q: WorldQuery<(EntityId, Option<&ChildComponent>, Option<&ParentComponent>), WithFilter<GlobalDisableableComponent>>,
-    local_disableable_q: WorldQuery<&LocalDisableableComponent>,
-    mut global_disableable_q: WorldQuery<&mut GlobalDisableableComponent>,
-    settings: Option<Res<TransformSettingsResource>>,
-    static_q: WorldQuery<&StaticComponent>,
-) {
-    let is_skipped = static_skipper(&settings, &static_q);
+pub fn calculate_global_disabled(world: WorldDataMut) {
+    let (res, mut ec, _) = world.into_tuple_mut();
+    let skips_static = TransformSettingsResource::skips_static(res.as_ref().get::<TransformSettingsResource>());
 
-    utils::hierarchy_iter_depth_first_parent_to_child(&hierarchy_q, None, |parent, children, _: Option<&()>| {
-        let is_parent_disabled = global_disableable_q.get(parent).map(|c| c.is_disabled).unwrap_or(false);
+    let mut to_add = Vec::new();
+    let mut to_remove = Vec::new();
 
-        for &ent in children {
-            if is_skipped(ent) {
-                continue;
+    {
+        let is_skipped = |ent| skips_static && ec.get_component::<StaticComponent>(ent).is_some();
+        let is_globally_disabled = |ent| ec.get_component::<GlobalDisabledComponent>(ent).is_some();
+
+        let hierarchy_q = ec.query_filtered::<(EntityId, Option<&ChildComponent>, Option<&ParentComponent>), OrFilter<(
+            WithFilter<ParentComponent>,
+            WithFilter<ChildComponent>,
+            WithFilter<LocalDisabledComponent>,
+        )>>();
+
+        let mut disabled = HashMap::<EntityId, bool>::new();
+        utils::hierarchy_iter_depth_first_parent_to_child(&hierarchy_q, None, |parent, children, _: Option<&()>| {
+            let is_parent_disabled = disabled.get(&parent).copied().unwrap_or(false);
+
+            for &ent in children {
+                let is_disabled = if is_skipped(ent) {
+                    is_globally_disabled(ent)
+                } else {
+                    let is_disabled = is_parent_disabled || ec.get_component::<LocalDisabledComponent>(ent).is_some();
+                    match (is_disabled, is_globally_disabled(ent)) {
+                        (true, false) => to_add.push(ent),
+                        (false, true) => to_remove.push(ent),
+                        _ => {}
+                    }
+                    is_disabled
+                };
+                disabled.insert(ent, is_disabled);
             }
-            let Some(global_disableable) = global_disableable_q.get_mut(ent) else {
-                continue;
-            };
 
-            let is_locally_disabled = local_disableable_q.get(ent).map(|c| c.is_disabled).unwrap_or(false);
+            None
+        });
 
-            global_disableable.is_disabled = is_parent_disabled || is_locally_disabled;
-        }
+        // stale markers outside the hierarchy walk
+        to_remove.extend(
+            ec.query_filtered::<EntityId, WithFilter<GlobalDisabledComponent>>()
+                .iter()
+                .filter(|&ent| !disabled.contains_key(&ent) && !is_skipped(ent)),
+        );
+    }
 
-        None
-    });
+    for ent in to_add {
+        let _ = ec.add_component(ent, GlobalDisabledComponent);
+    }
+    for ent in to_remove {
+        ec.remove_component::<GlobalDisabledComponent>(ent);
+    }
 }

@@ -2,7 +2,15 @@ use std::collections::VecDeque;
 
 use aphyn_ecs::{EntitiesHolderMut, EntityId, QueryFilter, WorldQuery};
 
-use crate::{ChildComponent, GlobalTransform, LocalTransform, ParentComponent};
+use crate::{ChildComponent, GlobalTransform, LocalDisabledComponent, LocalTransform, ParentComponent};
+
+pub fn set_locally_disabled(mut ec: EntitiesHolderMut, entity: EntityId, disabled: bool) {
+    if disabled {
+        let _ = ec.add_component(entity, LocalDisabledComponent);
+    } else {
+        ec.remove_component::<LocalDisabledComponent>(entity);
+    }
+}
 
 pub fn hierarchy_iter_breadth_first_parent_to_child(
     q: &WorldQuery<(EntityId, Option<&ChildComponent>, Option<&ParentComponent>)>,

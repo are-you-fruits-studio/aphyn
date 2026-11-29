@@ -37,7 +37,6 @@ pub fn init_window_as_animation(mut world: WorldDataMut, ent_window: EntityId) {
         ent_root,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent::default(),
             ParentComponent::default(),
         ),
@@ -338,7 +337,6 @@ pub(crate) fn spawn_button<C: 'static>(
         ent_button,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::px(width).into(), UiVal::pd(1.0).into()),
                 ..Default::default()
@@ -371,7 +369,6 @@ fn spawn_thumb(mut ent: EntitiesHolderMut, assets: &StandardAssetsResource, ent_
         ent_thumb,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -400,7 +397,6 @@ pub(crate) fn spawn_row(mut ent: EntitiesHolderMut, ent_parent: EntityId, top: f
         ent_row,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -449,7 +445,6 @@ pub(crate) fn spawn_area(
         ent_area,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             rect,
             ParentComponent::default(),
             BatchedMeshComponent::default(),
@@ -482,7 +477,6 @@ pub(crate) fn spawn_lines(
         ent_lines,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent::default(),
             BatchedMeshComponent::default(),
             MaterialComponent {
@@ -514,7 +508,6 @@ pub(crate) fn spawn_text(
         ent_text,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent::default(),
             BatchedMeshComponent::default(),
             MaterialComponent {
@@ -568,7 +561,6 @@ fn spawn_field(
         ent_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::px(FIELD_WIDTH).into(), UiVal::ph(1.0).into()),
                 ..Default::default()

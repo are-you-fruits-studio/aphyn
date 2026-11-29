@@ -20,8 +20,8 @@
 //!
 //! An entity is drawn when it has a [`MaterialComponent`] plus a [`MeshComponent`] (an instanced
 //! `StandardMesh`), a [`BatchedMeshComponent`] (raw vertices and indices, e.g. produced by
-//! `aphyn_ui`), or both. A `GlobalTransform` places it (identity when missing), and a set
-//! `GlobalDisableableComponent::is_disabled` hides it. Instanced meshes are frustum culled: the
+//! `aphyn_ui`), or both. A `GlobalTransform` places it (identity when missing), and a
+//! `GlobalDisabledComponent` hides it. Instanced meshes are frustum culled: the
 //! mesh's AABB, moved by the `GlobalTransform`, must intersect the camera frustum to be drawn into the
 //! view's passes, and a shadow map tile's light frustum to be drawn into that tile (so off-screen
 //! casters keep their shadows). Batched meshes and templates with `skip_frustum_culling` (the

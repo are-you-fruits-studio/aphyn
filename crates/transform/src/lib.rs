@@ -19,7 +19,7 @@
 //!
 //! Once registered, attach the components below to entities. The matching `Global*` companions
 //! and a [`ParentComponent`] are added automatically, and every value the engine reads
-//! ([`GlobalTransform`], [`GlobalRectComponent`], [`GlobalDisableableComponent`]) is recomputed
+//! ([`GlobalTransform`], [`GlobalRectComponent`], [`GlobalDisabledComponent`]) is recomputed
 //! each frame — you only ever write the `Local*` side.
 //!
 //! #### Placing an entity in space
@@ -102,19 +102,21 @@
 //!
 //! #### Disabling a subtree
 //!
-//! A [`LocalDisableableComponent`] marks an entity disabled; the propagated
-//! [`GlobalDisableableComponent`] is set when the entity *or any ancestor* is disabled, so other
-//! systems can skip a whole branch by reading the global flag:
+//! Every entity can be disabled. The [`LocalDisabledComponent`] marker disables an entity; the
+//! [`GlobalDisabledComponent`] marker is added to every entity that is disabled itself *or has a
+//! disabled ancestor*, and removed again once neither holds, so other systems skip a whole branch
+//! by filtering on it (`WithoutFilter<GlobalDisabledComponent>`). An entity without
+//! [`GlobalDisabledComponent`] is enabled. [`set_locally_disabled`] adds or removes the local marker:
 //!
 //! ```ignore
-//! ec.add_component(menu, LocalDisableableComponent { is_disabled: true }).ok().unwrap();
+//! set_locally_disabled(ec.as_mut(), menu, true);
 //! ```
 //!
 //! #### Freezing static entities
 //!
 //! Add a [`StaticComponent`] to an entity whose global values should not be recalculated. Every
 //! automatic calculation ([`GlobalTransform`], the [`GlobalRectComponent`] passes,
-//! [`GlobalDisableableComponent`]) then keeps the stored value, in every schedule, so it must come
+//! [`GlobalDisabledComponent`]) then keeps the stored value, in every schedule, so it must come
 //! from the saved scene (scenes serialize the `Global*` components) or be set by hand. Only the
 //! marked entity is frozen: its non-static children keep recalculating against its stored value.
 //! Insert [`TransformSettingsResource`] with `recalculate_static: true` to calculate static
@@ -221,15 +223,19 @@
 //! `Global*` components and never expects them to be written by hand. The three derived outputs
 //! are [`GlobalTransform`] (world position + combined scale/rotation matrix),
 //! [`GlobalRectComponent`] (pixel center/scale/z of a UI rect), and
-//! [`GlobalDisableableComponent`] (effective disabled state). All three are rebuilt from scratch
-//! each frame rather than patched incrementally.
+//! [`GlobalDisabledComponent`] (effective disabled state, a marker). All three are rebuilt from
+//! scratch each frame rather than patched incrementally. Because the disabled state is the marker's
+//! presence, [`calculate_global_disabled`] is an exclusive `WorldDataMut` system: it walks every
+//! entity with a [`ParentComponent`], [`ChildComponent`] or [`LocalDisabledComponent`], collects the
+//! entities whose marker must be added or removed, then applies the structural changes; markers on
+//! entities outside the walk are removed.
 //!
 //! The exception is an entity with a [`StaticComponent`], unless [`TransformSettingsResource`]
 //! says `recalculate_static`. [`calculate_global_transform`] filters static entities out of its
 //! hierarchy walk per archetype (`WithoutFilter<StaticComponent>`), so a non-static child of a
 //! static entity becomes a root of the walk and starts from the parent's stored value. The other
 //! systems check it at the point where it would write an entity's value: the parent-to-child
-//! disableable pass skips a static child but still descends into its children;
+//! disabled pass keeps a static child's marker as is and propagates that stored state to its children;
 //! [`calculate_global_rect_scale_children_based`] skips sizing a static parent;
 //! [`calculate_global_rect_pos`] with a [`RectChildAlignComponent`] leaves a static child in place
 //! but still advances the layout cursor by its stored size, so its siblings are laid out as before.
@@ -259,8 +265,10 @@
 //! #### Companion-component injection
 //!
 //! [`adjust_component_sets`] runs first and keeps component sets consistent: any entity with a
-//! `Local*` component but no matching `Global*` gets the global inserted, and any entity carrying
-//! any `Global*` but no [`ParentComponent`] gets an empty one (so roots are traversable). The
+//! [`LocalTransform`] or [`LocalRectComponent`] but no matching `Global*` gets the global inserted,
+//! and any entity carrying [`GlobalTransform`] or [`GlobalRectComponent`] but no [`ParentComponent`]
+//! gets an empty one (so roots are traversable). The disabled markers are not part of this: they are
+//! owned by [`calculate_global_disabled`]. The
 //! commented-out blocks in that function are deliberately disabled removal/insertion experiments,
 //! not dead leftovers — leave them as documentation of what was tried.
 //!
@@ -329,7 +337,7 @@ fn add_module_to_schedule(mut schedule: SystemsHolderBuilderMut) {
         .group(SYSTEM_GROUP_TRANSFORM)
         .insert_child_system(adjust_component_sets)
         .insert_child_system(update_parents_remove_invalid_children)
-        .insert_child_system(calculate_global_disableable)
+        .insert_child_system(calculate_global_disabled)
         .insert_child_system(calculate_global_transform)
         .insert_child_system(calculate_global_rect_scale_hierarchy_independent)
         .insert_child_system(calculate_global_rect_scale_children_based)
@@ -341,7 +349,7 @@ fn add_module_to_schedule(mut schedule: SystemsHolderBuilderMut) {
         .before_system(update_parents_remove_invalid_children);
     schedule
         .order_system(update_parents_remove_invalid_children)
-        .before_system(calculate_global_disableable);
+        .before_system(calculate_global_disabled);
     schedule
         .order_system(update_parents_remove_invalid_children)
         .before_system(calculate_global_transform);

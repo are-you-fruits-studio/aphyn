@@ -46,7 +46,7 @@ fn forward_game_input_system(
     mut focus_res: ResMut<GameViewFocusResource>,
     mut simulated_world: ResMut<SimulatedWorldResource>,
     image_q: WorldQuery<
-        (&GlobalRectComponent, &HoverAreaComponent, Option<&GlobalDisableableComponent>),
+        (&GlobalRectComponent, &HoverAreaComponent, Option<&GlobalDisabledComponent>),
         WithFilter<GameViewImageComponent>,
     >,
 ) {
@@ -99,11 +99,7 @@ pub fn render_game_window_system(
     shaders: Res<AssetStorageResource<Shader>>,
     mut materials: ResMut<AssetStorageResource<Material>>,
     mut image_q: WorldQuery<
-        (
-            &GlobalRectComponent,
-            &mut MaterialComponent,
-            Option<&GlobalDisableableComponent>,
-        ),
+        (&GlobalRectComponent, &mut MaterialComponent, Option<&GlobalDisabledComponent>),
         WithFilter<GameViewImageComponent>,
     >,
 ) {

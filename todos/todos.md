@@ -1,9 +1,7 @@
 # 1st day
 
-13. fix entity-to-id-and-back issue from github
-12. make sure prefab root entity is the first one serialized
-11. implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window). Use "aphyn" virtual subfolder and prohibit using this name for user-made assets
-10. allow using AnyTypeId, generic-type-id instead of the typename in systems and render features
+11. make sure prefab root entity is the first one serialized
+10. implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window). Use "aphyn" virtual subfolder and prohibit using this name for user-made assets
 9. show opened asset with different kind of selection
 8. drag-drop files to move/assign them
 7. convenient LayerMask inspector
@@ -69,6 +67,7 @@
 
 # Later
 
+- allow using AnyTypeId, generic-type-id instead of the typename in systems and render features
 - render UI after transparents (needs canvas and rendering all objects without depth buffer - back-to-front with depth being more important than saving draw calls, so batches are teared if there's a different-material object in the middle)
 - undo in editor
 - make ssr thickness depth-dependent

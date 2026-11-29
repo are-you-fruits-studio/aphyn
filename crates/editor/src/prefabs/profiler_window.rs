@@ -39,7 +39,6 @@ pub fn init_window_as_profiler(mut world: WorldDataMut, ent_window: EntityId) {
         ent_root,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent::default(),
             ParentComponent::default(),
         ),
@@ -290,7 +289,6 @@ fn spawn_frames_field(mut ent: EntitiesHolderMut, assets: &StandardAssetsResourc
         ent_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::px(FIELD_WIDTH).into(), UiVal::ph(1.0).into()),
                 ..Default::default()

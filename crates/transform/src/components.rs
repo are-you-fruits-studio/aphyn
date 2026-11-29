@@ -157,25 +157,12 @@ impl Default for LocalRectComponent {
 }
 
 #[repr(C)]
-#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serializable, Reflectable, Serialize, Deserialize)]
-pub struct GlobalDisableableComponent {
-    pub is_disabled: bool,
-}
-impl Default for GlobalDisableableComponent {
-    fn default() -> Self {
-        Self { is_disabled: false }
-    }
-}
+#[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serializable, Reflectable, Serialize, Deserialize)]
+pub struct GlobalDisabledComponent;
+
 #[repr(C)]
-#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serializable, Reflectable, Serialize, Deserialize)]
-pub struct LocalDisableableComponent {
-    pub is_disabled: bool,
-}
-impl Default for LocalDisableableComponent {
-    fn default() -> Self {
-        Self { is_disabled: false }
-    }
-}
+#[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serializable, Reflectable, Serialize, Deserialize)]
+pub struct LocalDisabledComponent;
 
 #[repr(C)]
 #[derive(Component, Copy, Clone, Debug, PartialEq, Serializable, Reflectable, Serialize, Deserialize)]

@@ -183,7 +183,7 @@ use aphyn_render_features::{
 };
 use aphyn_serialization::*;
 use aphyn_transform::{
-    ChildComponent, GlobalDisableableComponent, GlobalRectComponent, GlobalTransform, LocalDisableableComponent, LocalRectComponent,
+    ChildComponent, GlobalDisabledComponent, GlobalRectComponent, GlobalTransform, LocalDisabledComponent, LocalRectComponent,
     LocalTransform, NameComponent, ParentComponent, RectChildAlignComponent, StaticComponent, UiDirection, UiSpacing, UiUnit, UiVal,
 };
 use aphyn_ui::{
@@ -253,8 +253,8 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     register_transserializer::<StaticComponent>(types, "aphyn::StaticComponent", serializer);
     register_transserializer::<GlobalRectComponent>(types, "aphyn::GlobalRectComponent", serializer);
     register_transserializer::<LocalRectComponent>(types, "aphyn::LocalRectComponent", serializer);
-    register_transserializer::<GlobalDisableableComponent>(types, "aphyn::GlobalDisableableComponent", serializer);
-    register_transserializer::<LocalDisableableComponent>(types, "aphyn::LocalDisableableComponent", serializer);
+    register_transserializer::<GlobalDisabledComponent>(types, "aphyn::GlobalDisabledComponent", serializer);
+    register_transserializer::<LocalDisabledComponent>(types, "aphyn::LocalDisabledComponent", serializer);
     register_transserializer::<RectChildAlignComponent>(types, "aphyn::RectChildAlignComponent", serializer);
     register_transserializer::<BatchedMeshComponent>(types, "aphyn::BatchedMeshComponent", serializer);
     register_transserializer::<MeshComponent>(types, "aphyn::MeshComponent", serializer);
@@ -383,8 +383,8 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register::<StaticComponent>(types)
         .register::<GlobalRectComponent>(types)
         .register::<LocalRectComponent>(types)
-        .register::<GlobalDisableableComponent>(types)
-        .register::<LocalDisableableComponent>(types)
+        .register::<GlobalDisabledComponent>(types)
+        .register::<LocalDisabledComponent>(types)
         .register::<RectChildAlignComponent>(types)
         .register::<BatchedMeshComponent>(types)
         .register::<MeshComponent>(types)
@@ -627,8 +627,8 @@ mod tests {
             type_name::<StaticComponent>(),
             type_name::<GlobalRectComponent>(),
             type_name::<LocalRectComponent>(),
-            type_name::<GlobalDisableableComponent>(),
-            type_name::<LocalDisableableComponent>(),
+            type_name::<GlobalDisabledComponent>(),
+            type_name::<LocalDisabledComponent>(),
             type_name::<RectChildAlignComponent>(),
             type_name::<BatchedMeshComponent>(),
             type_name::<MeshComponent>(),

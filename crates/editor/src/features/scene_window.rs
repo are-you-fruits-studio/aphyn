@@ -204,14 +204,14 @@ fn focus_scene_camera_on_entity_system(
     camera_res.position = transform.position - forward * distance;
 }
 
-pub fn is_enabled(disableable_c: Option<&GlobalDisableableComponent>) -> bool {
-    !disableable_c.is_some_and(|c| c.is_disabled)
+pub fn is_enabled(disabled_c: Option<&GlobalDisabledComponent>) -> bool {
+    disabled_c.is_none()
 }
 
 fn sync_simulated_window_system(
     mut simulated_world: ResMut<SimulatedWorldResource>,
-    scene_image_q: WorldQuery<(&GlobalRectComponent, Option<&GlobalDisableableComponent>), WithFilter<SceneViewImageComponent>>,
-    game_image_q: WorldQuery<(&GlobalRectComponent, Option<&GlobalDisableableComponent>), WithFilter<GameViewImageComponent>>,
+    scene_image_q: WorldQuery<(&GlobalRectComponent, Option<&GlobalDisabledComponent>), WithFilter<SceneViewImageComponent>>,
+    game_image_q: WorldQuery<(&GlobalRectComponent, Option<&GlobalDisabledComponent>), WithFilter<GameViewImageComponent>>,
 ) {
     let is_playing = simulated_world.is_playing();
     return_if_not!(Some(simulated_world) = &mut simulated_world.0);
@@ -256,11 +256,7 @@ pub fn render_scene_window_system(
     shaders: Res<AssetStorageResource<Shader>>,
     mut materials: ResMut<AssetStorageResource<Material>>,
     mut image_q: WorldQuery<
-        (
-            &GlobalRectComponent,
-            &mut MaterialComponent,
-            Option<&GlobalDisableableComponent>,
-        ),
+        (&GlobalRectComponent, &mut MaterialComponent, Option<&GlobalDisabledComponent>),
         WithFilter<SceneViewImageComponent>,
     >,
     gizmo_res: Res<TransformGizmoResource>,

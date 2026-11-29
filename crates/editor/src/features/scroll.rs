@@ -179,7 +179,7 @@ fn wheel_scroll_system(
     input: Res<InputResource>,
     area_q: WorldQuery<&ScrollHandleAreaComponent>,
     global_rect_q: WorldQuery<&GlobalRectComponent>,
-    disableable_q: WorldQuery<&GlobalDisableableComponent>,
+    disabled_q: WorldQuery<&GlobalDisabledComponent>,
     child_q: WorldQuery<&ChildComponent>,
     mut local_rect_q: WorldQuery<&mut LocalRectComponent>,
 ) {
@@ -196,7 +196,7 @@ fn wheel_scroll_system(
         .filter_map(|scroll_c| {
             let ent_view = child_q.get(scroll_c.content)?.parent();
 
-            if disableable_q.get(ent_view).is_some_and(|d| d.is_disabled) {
+            if disabled_q.get(ent_view).is_some() {
                 return None;
             }
 

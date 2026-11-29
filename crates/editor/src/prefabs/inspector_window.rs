@@ -46,7 +46,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_add_component_variants_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -85,8 +84,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_add_component_placeholder,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            LocalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_min: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
                 ..Default::default()
@@ -109,18 +106,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
     );
     set_parent(ent.as_mut(), ent_add_component_placeholder, ent_add_component_background);
 
-    for e in [
-        ent_add_component_input,
-        ent_add_component_background,
-        ent_add_component_text,
-        ent_add_component_variants_container,
-    ] {
-        ent.set_components(
-            e,
-            (LocalDisableableComponent::default(), GlobalDisableableComponent::default()),
-        );
-    }
-
     let ent_scroll_content_asset_type = ent.create_entity();
     let ent_header_badge = ent.create_entity();
     let ent_play_banner = ent.create_entity();
@@ -141,7 +126,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_scroll_content_asset_type,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pd(1.0).into(), UiVal::px(theme::PANEL_HEADER_H).into()),
                 ..Default::default()
@@ -187,7 +171,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_header_badge,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_max: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
                 ..Default::default()
@@ -219,8 +202,7 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_play_banner,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            LocalDisableableComponent { is_disabled: true },
+            LocalDisabledComponent,
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pd(1.0).into(), UiVal::px(0.0).into()),
                 ..Default::default()
@@ -239,7 +221,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_play_banner_text,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_min: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
                 ..Default::default()
@@ -256,7 +237,6 @@ pub fn init_window_as_inspector(mut world: WorldDataMut, ent_window: EntityId) {
         ent_scroll_content_asset_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),

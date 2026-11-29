@@ -101,8 +101,6 @@ pub fn panel(mut world: WorldDataMut, kind: &str) -> EntityId {
         ent_root,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            LocalDisableableComponent::default(),
             LocalRectComponent::default(),
             BatchedMeshComponent::default(),
             MaterialComponent {
@@ -128,7 +126,6 @@ pub fn panel(mut world: WorldDataMut, kind: &str) -> EntityId {
         ent_scroll_handle_area,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(1.0, 0.5),
                 pivot: Vec2::new(1.0, 0.5),
@@ -155,7 +152,6 @@ pub fn panel(mut world: WorldDataMut, kind: &str) -> EntityId {
         ent_scroll_handle,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.5, 0.5),
                 pivot: Vec2::new(0.5, 0.5),
@@ -177,7 +173,6 @@ pub fn panel(mut world: WorldDataMut, kind: &str) -> EntityId {
         ent_scroll_view,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_max: Vec2::new(UiVal::px(theme::SCROLLBAR_W), UiVal::px(0.0)),
                 ..Default::default()
@@ -198,7 +193,6 @@ pub fn panel(mut world: WorldDataMut, kind: &str) -> EntityId {
         ent_scroll_content,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -314,8 +308,7 @@ pub fn panel(mut world: WorldDataMut, kind: &str) -> EntityId {
         ent_tab_accent,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            LocalDisableableComponent { is_disabled: true },
+            LocalDisabledComponent,
             LocalRectComponent {
                 anchor: Vec2::new(0.5, 0.0),
                 pivot: Vec2::new(0.5, 0.0),
@@ -408,8 +401,6 @@ pub fn window_group(mut world: WorldDataMut) -> EntityId {
             entity,
             (
                 GlobalRectComponent::default(),
-                GlobalDisableableComponent::default(),
-                LocalDisableableComponent::default(),
                 LocalRectComponent {
                     anchor,
                     pivot: anchor,
@@ -486,8 +477,6 @@ pub fn window_group(mut world: WorldDataMut) -> EntityId {
         ent_header,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            LocalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.5, 0.0),
                 pivot: Vec2::new(0.5, 0.0),
@@ -510,7 +499,6 @@ pub fn window_group(mut world: WorldDataMut) -> EntityId {
         ent_header_grip,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.5, 0.5),
                 pivot: Vec2::new(0.5, 0.5),

@@ -53,7 +53,6 @@ pub fn init_window_as_scene(mut world: WorldDataMut, ent_window: EntityId) {
         ent_toolbar,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -126,7 +125,6 @@ pub fn spawn_scene_light_panel(
         ent_panel,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -158,7 +156,6 @@ pub fn spawn_scene_light_panel(
         ent_content,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_min: Vec2::splat(UiVal::px(PANEL_PADDING)),
                 parent_padding_max: Vec2::splat(UiVal::px(PANEL_PADDING)),
@@ -226,7 +223,6 @@ pub fn spawn_scene_light_panel(
                 ent_container,
                 (
                     GlobalRectComponent::default(),
-                    GlobalDisableableComponent::default(),
                     LocalRectComponent {
                         scale: Vec2::new(UiVal::px(PANEL_FIELD_WIDTH).into(), UiVal::px(PANEL_ROW_HEIGHT).into()),
                         ..Default::default()
@@ -258,7 +254,6 @@ fn spawn_panel_row(mut ent: EntitiesHolderMut, ent_parent: EntityId) -> EntityId
         ent_row,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::px(PANEL_ROW_WIDTH).into(), UiVal::px(PANEL_ROW_HEIGHT).into()),
                 ..Default::default()
@@ -291,7 +286,6 @@ fn spawn_switch<C: 'static + Component>(
         ent_track,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::px(SWITCH_WIDTH).into(), UiVal::px(SWITCH_HEIGHT).into()),
                 ..Default::default()
@@ -313,7 +307,6 @@ fn spawn_switch<C: 'static + Component>(
         ent_knob,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.5),
                 pivot: Vec2::new(0.0, 0.5),
@@ -353,7 +346,6 @@ fn spawn_panel_text(
         ent_label,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::px(width).into(), UiVal::px(PANEL_ROW_HEIGHT).into()),
                 ..Default::default()
@@ -393,7 +385,6 @@ fn spawn_view_hint(mut ent: EntitiesHolderMut, assets_res: &StandardAssetsResour
         ent_hint,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, anchor_y),
                 pivot: Vec2::new(0.0, anchor_y),
@@ -432,7 +423,6 @@ fn init_window_as_view<C: 'static + Component>(mut world: WorldDataMut, ent_wind
         ent_image,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent::default(),
             BatchedMeshComponent::default(),
             MaterialComponent::default(),

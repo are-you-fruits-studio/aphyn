@@ -30,59 +30,58 @@ pub struct DropdownEntryComponent {
     pub text: EntityId,
 }
 
-fn enable_dropdown_variants_system(
-    dropdown_q: WorldQuery<(EntityId, &DropdownComponent, &ButtonComponent)>,
-    mut dropdown_container_c: WorldQuery<(&ParentComponent, &mut LocalDisableableComponent)>,
-    mut dropdown_entry_q: WorldQuery<&mut DropdownEntryComponent>,
-) {
-    for (dropdown_ent, dropdown_c, button_c) in dropdown_q.iter() {
-        if !button_c.was_clicked_this_frame {
-            continue;
-        }
+fn enable_dropdown_variants_system(mut world: WorldDataMut) {
+    let opened = world
+        .entities()
+        .query::<(EntityId, &DropdownComponent, &ButtonComponent)>()
+        .iter()
+        .filter(|(_, _, button_c)| button_c.was_clicked_this_frame)
+        .map(|(dropdown_ent, dropdown_c, _)| (dropdown_ent, dropdown_c.variants_container))
+        .collect::<Vec<_>>();
 
-        let Some((variants_contianer, disableable)) = dropdown_container_c.get_mut(dropdown_c.variants_container) else {
+    let mut ec = world.entities_mut();
+    for (dropdown_ent, ent_container) in opened {
+        let Some(variants) = ec
+            .get_component::<ParentComponent>(ent_container)
+            .map(|p| p.children().to_vec())
+        else {
             continue;
         };
 
-        disableable.is_disabled = false;
+        set_locally_disabled(ec.as_mut(), ent_container, false);
 
-        for variant_ent in variants_contianer.children() {
-            if let Some(dropdown_entry_c) = dropdown_entry_q.get_mut(*variant_ent) {
+        for variant_ent in variants {
+            if let Some(dropdown_entry_c) = ec.get_component_mut::<DropdownEntryComponent>(variant_ent) {
                 dropdown_entry_c.dropdown = dropdown_ent;
             }
         }
     }
 }
 
-pub fn select_dropdown_variant_system(
-    click_evt: Evt<ButtonClickEvent>,
-    dropdown_entry_q: WorldQuery<&DropdownEntryComponent>,
-    dropdown_q: WorldQuery<&DropdownComponent>,
-    mut text_q: WorldQuery<&mut TextComponent>,
-    mut dropdown_container_c: WorldQuery<&mut LocalDisableableComponent>,
-) {
-    for click_evt in click_evt.iter() {
-        let Some(dropdown_entry_c) = dropdown_entry_q.get(click_evt.entity) else {
-            continue;
-        };
+pub fn select_dropdown_variant_system(mut world: WorldDataMut) {
+    let selected = {
+        let ec = world.entities();
+        world
+            .events()
+            .get::<ButtonClickEvent>()
+            .iter()
+            .filter_map(|click_evt| {
+                let dropdown_entry_c = ec.get_component::<DropdownEntryComponent>(click_evt.entity)?;
+                let dropdown_c = ec.get_component::<DropdownComponent>(dropdown_entry_c.dropdown)?;
+                let entry_text = ec
+                    .get_component::<TextComponent>(dropdown_entry_c.text)
+                    .map(|text_c| text_c.text.to_string())
+                    .unwrap_or_default();
+                Some((dropdown_c.variants_container, dropdown_c.text, entry_text))
+            })
+            .collect::<Vec<_>>()
+    };
 
-        let Some(dropdown_c) = dropdown_q.get(dropdown_entry_c.dropdown) else {
-            continue;
-        };
+    let mut ec = world.entities_mut();
+    for (ent_container, ent_text, entry_text) in selected {
+        set_locally_disabled(ec.as_mut(), ent_container, true);
 
-        let Some(disableable_c) = dropdown_container_c.get_mut(dropdown_c.variants_container) else {
-            continue;
-        };
-
-        disableable_c.is_disabled = true;
-
-        let mut entry_text = String::new();
-
-        if let Some(text_c) = text_q.get(dropdown_entry_c.text) {
-            entry_text = text_c.text.to_string();
-        }
-
-        if let Some(text_c) = text_q.get_mut(dropdown_c.text) {
+        if let Some(text_c) = ec.get_component_mut::<TextComponent>(ent_text) {
             text_c.text.clear();
             text_c.text.push_str(&entry_text);
         }

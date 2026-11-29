@@ -468,13 +468,13 @@ pub fn update_add_component_input_visibility_system(
 
     for (ent_input, ent_variants_container, ent_placeholder, ent_text) in inputs {
         let is_empty = ent.get_component::<TextComponent>(ent_text).is_none_or(|t| t.text.is_empty());
-        if let Some(disableable_c) = ent.get_component_mut::<LocalDisableableComponent>(ent_placeholder) {
-            disableable_c.is_disabled = !is_empty || selected_input.selected == ent_input;
-        }
+        set_locally_disabled(
+            ent.as_mut(),
+            ent_placeholder,
+            !is_empty || selected_input.selected == ent_input,
+        );
 
-        if let Some(disableable_c) = ent.get_component_mut::<LocalDisableableComponent>(ent_input) {
-            disableable_c.is_disabled = !is_shown;
-        }
+        set_locally_disabled(ent.as_mut(), ent_input, !is_shown);
 
         // disabled rects still take layout space, so collapse it too
         if let Some(local_rect_c) = ent.get_component_mut::<LocalRectComponent>(ent_input) {
@@ -1472,7 +1472,6 @@ fn spawn_hierarchy_window_entries_recursively(
         ent_id_text,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_max: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
                 ..Default::default()
@@ -1742,9 +1741,7 @@ pub fn update_inspector_header_system(
         }
 
         let is_banner_shown = is_playing && is_entity;
-        if let Some(disableable_c) = ent.get_component_mut::<LocalDisableableComponent>(window_c.play_banner) {
-            disableable_c.is_disabled = !is_banner_shown;
-        }
+        set_locally_disabled(ent.as_mut(), window_c.play_banner, !is_banner_shown);
         // disabled rects still take layout space
         if let Some(rect_c) = ent.get_component_mut::<LocalRectComponent>(window_c.play_banner) {
             rect_c.scale.y = Some(UiVal::px(if is_banner_shown { theme::CONTROL_H } else { 0.0 })).into();
@@ -1955,7 +1952,6 @@ fn spawn_component_separator(mut ent: EntitiesHolderMut, ent_parent: EntityId, m
         ent_separator,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pw(1.0).into(), UiVal::px(1.0).into()),
                 ..Default::default()

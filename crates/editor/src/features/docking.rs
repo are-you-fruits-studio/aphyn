@@ -348,8 +348,7 @@ fn spawn_highlight(mut world: WorldDataMut) -> EntityId {
         ent_root,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            LocalDisableableComponent { is_disabled: true },
+            LocalDisabledComponent,
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -372,7 +371,6 @@ fn spawn_highlight(mut world: WorldDataMut) -> EntityId {
             ent_edge,
             (
                 GlobalRectComponent::default(),
-                GlobalDisableableComponent::default(),
                 LocalRectComponent {
                     anchor,
                     pivot: anchor,
@@ -471,9 +469,7 @@ pub fn dock_drag_system(mut world: WorldDataMut) {
 
     let mut ec = world.entities_mut();
 
-    if let Some(disableable_c) = ec.get_component_mut::<LocalDisableableComponent>(ent_highlight) {
-        disableable_c.is_disabled = highlight.is_none();
-    }
+    set_locally_disabled(ec.as_mut(), ent_highlight, highlight.is_none());
 
     if let Some((_, rect)) = highlight
         && let Some(rect_c) = ec.get_component_mut::<LocalRectComponent>(ent_highlight)

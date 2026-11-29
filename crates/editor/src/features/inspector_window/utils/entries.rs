@@ -32,7 +32,6 @@ pub fn spawn_hierarchy_window_entry(
         ent_entry,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(Some(UiVal::pd(1.0)).into(), None.into()),
                 ..Default::default()
@@ -53,7 +52,6 @@ pub fn spawn_hierarchy_window_entry(
         ent_name_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(Some(UiVal::pd(1.0)).into(), Some(UiVal::px(theme::ROW_H)).into()),
                 ..Default::default()
@@ -80,7 +78,6 @@ pub fn spawn_hierarchy_window_entry(
         (
             NameComponent("ent_name".into()),
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent { ..Default::default() },
             BatchedMeshComponent::default(),
             MaterialComponent {
@@ -242,9 +239,7 @@ fn spawn_inspector_checkbox(
         let mark = *mark;
         value_c.path = path;
 
-        if let Some(disableable_c) = ent.get_component_mut::<LocalDisableableComponent>(mark) {
-            disableable_c.is_disabled = !is_checked;
-        }
+        set_locally_disabled(ent.as_mut(), mark, !is_checked);
         return ent_last;
     }
 
@@ -259,7 +254,6 @@ fn spawn_inspector_checkbox(
         ent_root,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pd(1.0).into(), FIELD_HEIGHT.into()),
                 ..Default::default()
@@ -293,7 +287,6 @@ fn spawn_inspector_checkbox(
         ent_box,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.5),
                 pivot: Vec2::new(0.0, 0.5),
@@ -312,30 +305,14 @@ fn spawn_inspector_checkbox(
         ..Default::default()
     };
 
-    ent.set_components(
-        ent_background,
-        (
-            GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
-            padded(1.0),
-        ),
-    );
+    ent.set_components(ent_background, (GlobalRectComponent::default(), padded(1.0)));
     ent.set_components(ent_background, panel(PAL.surface_input));
     set_parent(ent.as_mut(), ent_background, ent_box);
 
-    ent.set_components(
-        ent_mark,
-        (
-            GlobalRectComponent::default(),
-            GlobalDisableableComponent {
-                is_disabled: !is_checked,
-            },
-            LocalDisableableComponent {
-                is_disabled: !is_checked,
-            },
-            padded(3.0),
-        ),
-    );
+    ent.set_components(ent_mark, (GlobalRectComponent::default(), padded(3.0)));
+    if !is_checked {
+        ent.set_components(ent_mark, (LocalDisabledComponent, GlobalDisabledComponent));
+    }
     ent.set_components(ent_mark, panel(PAL.accent_fg));
     set_parent(ent.as_mut(), ent_mark, ent_background);
 
@@ -463,7 +440,6 @@ fn spawn_inspector_container(
                 ent_text,
                 (
                     GlobalRectComponent::default(),
-                    GlobalDisableableComponent::default(),
                     LocalRectComponent::default(),
                     BatchedMeshComponent::default(),
                     MaterialComponent {
@@ -757,7 +733,6 @@ pub fn spawn_default_layout_ent(mut ent: EntitiesHolderMut, ent_parent: EntityId
 
     // todo: change all the "add_component" to "set_components" when the entity is created and initialized
     ent.add_component(entity, GlobalRectComponent::default()).ok().unwrap();
-    ent.add_component(entity, GlobalDisableableComponent::default()).ok().unwrap();
     ent.add_component(entity, local_rect).ok().unwrap();
     ent.add_component(entity, ParentComponent::default()).ok().unwrap();
     ent.add_component(
@@ -790,9 +765,6 @@ pub fn spawn_text_ent(
     let ent_text = ent.create_entity();
 
     ent.add_component(ent_root, GlobalRectComponent::default()).ok().unwrap();
-    ent.add_component(ent_root, GlobalDisableableComponent::default())
-        .ok()
-        .unwrap();
     ent.add_component(
         ent_root,
         LocalRectComponent {
@@ -828,9 +800,6 @@ pub fn spawn_text_ent(
     set_parent(ent.as_mut(), ent_root, ent_parent);
 
     ent.add_component(ent_text, GlobalRectComponent::default()).ok().unwrap();
-    ent.add_component(ent_text, GlobalDisableableComponent::default())
-        .ok()
-        .unwrap();
     ent.add_component(ent_text, LocalRectComponent::default()).ok().unwrap();
     ent.add_component(ent_text, MaterialComponent { material: material_text })
         .ok()
@@ -871,7 +840,6 @@ fn spawn_dropdown_button_ent(
         ent_root,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pd(1.0).into(), FIELD_HEIGHT.into()),
                 ..Default::default()
@@ -894,7 +862,6 @@ fn spawn_dropdown_button_ent(
         ent_text,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent::default(),
             BatchedMeshComponent::default(),
             MaterialComponent { material: material_text },
@@ -932,9 +899,6 @@ pub fn spawn_input_area_ent(
     let ent_selection_highlight = ent.create_entity();
 
     ent.add_component(ent_root, GlobalRectComponent::default()).ok().unwrap();
-    ent.add_component(ent_root, GlobalDisableableComponent::default())
-        .ok()
-        .unwrap();
     ent.add_component(
         ent_root,
         LocalRectComponent {
@@ -988,12 +952,6 @@ pub fn spawn_input_area_ent(
     )
     .ok()
     .unwrap();
-    ent.add_component(ent_selection_border, GlobalDisableableComponent::default())
-        .ok()
-        .unwrap();
-    ent.add_component(ent_selection_border, LocalDisableableComponent::default())
-        .ok()
-        .unwrap();
     ent.add_component(
         ent_selection_border,
         MaterialComponent {
@@ -1016,9 +974,6 @@ pub fn spawn_input_area_ent(
     .unwrap();
 
     ent.add_component(ent_background, GlobalRectComponent::default())
-        .ok()
-        .unwrap();
-    ent.add_component(ent_background, GlobalDisableableComponent::default())
         .ok()
         .unwrap();
     ent.add_component(
@@ -1069,8 +1024,8 @@ pub fn spawn_input_area_ent(
                     z,
                     ..Default::default()
                 },
-                GlobalDisableableComponent { is_disabled: true },
-                LocalDisableableComponent { is_disabled: true },
+                GlobalDisabledComponent,
+                LocalDisabledComponent,
                 MaterialComponent {
                     material: material_panel.clone(),
                 },
@@ -1084,9 +1039,6 @@ pub fn spawn_input_area_ent(
     }
 
     ent.add_component(ent_text, GlobalRectComponent::default()).ok().unwrap();
-    ent.add_component(ent_text, GlobalDisableableComponent::default())
-        .ok()
-        .unwrap();
     ent.add_component(ent_text, LocalRectComponent::default()).ok().unwrap();
     ent.add_component(ent_text, MaterialComponent { material: material_text })
         .ok()
@@ -1142,7 +1094,6 @@ pub fn spawn_hierarchy_entry(
         ent_entry_with_children,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(Some(UiVal::pd(1.0)).into(), None.into()),
                 ..Default::default()
@@ -1163,7 +1114,6 @@ pub fn spawn_hierarchy_entry(
         ent_entry,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(Some(UiVal::pd(1.0)).into(), Some(UiVal::px(theme::ROW_H)).into()),
                 ..Default::default()
@@ -1186,7 +1136,6 @@ pub fn spawn_hierarchy_entry(
         (
             NameComponent("ent_name".into()),
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent { ..Default::default() },
             BatchedMeshComponent::default(),
             MaterialComponent {
@@ -1215,7 +1164,6 @@ pub fn spawn_hierarchy_entry(
         (
             NameComponent("ent_children".into()),
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(Some(UiVal::pd(1.0)).into(), None.into()),
                 ..Default::default()
@@ -1228,7 +1176,6 @@ pub fn spawn_hierarchy_entry(
         ent_children_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 parent_padding_min: Vec2::new(UiVal::px(theme::INDENT), UiVal::px(0.0)),
                 scale: Vec2::new(Some(UiVal::pd(1.0)).into(), None.into()),

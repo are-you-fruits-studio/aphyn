@@ -46,12 +46,22 @@ struct ProjectOpenLabelComponent {
     path: std::ffi::OsString,
 }
 
-fn update_project_open_labels_system(
-    opened_asset: Res<OpenedEntitiesAssetResource>,
-    mut label_q: WorldQuery<(&ProjectOpenLabelComponent, &mut LocalDisableableComponent)>,
-) {
-    for (label_c, disableable_c) in label_q.iter_mut() {
-        disableable_c.is_disabled = opened_asset.path.is_empty() || label_c.path != opened_asset.path;
+fn update_project_open_labels_system(mut world: WorldDataMut) {
+    let toggles = {
+        let Some(opened_asset) = world.resources().get::<OpenedEntitiesAssetResource>() else {
+            return;
+        };
+        world
+            .entities()
+            .query::<(EntityId, &ProjectOpenLabelComponent)>()
+            .iter()
+            .map(|(ent, label_c)| (ent, opened_asset.path.is_empty() || label_c.path != opened_asset.path))
+            .collect::<Vec<_>>()
+    };
+
+    let mut ec = world.entities_mut();
+    for (ent, is_disabled) in toggles {
+        set_locally_disabled(ec.as_mut(), ent, is_disabled);
     }
 }
 
@@ -210,8 +220,8 @@ fn spawn_project_window_entries(
             ent_open_label,
             (
                 GlobalRectComponent::default(),
-                GlobalDisableableComponent { is_disabled: true },
-                LocalDisableableComponent { is_disabled: true },
+                GlobalDisabledComponent,
+                LocalDisabledComponent,
                 LocalRectComponent {
                     parent_padding_max: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
                     ..Default::default()

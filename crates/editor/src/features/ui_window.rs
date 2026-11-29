@@ -219,9 +219,7 @@ pub fn sync_window_groups_system(mut ec: EntitiesHolderMut) {
         for (idx, &ent_panel) in group_c.panels.iter().enumerate() {
             let is_active = idx as u64 == group_c.active;
 
-            if let Some(disableable_c) = ec.get_component_mut::<LocalDisableableComponent>(ent_panel) {
-                disableable_c.is_disabled = !is_active;
-            }
+            set_locally_disabled(ec.as_mut(), ent_panel, !is_active);
 
             continue_if_not!(Some(window_c) = ec.get_component::<WindowComponent>(ent_panel).cloned());
 
@@ -258,9 +256,7 @@ pub fn sync_window_groups_system(mut ec: EntitiesHolderMut) {
                     (false, false) => close_color,
                 };
             }
-            if let Some(disableable_c) = ec.get_component_mut::<LocalDisableableComponent>(window_c.tab_accent) {
-                disableable_c.is_disabled = !is_active;
-            }
+            set_locally_disabled(ec.as_mut(), window_c.tab_accent, !is_active);
         }
 
         for (idx, &ent_tab) in tabs.iter().enumerate() {
@@ -268,9 +264,7 @@ pub fn sync_window_groups_system(mut ec: EntitiesHolderMut) {
         }
 
         for ent in group_c.scale_handles().into_iter().chain([group_c.header]) {
-            if let Some(disableable_c) = ec.get_component_mut::<LocalDisableableComponent>(ent) {
-                disableable_c.is_disabled = group_c.is_docked;
-            }
+            set_locally_disabled(ec.as_mut(), ent, group_c.is_docked);
         }
 
         let header_height = if group_c.is_docked { 0.0 } else { WINDOW_HEADER_HEIGHT };

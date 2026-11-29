@@ -248,17 +248,20 @@ pub fn select_input_field_system(
     }
 }
 
-pub fn highlight_selected_input_field_system(
-    selected_input_res: Res<SelectedInputFieldResource>,
-    input_field_q: WorldQuery<(&InputFieldComponent, EntityId)>,
-    mut disableable_q: WorldQuery<&mut LocalDisableableComponent>,
-) {
-    for (input_field_c, ent) in input_field_q.iter() {
-        let Some(disableable_c) = disableable_q.get_mut(input_field_c.selection_border) else {
-            continue;
-        };
+pub fn highlight_selected_input_field_system(mut world: WorldDataMut) {
+    let Some(selected) = world.resources().get::<SelectedInputFieldResource>().map(|r| r.selected) else {
+        return;
+    };
+    let toggles = world
+        .entities()
+        .query::<(&InputFieldComponent, EntityId)>()
+        .iter()
+        .map(|(input_field_c, ent)| (input_field_c.selection_border, selected != ent))
+        .collect::<Vec<_>>();
 
-        disableable_c.is_disabled = selected_input_res.selected != ent;
+    let mut ec = world.entities_mut();
+    for (ent_border, is_disabled) in toggles {
+        set_locally_disabled(ec.as_mut(), ent_border, is_disabled);
     }
 }
 
@@ -388,55 +391,91 @@ pub fn update_selected_input_field_text_system(
     }
 }
 
-pub fn update_input_field_caret_system(
-    time_res: Res<TimeResource>,
-    window_res: Res<WindowResource>,
-    font_assets: Res<AssetStorageResource<Font>>,
-    mut selected_input_res: ResMut<SelectedInputFieldResource>,
-    input_field_q: WorldQuery<(EntityId, &InputFieldComponent)>,
-    text_q: WorldQuery<(&TextComponent, &GlobalRectComponent)>,
-    mut local_rect_q: WorldQuery<&mut LocalRectComponent>,
-    mut disableable_q: WorldQuery<&mut LocalDisableableComponent>,
-) {
-    let res = &mut *selected_input_res;
+struct CaretLayout {
+    caret_x: f32,
+    selection: Range<f32>,
+    is_caret_visible: bool,
+    is_selection_empty: bool,
+}
 
-    for (ent, input_field_c) in input_field_q.iter() {
-        let metrics = (ent == res.selected)
-            .then(|| text_q.get(input_field_c.text))
-            .flatten()
-            .and_then(|(text_c, rect_c)| {
-                let (_, edges) = get_text_metrics(text_c, rect_c, &window_res, &font_assets)?;
-                Some((text_c.text.chars().count(), edges))
+struct CaretUpdate {
+    caret: EntityId,
+    selection_highlight: EntityId,
+    layout: Option<CaretLayout>,
+}
+
+pub fn update_input_field_caret_system(world: WorldDataMut) {
+    let (mut res, mut ec, _) = world.into_tuple_mut();
+
+    let Some(selected_res) = res.get_mut::<SelectedInputFieldResource>() else {
+        return;
+    };
+    // taken out so the other resources can be borrowed while it is updated
+    let mut selected = std::mem::take(selected_res);
+
+    let mut updates = Vec::new();
+    if let (Some(time_res), Some(window_res), Some(font_assets)) = (
+        res.get::<TimeResource>(),
+        res.get::<WindowResource>(),
+        res.get::<AssetStorageResource<Font>>(),
+    ) {
+        for (ent, input_field_c) in ec.query::<(EntityId, &InputFieldComponent)>().iter() {
+            let metrics = (ent == selected.selected)
+                .then(|| {
+                    Some((
+                        ec.get_component::<TextComponent>(input_field_c.text)?,
+                        ec.get_component::<GlobalRectComponent>(input_field_c.text)?,
+                    ))
+                })
+                .flatten()
+                .and_then(|(text_c, rect_c)| {
+                    let (_, edges) = get_text_metrics(text_c, rect_c, window_res, font_assets)?;
+                    Some((text_c.text.chars().count(), edges))
+                });
+
+            let layout = metrics.map(|(text_len, edges)| {
+                selected.sync(text_len);
+                let selection = selected.selection();
+                let edge = |i: usize| edges.get(i.min(text_len)).copied().unwrap_or(0.0);
+
+                let is_caret_visible =
+                    ((time_res.frame_time - selected.last_activity_time) / CARET_BLINK_HALF_PERIOD) as u64 % 2 == 0;
+                CaretLayout {
+                    caret_x: edge(selected.caret),
+                    selection: edge(selection.start)..edge(selection.end),
+                    is_caret_visible,
+                    is_selection_empty: selection.is_empty(),
+                }
             });
 
-        let Some((text_len, edges)) = metrics else {
-            for e in [input_field_c.caret, input_field_c.selection_highlight] {
-                if let Some(disableable_c) = disableable_q.get_mut(e) {
-                    disableable_c.is_disabled = true;
-                }
-            }
+            updates.push(CaretUpdate {
+                caret: input_field_c.caret,
+                selection_highlight: input_field_c.selection_highlight,
+                layout,
+            });
+        }
+    }
+
+    if let Some(selected_res) = res.get_mut::<SelectedInputFieldResource>() {
+        *selected_res = selected;
+    }
+
+    for update in updates {
+        let Some(layout) = update.layout else {
+            set_locally_disabled(ec.as_mut(), update.caret, true);
+            set_locally_disabled(ec.as_mut(), update.selection_highlight, true);
             continue;
         };
 
-        res.sync(text_len);
-        let selection = res.selection();
-        let edge = |i: usize| edges.get(i.min(text_len)).copied().unwrap_or(0.0);
-
-        let is_caret_visible = ((time_res.frame_time - res.last_activity_time) / CARET_BLINK_HALF_PERIOD) as u64 % 2 == 0;
-
-        if let Some(disableable_c) = disableable_q.get_mut(input_field_c.caret) {
-            disableable_c.is_disabled = !is_caret_visible;
-        }
-        if let Some(local_rect_c) = local_rect_q.get_mut(input_field_c.caret) {
-            local_rect_c.offset.x = UiVal::px(edge(res.caret) - CARET_WIDTH_PX * 0.5);
+        set_locally_disabled(ec.as_mut(), update.caret, !layout.is_caret_visible);
+        if let Some(local_rect_c) = ec.get_component_mut::<LocalRectComponent>(update.caret) {
+            local_rect_c.offset.x = UiVal::px(layout.caret_x - CARET_WIDTH_PX * 0.5);
         }
 
-        if let Some(disableable_c) = disableable_q.get_mut(input_field_c.selection_highlight) {
-            disableable_c.is_disabled = selection.is_empty();
-        }
-        if let Some(local_rect_c) = local_rect_q.get_mut(input_field_c.selection_highlight) {
-            local_rect_c.offset.x = UiVal::px(edge(selection.start));
-            local_rect_c.scale.x = Some(UiVal::px(edge(selection.end) - edge(selection.start))).into();
+        set_locally_disabled(ec.as_mut(), update.selection_highlight, layout.is_selection_empty);
+        if let Some(local_rect_c) = ec.get_component_mut::<LocalRectComponent>(update.selection_highlight) {
+            local_rect_c.offset.x = UiVal::px(layout.selection.start);
+            local_rect_c.scale.x = Some(UiVal::px(layout.selection.end - layout.selection.start)).into();
         }
     }
 }

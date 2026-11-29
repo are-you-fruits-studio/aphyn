@@ -28,7 +28,6 @@ pub fn init_window_as_hierarchy(mut world: WorldDataMut, ent_window: EntityId) {
         ent_entries_container,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 anchor: Vec2::new(0.0, 0.0),
                 pivot: Vec2::new(0.0, 0.0),
@@ -104,7 +103,6 @@ fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResource,
         ent_row,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pd(1.0).into(), UiVal::px(theme::CONTROL_H).into()),
                 ..Default::default()
@@ -116,7 +114,6 @@ fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResource,
         ent_separator,
         (
             GlobalRectComponent::default(),
-            GlobalDisableableComponent::default(),
             LocalRectComponent {
                 scale: Vec2::new(UiVal::pd(1.0).into(), UiVal::px(theme::BORDER).into()),
                 ..Default::default()
@@ -128,10 +125,7 @@ fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResource,
         (ent_source, HorizontalAlign::Left, PAL.text_3),
         (ent_badge, HorizontalAlign::Right, PAL.text_3),
     ] {
-        ent.set_components(
-            e,
-            (GlobalRectComponent::default(), GlobalDisableableComponent::default(), padded),
-        );
+        ent.set_components(e, (GlobalRectComponent::default(), padded));
         ent.set_components(e, text(align, color));
         set_parent(ent.as_mut(), e, ent_row);
     }

@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
-use aphyn_ecs::{EntitiesHolderMut, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter, WorldDataMut};
+use aphyn_ecs::{EntitiesHolderMut, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter, WithoutFilter, WorldDataMut};
 use aphyn_ffi::{FfiIndexSet, FfiOption, FfiVec};
 use aphyn_math::{Aabb, Frustum, Mat4x3, Vec3};
 use aphyn_render::{
@@ -13,7 +13,7 @@ use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuColorWrites, GpuIndexBuffer, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget,
     GpuShader, GpuShaderDesc, GpuUniformStorageBuffer, GpuVertexBuffer,
 };
-use aphyn_transform::{GlobalDisableableComponent, GlobalTransform};
+use aphyn_transform::{GlobalDisabledComponent, GlobalTransform};
 use aphyn_utils::mem::as_bytes_slice;
 
 use crate::{
@@ -224,14 +224,12 @@ impl MaterialRenderFeature {
             Option<&BatchedMeshComponent>,
             &MaterialComponent,
             Option<&GlobalTransform>,
-            Option<&GlobalDisableableComponent>,
-        ), OrFilter<(WithFilter<MeshComponent>, WithFilter<BatchedMeshComponent>)>>();
+        ), (
+            OrFilter<(WithFilter<MeshComponent>, WithFilter<BatchedMeshComponent>)>,
+            WithoutFilter<GlobalDisabledComponent>,
+        )>();
 
-        for (mesh, batched, material, transform, disableable) in query.iter() {
-            if disableable.is_some_and(|disableable| disableable.is_disabled) {
-                continue;
-            }
-
+        for (mesh, batched, material, transform) in query.iter() {
             let Some(asset) = materials.get(&material.material) else {
                 continue;
             };

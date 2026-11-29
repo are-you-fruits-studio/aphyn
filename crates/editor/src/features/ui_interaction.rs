@@ -66,7 +66,7 @@ pub struct ButtonClickEvent {
 
 pub fn prepare_ui_raycast_system(
     button_q: WorldQuery<
-        (EntityId, &GlobalRectComponent, Option<&GlobalDisableableComponent>),
+        (EntityId, &GlobalRectComponent, Option<&GlobalDisabledComponent>),
         OrFilter<(
             WithFilter<ButtonComponent>,
             WithFilter<DragAreaComponent>,
@@ -80,8 +80,8 @@ pub fn prepare_ui_raycast_system(
     // a masked-out part of a rect is invisible, so it must not catch the cursor either
     let clip_rects = collect_mask_clip_rects(&hierarchy_q, &mask_q);
 
-    let iter = button_q.iter().filter_map(|(ent, rect, disableable)| {
-        if disableable.copied().unwrap_or_default().is_disabled {
+    let iter = button_q.iter().filter_map(|(ent, rect, disabled)| {
+        if disabled.is_some() {
             return None;
         }
 
