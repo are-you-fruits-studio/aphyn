@@ -461,7 +461,10 @@
 //! 2. calls `RenderApiResource::upload_material_changes` once per material (snapshot-driven), then
 //!    `RenderApiResource::defragment_meshes`, which may move meshes inside the arena,
 //! 3. resolves every arena mesh's `MeshSlot` (after the defragmentation, so the ranges are final for
-//!    the frame), then uploads the frame's geometry: per `(material, mesh)` run the camera-visible instance matrices,
+//!    the frame), then lays out the frame's geometry and uploads it afterwards with few native writes
+//!    (the layout records `InstanceWrite`/`CpuBatchWrite` descriptors; all instances go in one write, CPU
+//!    batch sources in one vertex and one index write per run of ranges that follow each other):
+//!    per `(material, mesh)` run the camera-visible instance matrices,
 //!    then, when any item of the run casts, one compacted range per shadow view (kept in
 //!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material one
 //!    instance per batched item (read by the batch copy, not drawn), then the batched items laid out by
@@ -470,7 +473,7 @@
 //!    growing batch vertex and index buffers; a new batch (an index range in `vertex_batches`) starts
 //!    whenever the next source would push the batch past `MAX_VERTEX_COUNT_PER_BATCH` vertices. A
 //!    `BatchedMeshComponent` is CPU-transformed (vertex colors taken as linear, copied as is) and written
-//!    there right away, its indices offset to the vertices' absolute position; a GPU-batched mesh adds an
+//!    there, its indices offset to the vertices' absolute position; a GPU-batched mesh adds an
 //!    `aphyn_render::BatchRequest` (arena source ranges, destination ranges, `base_vertex` = destination
 //!    vertex, its instance). The requests, sorted by destination because the cursor only grows, are
 //!    uploaded to a growing storage buffer and executed by `MeshArena::copy_batches`. The batch buffers

@@ -7,8 +7,15 @@
 
 # 2nd day
 
-14. implement animator and state (infrastructure and window). Also, add events to animation, not only keyframes (events just write the data as the keyframes do, but they don't interpolate and don't hold (repeatedly update) the value).
-13. support running the game at non-native resolutions
+14. Implement Project Settings
+    There is a single project settings file in the project. It is edited using project settings window.
+    The file stores the bootstrap scene asset key.
+    Use engine build command to pack assets into app .bin data.
+    .bin data stores the scene that should be opened on start and info related to it.
+    Otherwise the project file is read to know which scene to open.
+    The distinction between the engine+editor+dev and release+binary workflow should be using an env variable.
+    Use option_env macro to choose dev/release mode at compile time and bake the distinction into an executable.
+13. implement animator and state (infrastructure and window). Also, add events to animation, not only keyframes (events just write the data as the keyframes do, but they don't interpolate and don't hold (repeatedly update) the value).
 12. use reflection for prefab spawning instead of serialization
 11. fbx import
 10. refactor scenes
