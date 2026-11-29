@@ -1,22 +1,17 @@
 # 1st day
 
-9. make sure prefab root entity is the first one serialized
-8. implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window). Use "aphyn" virtual subfolder and prohibit using this name for user-made assets
-7. show opened asset with different kind of selection
-6. drag-drop files to move/assign them
-5. convenient LayerMask inspector
-4. compact matrix visualization in inspector
-3. when interacting with scene window, stop editing input fields
-2. refactor/optimize/make-prettier lib compilation waiting
+4. implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window). Use "aphyn" virtual subfolder and prohibit using this name for user-made assets
+3. drag-drop files to move/assign them (and implement asset picker)
+2. convenient LayerMask inspector
 1. optimize hierarchy window (when there are too many entities)
 
 # 2nd day
 
-15. implement animator and state (infrastructure and window). Also, add events to animation, not only keyframes (events just write the data as the keyframes do, but they don't interpolate and don't hold (repeatedly update) the value).
-14. support running the game at non-native resolutions
-13. use reflection for prefab spawning instead of serialization
-12. fbx import
-11. refactor scenes
+14. implement animator and state (infrastructure and window). Also, add events to animation, not only keyframes (events just write the data as the keyframes do, but they don't interpolate and don't hold (repeatedly update) the value).
+13. support running the game at non-native resolutions
+12. use reflection for prefab spawning instead of serialization
+11. fbx import
+10. refactor scenes
     - rename current Scene into MultiPrefab
     - create a separate scene that contains entities+components AND resources
     - scenes should exist for bootstrap only
@@ -24,10 +19,9 @@
     - scenes are opened and spawned (entities spawned, components assigned, resources inserted) after app-init and before ecs start schedule
     - resources are serializable
     - editor has a selected scene. Editor can run any scene that is selected (or empty scene otherwise).
-10. instantiate prefabs in editor (probably need to support prefabs as part of other prefabs and overrides)
-9. console window
-8. make gpu batching universal (allows multiple big meshes) and not limited to the size of 2 pages of vertex arena. GPU batching works better on discrete gpu. Integrated gpu handles both cpu and gpu batching with similar performance
-7. occlusion culling (visibility passes&buffers)
+9. instantiate prefabs in editor (probably need to support prefabs as part of other prefabs and overrides)
+8. console window
+7. make gpu batching universal (allows multiple big meshes) and not limited to the size of 2 pages of vertex arena. GPU batching works better on discrete gpu. Integrated gpu handles both cpu and gpu batching with similar performance
 6. separate render world+thread that only shortly sync with the simulation world to pass data, so that rendering and simulation can happen at the same time
 5. Materials that have configurations that change render pipeline configuration (e.g. culling)
 4. implement visibility buffer and checks (occlusion culling)

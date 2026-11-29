@@ -104,6 +104,12 @@ impl FoldoutResource {
         self.expanded.contains(key)
     }
 
+    pub fn expand(&mut self, key: FoldoutKey) {
+        if self.expanded.insert(key) {
+            store_foldouts_file(&self.to_file());
+        }
+    }
+
     fn toggle(&mut self, key: &FoldoutKey) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.clone());

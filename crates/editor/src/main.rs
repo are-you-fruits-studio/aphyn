@@ -110,6 +110,7 @@ fn run_editor_app(project_path: &str) {
     }
 
     features::world_preload::register_feature(ctx.feature_ctx());
+    features::background_tasks::register_feature(ctx.feature_ctx());
     features::clipboard::register_feature(ctx.feature_ctx());
     features::project_reload::register_feature(ctx.feature_ctx());
     features::scroll::register_feature(ctx.feature_ctx());
@@ -119,6 +120,7 @@ fn run_editor_app(project_path: &str) {
     features::project_window_rename::register_feature(ctx.feature_ctx());
     features::project_window_create::register_feature(ctx.feature_ctx());
     features::inspector_window::register_feature(ctx.feature_ctx());
+    features::hierarchy_drag::register_feature(ctx.feature_ctx());
     features::input_field::register_feature(ctx.feature_ctx());
     features::number_drag::register_feature(ctx.feature_ctx());
     features::dropdown::register_feature(ctx.feature_ctx());

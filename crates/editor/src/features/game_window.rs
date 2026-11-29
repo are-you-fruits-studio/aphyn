@@ -119,6 +119,7 @@ pub fn render_game_window_system(
             camera: camera_c.0,
             light: None,
             ambient_light: None,
+            clear_color: None,
         });
 
     render_simulated_view(

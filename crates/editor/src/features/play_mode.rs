@@ -13,8 +13,8 @@ use crate::{
         ui_interaction::{ButtonComponent, check_ui_interaction_system},
         windows_layout::save_windows_layout_system,
         world_preload::{
-            SimulatedWorldResource, SimulationMode, preload_assets_into_simulated_world_system, rebuild_simulated_world,
-            tick_simulated_world_system,
+            SimulatedWorldResource, SimulationMode, SimulationPauseResource, preload_assets_into_simulated_world_system,
+            rebuild_simulated_world, tick_simulated_world_system,
         },
     },
     theme::{PAL, blend},
@@ -31,6 +31,7 @@ pub fn register_feature(ctx: FeatureInitCtx) {
     update
         .group(SYSTEM_GROUP)
         .insert_child_system(toggle_play_mode_system)
+        .insert_child_system(handle_pause_buttons_system)
         .insert_child_system(open_game_window_on_play_system)
         .insert_child_system(update_play_button_system)
         .insert_child_system(update_project_title_system);
@@ -43,6 +44,16 @@ pub fn register_feature(ctx: FeatureInitCtx) {
         .order_system(preload_assets_into_simulated_world_system)
         .before_system(toggle_play_mode_system)
         .before_system(tick_simulated_world_system);
+
+    update
+        .order_system(check_ui_interaction_system)
+        .before_system(handle_pause_buttons_system);
+    update
+        .order_system(handle_pause_buttons_system)
+        .before_system(tick_simulated_world_system);
+    update
+        .order_system(handle_pause_buttons_system)
+        .before_system(update_play_button_system);
 
     update
         .order_system(toggle_play_mode_system)
@@ -59,6 +70,12 @@ pub fn register_feature(ctx: FeatureInitCtx) {
 
 #[derive(Component, Default, Debug)]
 pub struct PlayButtonComponent;
+
+#[derive(Component, Default, Debug)]
+pub struct PauseButtonComponent;
+
+#[derive(Component, Default, Debug)]
+pub struct StepButtonComponent;
 
 #[derive(Component, Default, Debug)]
 pub struct ProjectTitleTextComponent;
@@ -129,6 +146,21 @@ pub fn toggle_play_mode_system(
     }
 }
 
+fn handle_pause_buttons_system(
+    pause_q: WorldQuery<&ButtonComponent, WithFilter<PauseButtonComponent>>,
+    step_q: WorldQuery<&ButtonComponent, WithFilter<StepButtonComponent>>,
+    simulated_world: Res<SimulatedWorldResource>,
+    mut pause: ResMut<SimulationPauseResource>,
+) {
+    if pause_q.iter().any(|b| b.was_clicked_this_frame) {
+        pause.is_paused = !pause.is_paused;
+    }
+
+    if step_q.iter().any(|b| b.was_clicked_this_frame) && pause.is_paused && simulated_world.is_playing() {
+        pause.step_requested = true;
+    }
+}
+
 fn update_project_title_system(
     open_project: Res<OpenProjectResource>,
     opened_asset: Res<OpenedEntitiesAssetResource>,
@@ -168,23 +200,24 @@ fn update_play_button_system(
     mut ent: EntitiesHolderMut,
     simulated_world: Res<SimulatedWorldResource>,
     opened_asset: Res<OpenedEntitiesAssetResource>,
+    pause: Res<SimulationPauseResource>,
 ) {
     let is_playing = simulated_world.is_playing();
     let is_enabled = is_playing || can_play(&opened_asset);
 
-    let buttons = ent
-        .query_filtered::<EntityId, WithFilter<PlayButtonComponent>>()
-        .iter()
-        .collect::<Vec<_>>();
+    let play_text_color = match (is_playing, is_enabled) {
+        (true, _) => PAL.text_1,
+        (false, true) => PAL.text_on_accent,
+        (false, false) => PAL.text_disabled,
+    };
+    let play_bg = match is_enabled && !is_playing {
+        true => PAL.accent,
+        false => PAL.surface_raised,
+    };
+    let play_text = if is_playing { "Stop" } else { "Play" };
 
-    for ent_button in buttons {
-        if let Some(image_c) = ent.get_component_mut::<ImageComponent>(ent_button) {
-            image_c.color = if is_enabled && !is_playing {
-                PAL.accent
-            } else {
-                PAL.surface_raised
-            };
-        }
+    for ent_button in buttons_of::<PlayButtonComponent>(ent.as_mut()) {
+        style_button(ent.as_mut(), ent_button, play_bg, play_text, play_text_color);
 
         if let Some(ent_bar) = ent.get_component::<ChildComponent>(ent_button).map(|c| c.parent())
             && let Some(image_c) = ent.get_component_mut::<ImageComponent>(ent_bar)
@@ -195,26 +228,49 @@ fn update_play_button_system(
                 PAL.bg_app
             };
         }
+    }
 
-        let children = ent
-            .get_component::<ParentComponent>(ent_button)
-            .map(|p| p.children().to_vec())
-            .unwrap_or_default();
+    let (pause_bg, pause_text_color) = match pause.is_paused {
+        true => (PAL.accent, PAL.text_on_accent),
+        false => (PAL.surface_raised, PAL.text_1),
+    };
+    let pause_text = if is_playing && pause.is_paused { "Resume" } else { "Pause" };
 
-        for ent_text in children {
-            continue_if_not!(Some(text_c) = ent.get_component_mut::<TextComponent>(ent_text));
+    for ent_button in buttons_of::<PauseButtonComponent>(ent.as_mut()) {
+        style_button(ent.as_mut(), ent_button, pause_bg, pause_text, pause_text_color);
+    }
 
-            let text = if is_playing { "Stop" } else { "Play" };
-            if text_c.text.as_str() != text {
-                text_c.text.clear();
-                text_c.text.push_str(text);
-            }
+    let step_text_color = match is_playing && pause.is_paused {
+        true => PAL.text_1,
+        false => PAL.text_disabled,
+    };
 
-            text_c.color = match (is_playing, is_enabled) {
-                (true, _) => PAL.text_1,
-                (false, true) => PAL.text_on_accent,
-                (false, false) => PAL.text_disabled,
-            };
+    for ent_button in buttons_of::<StepButtonComponent>(ent.as_mut()) {
+        style_button(ent.as_mut(), ent_button, PAL.surface_raised, "Step", step_text_color);
+    }
+}
+
+fn buttons_of<C: Component>(ent: EntitiesHolderMut) -> Vec<EntityId> {
+    ent.query_filtered::<EntityId, WithFilter<C>>().iter().collect()
+}
+
+fn style_button(mut ent: EntitiesHolderMut, ent_button: EntityId, bg: Vec4<f32>, text: &str, text_color: Vec4<f32>) {
+    if let Some(image_c) = ent.get_component_mut::<ImageComponent>(ent_button) {
+        image_c.color = bg;
+    }
+
+    let children = ent
+        .get_component::<ParentComponent>(ent_button)
+        .map(|p| p.children().to_vec())
+        .unwrap_or_default();
+
+    for ent_text in children {
+        continue_if_not!(Some(text_c) = ent.get_component_mut::<TextComponent>(ent_text));
+
+        if text_c.text.as_str() != text {
+            text_c.text.clear();
+            text_c.text.push_str(text);
         }
+        text_c.color = text_color;
     }
 }

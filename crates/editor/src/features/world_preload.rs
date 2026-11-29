@@ -23,6 +23,7 @@ pub fn register_feature(ctx: FeatureInitCtx) {
         mut data, mut behavior, ..
     } = ctx;
     data.resources_mut().insert(SimulatedWorldResource(None, None));
+    data.resources_mut().insert(SimulationPauseResource::default());
 
     let mut update = behavior.get_mut(Schedule::Update);
 
@@ -52,6 +53,8 @@ pub struct SimulatedWorld {
     pub threading: ThreadingMode,
     pub is_started: bool,
     pub last_tick: Option<Instant>,
+    // the delta of the frame the pause started at, reused by steps and the first frame after resuming
+    pub paused_delta_time: Option<f32>,
     pub profiler: Option<ProfileRecorder>,
 }
 impl SimulatedWorld {
@@ -73,6 +76,7 @@ impl SimulatedWorld {
             threading,
             is_started: false,
             last_tick: None,
+            paused_delta_time: None,
             profiler: None,
         }
     }
@@ -112,6 +116,12 @@ impl SimulatedWorldResource {
 
         Some((world, thread_pool))
     }
+}
+
+#[derive(Resource, Default)]
+pub struct SimulationPauseResource {
+    pub is_paused: bool,
+    pub step_requested: bool,
 }
 
 #[derive(Resource)]
@@ -455,7 +465,9 @@ fn spawn_play_scene_system(mut world: WorldDataMut) {
 }
 
 // todo: make simulated world ticking panic-safe and freeze-safe.
-pub fn tick_simulated_world_system(mut simulated_world: ResMut<SimulatedWorldResource>) {
+pub fn tick_simulated_world_system(mut simulated_world: ResMut<SimulatedWorldResource>, mut pause: ResMut<SimulationPauseResource>) {
+    let is_step = std::mem::take(&mut pause.step_requested);
+
     let Some((simulated_world, thread_pool)) = simulated_world.world_and_thread_pool() else {
         return;
     };
@@ -463,10 +475,29 @@ pub fn tick_simulated_world_system(mut simulated_world: ResMut<SimulatedWorldRes
     simulated_world.start_if_needed(thread_pool);
 
     let now = Instant::now();
-    let real_delta_time = simulated_world
+    let calculated_delta_time = simulated_world
         .last_tick
         .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
     simulated_world.last_tick = Some(now);
+
+    let real_delta_time = if simulated_world.mode == SimulationMode::Play && pause.is_paused {
+        let stored = *simulated_world.paused_delta_time.get_or_insert(calculated_delta_time);
+        return_if!(!is_step);
+
+        let delta_time = match stored > 0.0 {
+            true => stored,
+            false => simulated_world
+                .data
+                .as_ref()
+                .resources()
+                .get::<TimeResource>()
+                .map_or(TimeResource::DEFAULT_FIXED_TIME_STEP, |t| t.fixed_time_step),
+        };
+        simulated_world.paused_delta_time = Some(delta_time);
+        delta_time
+    } else {
+        simulated_world.paused_delta_time.take().unwrap_or(calculated_delta_time)
+    };
 
     run_frame_schedules(
         &mut simulated_world.behavior,

@@ -163,6 +163,33 @@ pub fn select_input_field_system(
         Some((idx.min(chars.len()), chars))
     };
 
+    if input_res.mouse.is_just_pressed(MouseButton::Right) {
+        let clicked = input_field_q
+            .iter()
+            .find(|(_, button_c, _)| button_c.was_right_clicked_this_frame);
+
+        match clicked {
+            None if res.selected != EntityId::EMPTY => {
+                res.selected = EntityId::EMPTY;
+                res.drag = None;
+                selected_input_changed_evt.push(InputFieldSelectionChangedEvent);
+            }
+            Some((ent, _, field_c)) if res.selected != ent => {
+                let text_len = text_q
+                    .get(field_c.text)
+                    .map(|(text_c, _)| text_c.text.chars().count())
+                    .unwrap_or(0);
+                res.selected = ent;
+                res.tracked = ent;
+                res.select_all(text_len);
+                res.drag = None;
+                res.last_activity_time = time_res.frame_time;
+                selected_input_changed_evt.push(InputFieldSelectionChangedEvent);
+            }
+            _ => {}
+        }
+    }
+
     if input_res.mouse.is_just_pressed(MouseButton::Left) {
         res.drag = None;
 

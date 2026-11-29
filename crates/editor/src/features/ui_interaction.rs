@@ -39,6 +39,7 @@ pub struct DoubleClickResource {
 #[derive(Resource, Default)]
 pub struct UiPressResource {
     pub pressed_this_frame: Option<EntityId>,
+    pub hovered_this_frame: Option<EntityId>,
 }
 
 #[derive(Component, Debug, Copy, Clone, Default)]
@@ -132,6 +133,7 @@ pub fn check_ui_interaction_system(
         hover_area_c.is_hovered = false;
     }
     press_res.pressed_this_frame = None;
+    press_res.hovered_this_frame = None;
 
     if input.mouse.is_just_released(MouseButton::Left) {
         for drag_area_c in drag_area_q.iter_mut() {
@@ -175,6 +177,8 @@ pub fn check_ui_interaction_system(
         }
         return;
     };
+
+    press_res.hovered_this_frame = Some(target_ent);
 
     if let Some(hover_area_c) = hover_area_q.get_mut(target_ent) {
         hover_area_c.is_hovered = true;

@@ -82,6 +82,25 @@ static INLINE_VECTOR_TYPE_NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new
     .collect()
 });
 
+static MATRIX_TYPE_NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    macro_rules! matrices_of {
+        ($($t:ty),*) => {
+            [$([
+                type_name::<Mat<2, 2, $t>>(), type_name::<Mat<2, 3, $t>>(), type_name::<Mat<2, 4, $t>>(),
+                type_name::<Mat<3, 2, $t>>(), type_name::<Mat<3, 3, $t>>(), type_name::<Mat<3, 4, $t>>(),
+                type_name::<Mat<4, 2, $t>>(), type_name::<Mat<4, 3, $t>>(), type_name::<Mat<4, 4, $t>>(),
+            ]),*]
+        };
+    }
+
+    matrices_of!(
+        f32, f64, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, bool, char
+    )
+    .into_iter()
+    .flatten()
+    .collect()
+});
+
 const EULER_ORDER: RotationOrder3D = RotationOrder3D::Zxy;
 const QUAT_FIELDS: [&str; 4] = ["x", "y", "z", "w"];
 
@@ -162,6 +181,22 @@ pub fn build_inspector_value(registry: &ReflectionRegistry, state: TransSerializ
                     .unwrap_or_default(),
             }
         }
+        // a matrix shows one field per column, each column an inline row
+        Reflector::List(r) if MATRIX_TYPE_NAMES.contains(type_name) => InspectorValue::Container {
+            kind: InspectorContainerKind::List,
+            is_rigid: true,
+            is_inline: false,
+            enum_variants: None,
+            entries: (0..r.len(value).unwrap_or(0))
+                .map(|i| {
+                    let mut column = build(r.get(value, i));
+                    if let InspectorValue::Container { is_inline, .. } = &mut column {
+                        *is_inline = true;
+                    }
+                    (FfiString::from(format!("col {i}")), column)
+                })
+                .collect(),
+        },
         Reflector::List(r) => InspectorValue::Container {
             kind: InspectorContainerKind::List,
             is_rigid: r.is_rigid(),

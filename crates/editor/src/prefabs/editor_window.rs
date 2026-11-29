@@ -2,7 +2,8 @@ use aphyn::*;
 
 use crate::{
     features::{
-        play_mode::{PlayButtonComponent, ProjectTitleTextComponent},
+        background_tasks::{BackgroundTasksButtonComponent, NO_BACKGROUND_TASKS_TEXT},
+        play_mode::{PauseButtonComponent, PlayButtonComponent, ProjectTitleTextComponent, StepButtonComponent},
         test_window::WindowsButtonComponent,
         ui_interaction::ButtonComponent,
         ui_window::DockComponent,
@@ -81,6 +82,7 @@ pub fn editor_window(mut world: WorldDataMut) -> EntityId {
     let ent_header = ent.create_entity();
     let ent_play_bar = ent.create_entity();
     let ent_dock = ent.create_entity();
+    let ent_footer = ent.create_entity();
     let ent_title = ent.create_entity();
 
     ent.set_components(ent_root, (GlobalRectComponent::default(), LocalRectComponent::default()));
@@ -148,6 +150,7 @@ pub fn editor_window(mut world: WorldDataMut) -> EntityId {
             GlobalRectComponent::default(),
             LocalRectComponent {
                 parent_padding_min: Vec2::new(UiVal::px(0.0), UiVal::px(HEADER_HEIGHT + PLAY_BAR_HEIGHT)),
+                parent_padding_max: Vec2::new(UiVal::px(0.0), UiVal::px(theme::FOOTER_H)),
                 ..Default::default()
             },
             BatchedMeshComponent::default(),
@@ -159,6 +162,34 @@ pub fn editor_window(mut world: WorldDataMut) -> EntityId {
                 ..Default::default()
             },
             DockComponent,
+        ),
+    );
+
+    ent.set_components(
+        ent_footer,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                anchor: Vec2::new(0.5, 1.0),
+                pivot: Vec2::new(0.5, 1.0),
+                scale: Vec2::new(UiVal::pd(1.0).into(), UiVal::px(theme::FOOTER_H).into()),
+                ..Default::default()
+            },
+            ParentComponent::default(),
+            RectChildAlignComponent {
+                anchor: Vec2::new(1.0, 0.5),
+                direction: UiDirection::Horizontal,
+                min_gap: UiVal::px(1.0),
+                spacing: UiSpacing::Chunk,
+            },
+            BatchedMeshComponent::default(),
+            MaterialComponent {
+                material: assets_res.material_panel.clone(),
+            },
+            ImageComponent {
+                color: PAL.bg_sunken,
+                ..Default::default()
+            },
         ),
     );
 
@@ -196,6 +227,7 @@ pub fn editor_window(mut world: WorldDataMut) -> EntityId {
     set_parent(ent.as_mut(), ent_title, ent_root);
     set_parent(ent.as_mut(), ent_play_bar, ent_root);
     set_parent(ent.as_mut(), ent_dock, ent_root);
+    set_parent(ent.as_mut(), ent_footer, ent_root);
 
     create_header_button(
         ent.as_mut(),
@@ -212,6 +244,30 @@ pub fn editor_window(mut world: WorldDataMut) -> EntityId {
         PlayButtonComponent,
         "Play".into(),
         UiVal::px(64.0),
+    );
+    create_header_button(
+        ent.as_mut(),
+        assets_res,
+        ent_play_bar,
+        PauseButtonComponent,
+        "Pause".into(),
+        UiVal::px(64.0),
+    );
+    create_header_button(
+        ent.as_mut(),
+        assets_res,
+        ent_play_bar,
+        StepButtonComponent,
+        "Step".into(),
+        UiVal::px(56.0),
+    );
+    create_header_button(
+        ent.as_mut(),
+        assets_res,
+        ent_footer,
+        BackgroundTasksButtonComponent,
+        NO_BACKGROUND_TASKS_TEXT.into(),
+        UiVal::px(240.0),
     );
 
     ent_root

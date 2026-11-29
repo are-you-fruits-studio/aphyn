@@ -4,6 +4,7 @@ use aphyn::*;
 
 pub const MENUBAR_H: f32 = 26.0;
 pub const TOOLBAR_H: f32 = 32.0;
+pub const FOOTER_H: f32 = 26.0;
 pub const PANEL_HEADER_H: f32 = 26.0;
 pub const GRIP_H: f32 = 12.0;
 pub const ROW_H: f32 = 22.0;

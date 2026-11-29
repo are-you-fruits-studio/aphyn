@@ -1,12 +1,14 @@
 pub mod animation_window;
 pub mod profiler_window;
 pub mod asset_serialization;
+pub mod background_tasks;
 pub mod clipboard;
 pub mod docking;
 pub mod dropdown;
 pub mod foldout;
 pub mod game_window;
 pub mod generic_dropdown;
+pub mod hierarchy_drag;
 pub mod input_field;
 pub mod inspector_window;
 pub mod number_drag;

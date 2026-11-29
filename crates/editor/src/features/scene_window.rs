@@ -343,6 +343,7 @@ pub fn render_scene_window_system(
         camera: camera_res.camera,
         light: Some(light_res.default_light()),
         ambient_light: light_res.ambient_light(),
+        clear_color: Some(PAL.bg_viewport),
     };
 
     render_simulated_view(
@@ -370,6 +371,7 @@ pub struct ViewCamera {
     pub camera: Camera,
     pub light: Option<StandardLight>,
     pub ambient_light: Option<Vec3<f32>>,
+    pub clear_color: Option<Vec4<f32>>,
 }
 
 pub fn render_simulated_view(
@@ -433,6 +435,10 @@ pub fn render_simulated_view(
     return_if_not!(Some(camera) = camera);
 
     let target = textures.get(texture_handle).unwrap().clone();
+
+    if let Some(color) = camera.clear_color {
+        clear_color_target(render_api, Some("clear simulated view"), &target, color.into_array());
+    }
 
     render.render_view(
         data,

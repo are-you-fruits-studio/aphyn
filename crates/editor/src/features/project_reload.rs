@@ -13,6 +13,7 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 use crate::{
     PROJECT_ASSETS_SUBPATH, SYSTEM_GROUP, app_building,
     features::{
+        background_tasks::{BackgroundTaskId, BackgroundTasksResource},
         inspector_window::{
             data::{InspectedEntityResource, OpenProjectResource, OpenedEntitiesAssetResource},
             systems::{open_entities_asset, select_entity_system, update_hierarchy_window_system, update_inspector_window_system},
@@ -70,6 +71,7 @@ pub fn register_feature(ctx: FeatureInitCtx) {
 #[derive(Resource)]
 pub struct ProjectReloadResource {
     build: Option<JoinHandle<Result<(), String>>>,
+    build_task: Option<BackgroundTaskId>,
     is_build_requested: bool,
     is_initial_build_done: bool,
     is_scripts_reload_pending: bool,
@@ -81,6 +83,7 @@ impl Default for ProjectReloadResource {
     fn default() -> Self {
         Self {
             build: None,
+            build_task: None,
             is_build_requested: true,
             is_initial_build_done: false,
             is_scripts_reload_pending: false,
@@ -192,10 +195,15 @@ fn track_window_focus_system(
     }
 }
 
-fn start_scripts_build_system(open_project: Res<OpenProjectResource>, mut project_reload: ResMut<ProjectReloadResource>) {
+fn start_scripts_build_system(
+    open_project: Res<OpenProjectResource>,
+    mut project_reload: ResMut<ProjectReloadResource>,
+    mut background_tasks: ResMut<BackgroundTasksResource>,
+) {
     return_if!(!project_reload.is_build_requested || project_reload.build.is_some());
 
     project_reload.is_build_requested = false;
+    project_reload.build_task = Some(background_tasks.start("Compiling game scripts"));
 
     let project_dir = open_project.dir_path.clone();
 
@@ -210,10 +218,15 @@ fn finish_scripts_build_system(
     open_project: Res<OpenProjectResource>,
     simulated_world: Res<SimulatedWorldResource>,
     mut project_reload: ResMut<ProjectReloadResource>,
+    mut background_tasks: ResMut<BackgroundTasksResource>,
 ) {
     return_if!(!project_reload.build.as_ref().is_some_and(|b| b.is_finished()));
 
     let result = project_reload.build.take().unwrap().join();
+
+    if let Some(build_task) = project_reload.build_task.take() {
+        background_tasks.finish(build_task);
+    }
 
     match result {
         Ok(Ok(())) => (),

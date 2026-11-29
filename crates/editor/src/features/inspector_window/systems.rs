@@ -504,7 +504,7 @@ fn is_inspected_entity_shown(simulated_world: &SimulatedWorld, inspected_entity:
 }
 
 // EntityId::EMPTY for a scene, where root entities have no parent
-fn get_hierarchy_root_parent(simulated_world: &SimulatedWorld, opened_asset: &OpenedEntitiesAssetResource) -> Option<EntityId> {
+pub fn get_hierarchy_root_parent(simulated_world: &SimulatedWorld, opened_asset: &OpenedEntitiesAssetResource) -> Option<EntityId> {
     match opened_asset.asset_type {
         Some(AssetType::Prefab) => {
             Some(opened_asset.prefab_root).filter(|&e| simulated_world.data.as_ref().entities().contains_entity(e))
@@ -1403,9 +1403,17 @@ pub fn update_hierarchy_window_system(
 
         let mut hierarchy_tree = hierarchy_tree.build();
 
+        let sim_entities = simulated_world.data.as_ref().entities();
         hierarchy_tree.sort_by_key(|n| n.value.version_index().index);
         for node in &mut hierarchy_tree {
-            node.iter_nodes_recursively(|n| n.children.sort_by_key(|n| n.value.version_index().index));
+            node.iter_nodes_recursively(|n| {
+                let siblings = sim_entities
+                    .get_component::<ParentComponent>(n.value)
+                    .map(|c| c.children())
+                    .unwrap_or_default();
+                n.children
+                    .sort_by_key(|c| siblings.iter().position(|&e| e == c.value).unwrap_or(usize::MAX))
+            });
         }
 
         for node in &hierarchy_tree {
