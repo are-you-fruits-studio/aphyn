@@ -187,7 +187,7 @@ pub fn calculate_global_rect_scale_hierarchy_independent(
 ) {
     let is_skipped = static_skipper(&settings, &static_q);
 
-    let window_size: [u32; 2] = window.state().size;
+    let window_size: [u32; 2] = window.state().render_size();
     let window_size = Vec2::from_array(window_size.map(|v| v as f32));
 
     for (ent, local_rect, global_rect) in rect_q.iter_mut() {
@@ -218,7 +218,7 @@ pub fn calculate_global_rect_scale_children_based(
 ) {
     let is_skipped = static_skipper(&settings, &static_q);
 
-    let window_size = Vec2::from_array(window.state().size.map(|v| v as f32));
+    let window_size = Vec2::from_array(window.state().render_size().map(|v| v as f32));
 
     utils::hierarchy_iter_depth_first_child_to_parent(&hierarchy_q, |parent, children| {
         if is_skipped(parent) {
@@ -293,7 +293,7 @@ pub fn calculate_global_rect_scale_parent_based(
 ) {
     let is_skipped = static_skipper(&settings, &static_q);
 
-    let window_size: [u32; 2] = window.state().size;
+    let window_size: [u32; 2] = window.state().render_size();
     let window_size = Vec2::from_array(window_size.map(|v| v as f32));
 
     utils::hierarchy_iter_depth_first_parent_to_child(&hierarchy_q, None, |parent, children, _: Option<&()>| {
@@ -361,7 +361,7 @@ pub fn calculate_global_rect_pos(
 ) {
     let is_skipped = static_skipper(&settings, &static_q);
 
-    let window_size = Vec2::from_array(window.state().size.map(|v| v as f32));
+    let window_size = Vec2::from_array(window.state().render_size().map(|v| v as f32));
 
     utils::hierarchy_iter_depth_first_parent_to_child(&hierarchy_q, None, |parent, children, _: Option<&()>| {
         if children.is_empty() {
@@ -519,6 +519,8 @@ pub fn calculate_global_rect_pos(
 }
 
 pub fn calculate_global_disabled(world: WorldDataMut) {
+    // todo: optimize
+
     let (res, mut ec, _) = world.into_tuple_mut();
     let skips_static = TransformSettingsResource::skips_static(res.as_ref().get::<TransformSettingsResource>());
 

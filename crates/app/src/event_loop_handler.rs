@@ -26,7 +26,7 @@ use crate::{
         window_attributes_from_state, window_state_apply_changes, window_state_apply_cursor, window_state_refresh_from_window,
     },
 };
-use aphyn_window::{WindowResource, WindowState};
+use aphyn_window::{WindowResource, WindowState, letterbox};
 
 enum EventLoopHandlerState {
     Created(
@@ -43,6 +43,7 @@ enum EventLoopHandlerState {
         window: Arc<Window>,
         gamepad_host: Option<Gilrs>,
         render_target: RenderTarget,
+        cursor_position: [f64; 2],
         render: RenderFeatureRegistry,
         last_frame: Instant,
         thread_pool: Option<ThreadPool>,
@@ -109,7 +110,11 @@ impl ApplicationHandler for EventLoopHandler {
         let state = RenderApiResource::new(Arc::clone(&window));
         state.core().set_vsync(window_state.is_vsync);
 
-        let render_target = RenderTarget::new(&state);
+        let render_target = RenderTarget::new(
+            &state,
+            render_size(&window_state, state.size()),
+            window_state.should_interpolate,
+        );
 
         data.resources_mut().insert(state);
         data.resources_mut().insert(InputResource::default());
@@ -136,6 +141,7 @@ impl ApplicationHandler for EventLoopHandler {
             window,
             gamepad_host: gamepad_host.ok(),
             render_target,
+            cursor_position: [0.0; 2],
             render,
             last_frame: Instant::now(),
             thread_pool,
@@ -166,6 +172,7 @@ impl ApplicationHandler for EventLoopHandler {
             window,
             gamepad_host,
             render_target,
+            cursor_position,
             render,
             last_frame,
             thread_pool,
@@ -185,9 +192,7 @@ impl ApplicationHandler for EventLoopHandler {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::CursorMoved { position, .. } => {
-                let input = res.get_mut::<InputResource>().unwrap();
-
-                input.mouse.position = [position.x, position.y];
+                *cursor_position = [position.x, position.y];
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let input = res.get_mut::<InputResource>().unwrap();
@@ -253,6 +258,7 @@ impl ApplicationHandler for EventLoopHandler {
             WindowEvent::RedrawRequested => {
                 core_system_gamepad(res, gamepad_host);
                 core_system_read_window(data.as_mut(), window);
+                core_system_map_cursor(data.as_mut(), *cursor_position);
 
                 let now = Instant::now();
                 let real_delta_time = now.duration_since(*last_frame).as_secs_f32();
@@ -320,9 +326,12 @@ fn core_system_render(
     thread_pool: ThreadPoolAccess,
 ) {
     let render_api = data.resources().get::<RenderApiResource>().unwrap().clone();
+    let window_state = data.resources().get::<WindowResource>().unwrap().state();
+    let size = render_size(window_state, render_api.size());
+    let should_interpolate = window_state.should_interpolate;
 
-    if render_target.size() != render_api.size() {
-        *render_target = RenderTarget::new(&render_api);
+    if !render_target.is_matching(size, should_interpolate) {
+        *render_target = RenderTarget::new(&render_api, size, should_interpolate);
     }
 
     let camera = data
@@ -349,6 +358,23 @@ fn core_system_render(
     }
 
     render_target.render_to_surface(&render_api);
+}
+
+fn render_size(window_state: &WindowState, surface_size: [u32; 2]) -> [u32; 2] {
+    window_state.resolution.resolve(surface_size)
+}
+
+fn core_system_map_cursor(world: WorldDataMut, cursor_position: [f64; 2]) {
+    let mut res = world.into_resources_mut();
+    let surface_size = res.get::<RenderApiResource>().unwrap().size();
+    let window_state = res.get::<WindowResource>().unwrap().state();
+    let size = render_size(window_state, surface_size);
+    let (offset, letterboxed_size) = letterbox(size, surface_size.map(|v| v as f32));
+
+    let input = res.get_mut::<InputResource>().unwrap();
+    input.mouse.position = std::array::from_fn(|i| {
+        (cursor_position[i] - offset[i] as f64) * size[i] as f64 / (letterboxed_size[i] as f64).max(f64::EPSILON)
+    });
 }
 
 fn core_system_clear_events_and_input(mut world: WorldDataMut) {

@@ -297,7 +297,8 @@
 //! walks top-down to resolve parent-relative sizes and apply padding/anchor/pivot; and
 //! [`calculate_global_rect_pos`] places each child, either individually or, when the parent has a
 //! [`RectChildAlignComponent`], distributed along the layout axis by the [`UiSpacing`] rule. When a
-//! rect has no parent, the parent frame defaults to the whole window centered on screen.
+//! rect has no parent, the parent frame defaults to the whole screen: the window state's
+//! `render_size()` (the render resolution, which is the window size unless a custom resolution is set).
 //!
 //! #### UI units
 //!

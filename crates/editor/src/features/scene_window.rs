@@ -5,7 +5,7 @@ use aphyn::*;
 use crate::{
     SYSTEM_GROUP,
     features::{
-        game_window::GameViewImageComponent,
+        game_window::{GameResolutionResource, GameViewImageComponent},
         inspector_window::{
             data::{HierarchyWindowEntryComponent, InspectedEntityResource},
             systems::update_hierarchy_window_system,
@@ -135,6 +135,7 @@ pub struct SimulatedViewTarget {
     pub texture: Option<AssetHandle<StandardTexture>>,
     pub material: Option<AssetHandle<Material>>,
     pub size: [u32; 2],
+    pub filter: FilterMode,
 }
 
 #[derive(Resource, Default)]
@@ -270,17 +271,19 @@ pub fn is_enabled(disabled_c: Option<&GlobalDisabledComponent>) -> bool {
 
 fn sync_simulated_window_system(
     mut simulated_world: ResMut<SimulatedWorldResource>,
+    resolution_res: Res<GameResolutionResource>,
     scene_image_q: WorldQuery<(&GlobalRectComponent, Option<&GlobalDisabledComponent>), WithFilter<SceneViewImageComponent>>,
     game_image_q: WorldQuery<(&GlobalRectComponent, Option<&GlobalDisabledComponent>), WithFilter<GameViewImageComponent>>,
 ) {
     let is_playing = simulated_world.is_playing();
     return_if_not!(Some(simulated_world) = &mut simulated_world.0);
 
-    let view = game_image_q
-        .iter()
-        .next()
-        .filter(|_| is_playing)
-        .or_else(|| scene_image_q.iter().next());
+    let game_view = game_image_q.iter().next().filter(|_| is_playing);
+    let (resolution, should_interpolate) = match game_view {
+        Some(_) => (resolution_res.resolution(), resolution_res.should_interpolate),
+        None => (RenderResolution::Native, false),
+    };
+    let view = game_view.or_else(|| scene_image_q.iter().next());
 
     // a hidden view keeps the last size
     return_if_not!(Some((rect_c, disableable_c)) = view);
@@ -299,6 +302,8 @@ fn sync_simulated_window_system(
     let state = WindowResource::state_mut(window_res);
     state.fullscreen = FullscreenState::Windowed;
     state.size = size;
+    state.resolution = resolution;
+    state.should_interpolate = should_interpolate;
 }
 
 pub fn view_size(rect_c: &GlobalRectComponent) -> [u32; 2] {
@@ -353,7 +358,8 @@ pub fn render_scene_window_system(
         &mut materials,
         &templates,
         &shaders,
-        rect_c,
+        view_size(rect_c),
+        FilterMode::Nearest,
         material_c,
         &mut simulated_world.data,
         &mut simulated_world.render,
@@ -381,7 +387,8 @@ pub fn render_simulated_view(
     materials: &mut AssetStorageResource<Material>,
     templates: &AssetStorageResource<MaterialTemplate>,
     shaders: &AssetStorageResource<Shader>,
-    rect_c: &GlobalRectComponent,
+    size: [u32; 2],
+    filter: FilterMode,
     material_c: &mut MaterialComponent,
     data: &mut WorldData,
     render: &mut RenderFeatureRegistry,
@@ -389,11 +396,9 @@ pub fn render_simulated_view(
     thread_pool: ThreadPoolAccess,
     profiler: Option<&ProfileRecorder>,
 ) {
-    let size = view_size(rect_c);
-
-    if view.texture.is_none() || view.size != size {
+    if view.texture.is_none() || view.size != size || view.filter != filter {
         let texture = render_api.create_texture(
-            FilterMode::Nearest,
+            filter,
             size,
             &[],
             StandardTextureAssetMetadata {
@@ -424,6 +429,7 @@ pub fn render_simulated_view(
         }
 
         view.size = size;
+        view.filter = filter;
     }
 
     let (Some(texture_handle), Some(material_handle)) = (&view.texture, &view.material) else {

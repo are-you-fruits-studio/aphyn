@@ -59,6 +59,8 @@ impl RenderFeature for ClusteringRenderFeature {
 
         self.frame = self.frame.wrapping_add(1);
         let check_dropped_pairs = !self.logged_dropped_pairs && self.frame % DROPPED_PAIRS_CHECK_PERIOD == 0;
+        // todo
+        let check_dropped_pairs = false;
 
         passes.add(RENDER_ORDER_LIGHT_CULLING, move |this, ctx| {
             let Some(shaders) = this.shaders.as_ref() else {

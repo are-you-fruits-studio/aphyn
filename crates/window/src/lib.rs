@@ -2,7 +2,7 @@
 //!
 //! Window state as world data: [`WindowResource`] with its [`WindowState`] and
 //! [`FullscreenState`]. The crate has no `winit` dependency, so lower-level crates (e.g.
-//! `aphyn_transform`) can read the window size without depending on `aphyn_app`.
+//! `aphyn_transform`) can read the window and render size without depending on `aphyn_app`.
 //!
 //! # How to use
 //!
@@ -41,11 +41,40 @@
 //! }
 //! ```
 //!
+//! #### Render resolution
+//!
+//! The frame is rendered into its own target texture and copied onto the window afterwards, so the
+//! two can differ in size. [`WindowState::resolution`] picks the target size:
+//! [`RenderResolution::Native`] (default) follows the window, [`RenderResolution::Custom`] is a
+//! fixed size in pixels (each side at least 1). The target is letterboxed onto the window (aspect
+//! kept, centered, black bars) and sampled with linear filtering when
+//! [`WindowState::should_interpolate`] is set, nearest otherwise (default). Set both in the initial
+//! state or request them with [`set_resolution`](WindowResource::set_resolution) and
+//! [`set_should_interpolate`](WindowResource::set_should_interpolate):
+//!
+//! ```ignore
+//! use aphyn::*;
+//!
+//! fn setup(ctx: AppInitCtx) {
+//!     ctx.window.resolution = RenderResolution::Custom([320, 180]);
+//! }
+//! ```
+//!
+//! The render resolution is the game's screen space: [`WindowState::render_size`] (the custom size,
+//! or the window size for `Native`) is what UI layout uses, and `aphyn_app` reports the mouse position
+//! in its pixels, so a cursor over a letterbox bar lies outside `0..render_size`.
+//! [`WindowState::size`] stays the real window size. [`letterbox`] computes where a target of a given
+//! size lands inside a container (offset and size in container pixels).
+//!
 //! # How to maintain
 //!
 //! The types here are plain `#[repr(C)]` data. Everything touching the real window
 //! (reading a [`WindowState`] from it, applying [`WindowChangeRequests`]) lives in
 //! `aphyn_app`, which owns `winit`; see its "Window state and change requests" section.
+//! `resolution` and `should_interpolate` are no window properties: `aphyn_app` reads them from the
+//! state when it sizes and presents its render target, and hosts that simulate a window (the
+//! editor's game view) set them directly. `RenderResolution::resolve` turns a resolution into a size
+//! given the native one, so every consumer clamps custom sizes the same way.
 //! [`state_mut`](WindowResource::state_mut) is an associated function rather than a method so
 //! game systems reach for the `set_*` requests instead; it is meant for the frame-start sync in
 //! `aphyn_app` and for hosts that simulate a window (the editor's scene view). The state is
@@ -72,6 +101,14 @@ pub enum CursorGrabState {
 }
 
 #[repr(C)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum RenderResolution {
+    #[default]
+    Native,
+    Custom([usize; 2]),
+}
+
+#[repr(C)]
 #[derive(Clone)]
 pub struct WindowState {
     pub fullscreen: FullscreenState,
@@ -82,6 +119,8 @@ pub struct WindowState {
     pub cursor_grab: CursorGrabState,
     pub is_cursor_visible: bool,
     pub is_vsync: bool,
+    pub resolution: RenderResolution,
+    pub should_interpolate: bool,
 }
 
 impl Default for WindowState {
@@ -95,6 +134,8 @@ impl Default for WindowState {
             cursor_grab: CursorGrabState::None,
             is_cursor_visible: true,
             is_vsync: true,
+            resolution: RenderResolution::Native,
+            should_interpolate: false,
         }
     }
 }
@@ -125,7 +166,34 @@ impl WindowState {
         if let Some(vsync) = changes.is_vsync.into_option() {
             this.is_vsync = vsync;
         }
+        if let Some(resolution) = changes.resolution.into_option() {
+            this.resolution = resolution;
+        }
+        if let Some(should_interpolate) = changes.should_interpolate.into_option() {
+            this.should_interpolate = should_interpolate;
+        }
     }
+
+    pub fn render_size(&self) -> [u32; 2] {
+        self.resolution.resolve(self.size)
+    }
+}
+
+impl RenderResolution {
+    pub fn resolve(self, native_size: [u32; 2]) -> [u32; 2] {
+        match self {
+            RenderResolution::Native => native_size,
+            RenderResolution::Custom(size) => size.map(|v| v.clamp(1, u32::MAX as usize) as u32),
+        }
+    }
+}
+
+pub fn letterbox(content: [u32; 2], container: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let [width, height] = content.map(|v| v.max(1) as f32);
+    let scale = (container[0] / width).min(container[1] / height).max(0.0);
+    let size = [width * scale, height * scale];
+    let offset = [(container[0] - size[0]) * 0.5, (container[1] - size[1]) * 0.5];
+    (offset, size)
 }
 
 #[repr(C)]
@@ -146,6 +214,8 @@ pub struct WindowChangeRequests {
     pub cursor_grab: FfiOption<CursorGrabState>,
     pub is_cursor_visible: FfiOption<bool>,
     pub is_vsync: FfiOption<bool>,
+    pub resolution: FfiOption<RenderResolution>,
+    pub should_interpolate: FfiOption<bool>,
 }
 
 #[repr(C)]
@@ -202,5 +272,11 @@ impl WindowResource {
     }
     pub fn set_vsync(&mut self, is_vsync: bool) {
         self.change_requests.is_vsync = is_vsync.into();
+    }
+    pub fn set_resolution(&mut self, resolution: RenderResolution) {
+        self.change_requests.resolution = resolution.into();
+    }
+    pub fn set_should_interpolate(&mut self, should_interpolate: bool) {
+        self.change_requests.should_interpolate = should_interpolate.into();
     }
 }

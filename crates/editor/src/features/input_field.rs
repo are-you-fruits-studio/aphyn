@@ -646,7 +646,7 @@ fn get_text_metrics(
     font_assets: &AssetStorageResource<Font>,
 ) -> Option<(f32, Vec<f32>)> {
     let font = font_assets.get(&text_c.font)?;
-    let window_size = Vec2::from_array(window_res.state().size.map(|v| v as f32));
+    let window_size = Vec2::from_array(window_res.state().render_size().map(|v| v as f32));
 
     let font_size = text_c.font_size.into_px(rect_c.scale, window_size)[1];
     let horizontal_spacing = text_c.horizontal_spacing.into_px(rect_c.scale, window_size)[1];

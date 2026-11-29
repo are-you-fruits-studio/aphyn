@@ -1,6 +1,9 @@
 use crate::{
     features::{
-        game_window::GameViewImageComponent,
+        game_window::{
+            DEFAULT_CUSTOM_RESOLUTION, GameInterpolateButtonComponent, GameResolutionButtonComponent, GameResolutionFieldComponent,
+            GameResolutionFieldsComponent, GameResolutionResource, GameViewFrameComponent, GameViewImageComponent,
+        },
         inspector_window::{FONT_SIZE, utils::entries::spawn_input_area_ent},
         scene_light::{
             SceneAmbientOverrideButtonComponent, SceneLightButtonComponent, SceneLightField, SceneLightFieldComponent,
@@ -19,6 +22,8 @@ const TOOLBAR_HEIGHT: f32 = theme::CONTROL_H;
 const TOOLBAR_MARGIN: f32 = 4.0;
 const TOOLBAR_GAP: f32 = 2.0;
 const LIGHT_BUTTON_WIDTH: f32 = 52.0;
+const RESOLUTION_BUTTON_WIDTH: f32 = 84.0;
+const INTERPOLATE_BUTTON_WIDTH: f32 = 52.0;
 
 const PANEL_PADDING: f32 = 4.0;
 const PANEL_ROW_HEIGHT: f32 = theme::ROW_H;
@@ -48,29 +53,7 @@ pub fn init_window_as_scene(mut world: WorldDataMut, ent_window: EntityId) {
     let toolbar_width =
         buttons.iter().map(|(_, width, _)| width).sum::<f32>() + LIGHT_BUTTON_WIDTH + TOOLBAR_GAP * buttons.len() as f32;
 
-    let ent_toolbar = ent.create_entity();
-
-    ent.set_components(
-        ent_toolbar,
-        (
-            GlobalRectComponent::default(),
-            LocalRectComponent {
-                anchor: Vec2::new(0.0, 0.0),
-                pivot: Vec2::new(0.0, 0.0),
-                offset: Vec2::new(UiVal::px(TOOLBAR_MARGIN), UiVal::px(TOOLBAR_MARGIN)),
-                scale: Vec2::new(UiVal::px(toolbar_width).into(), UiVal::px(TOOLBAR_HEIGHT).into()),
-                ..Default::default()
-            },
-            ParentComponent::default(),
-            RectChildAlignComponent {
-                anchor: Vec2::new(0.0, 0.5),
-                direction: UiDirection::Horizontal,
-                min_gap: UiVal::px(TOOLBAR_GAP),
-                spacing: UiSpacing::Chunk,
-            },
-        ),
-    );
-    set_parent(ent.as_mut(), ent_toolbar, ent_image);
+    let ent_toolbar = spawn_toolbar(ent.as_mut(), ent_image, toolbar_width);
 
     spawn_view_hint(
         ent.as_mut(),
@@ -375,9 +358,147 @@ fn spawn_panel_text(
 pub fn init_window_as_game(mut world: WorldDataMut, ent_window: EntityId) {
     let ent_image = init_window_as_view(world.as_mut(), ent_window, GameViewImageComponent);
 
-    let (res, ent, _) = world.as_tuple_mut();
+    let (res, mut ent, _) = world.as_tuple_mut();
     let assets_res = res.get::<StandardAssetsResource>().unwrap();
-    spawn_view_hint(ent, assets_res, ent_image, "Click the view to capture input", 0.0);
+    let custom_size = res
+        .get::<GameResolutionResource>()
+        .map(|resolution_res| resolution_res.custom_size)
+        .unwrap_or(DEFAULT_CUSTOM_RESOLUTION);
+
+    ent.set_components(
+        ent_image,
+        (
+            MaterialComponent {
+                material: assets_res.material_panel.clone(),
+            },
+            ImageComponent {
+                color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                ..Default::default()
+            },
+        ),
+    );
+
+    let ent_frame = ent.create_entity();
+
+    ent.set_components(
+        ent_frame,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                anchor: Vec2::new(0.0, 0.0),
+                pivot: Vec2::new(0.0, 0.0),
+                ..Default::default()
+            },
+            BatchedMeshComponent::default(),
+            MaterialComponent::default(),
+            ImageComponent::default(),
+            GameViewFrameComponent,
+        ),
+    );
+    set_parent(ent.as_mut(), ent_frame, ent_image);
+
+    spawn_view_hint(ent.as_mut(), assets_res, ent_image, "Click the view to capture input", 1.0);
+
+    let fields_width = PANEL_FIELD_WIDTH * 2.0 + TOOLBAR_GAP;
+    let toolbar_width = RESOLUTION_BUTTON_WIDTH + INTERPOLATE_BUTTON_WIDTH + fields_width + TOOLBAR_GAP * 2.0;
+
+    let ent_toolbar = spawn_toolbar(ent.as_mut(), ent_image, toolbar_width);
+
+    create_header_button(
+        ent.as_mut(),
+        assets_res,
+        ent_toolbar,
+        GameResolutionButtonComponent,
+        "Native".into(),
+        UiVal::px(RESOLUTION_BUTTON_WIDTH),
+    );
+    create_header_button(
+        ent.as_mut(),
+        assets_res,
+        ent_toolbar,
+        GameInterpolateButtonComponent,
+        "Interp".into(),
+        UiVal::px(INTERPOLATE_BUTTON_WIDTH),
+    );
+
+    let ent_fields = ent.create_entity();
+
+    ent.set_components(
+        ent_fields,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                scale: Vec2::new(UiVal::px(fields_width).into(), UiVal::px(PANEL_ROW_HEIGHT).into()),
+                ..Default::default()
+            },
+            ParentComponent::default(),
+            RectChildAlignComponent {
+                anchor: Vec2::new(0.0, 0.5),
+                direction: UiDirection::Horizontal,
+                min_gap: UiVal::px(TOOLBAR_GAP),
+                spacing: UiSpacing::Chunk,
+            },
+            GameResolutionFieldsComponent,
+        ),
+    );
+    set_parent(ent.as_mut(), ent_fields, ent_toolbar);
+
+    for (axis, value) in custom_size.into_iter().enumerate() {
+        let ent_container = ent.create_entity();
+
+        ent.set_components(
+            ent_container,
+            (
+                GlobalRectComponent::default(),
+                LocalRectComponent {
+                    scale: Vec2::new(UiVal::px(PANEL_FIELD_WIDTH).into(), UiVal::px(PANEL_ROW_HEIGHT).into()),
+                    ..Default::default()
+                },
+                ParentComponent::default(),
+            ),
+        );
+        set_parent(ent.as_mut(), ent_container, ent_fields);
+
+        let ent_field = spawn_input_area_ent(
+            ent.as_mut(),
+            ent_container,
+            value.to_string().into(),
+            assets_res.material_panel.clone(),
+            assets_res.material_text.clone(),
+            assets_res.font.clone(),
+        );
+        ent.add_component(ent_field, GameResolutionFieldComponent { axis })
+            .ok()
+            .unwrap();
+    }
+}
+
+fn spawn_toolbar(mut ent: EntitiesHolderMut, ent_image: EntityId, width: f32) -> EntityId {
+    let ent_toolbar = ent.create_entity();
+
+    ent.set_components(
+        ent_toolbar,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                anchor: Vec2::new(0.0, 0.0),
+                pivot: Vec2::new(0.0, 0.0),
+                offset: Vec2::new(UiVal::px(TOOLBAR_MARGIN), UiVal::px(TOOLBAR_MARGIN)),
+                scale: Vec2::new(UiVal::px(width).into(), UiVal::px(TOOLBAR_HEIGHT).into()),
+                ..Default::default()
+            },
+            ParentComponent::default(),
+            RectChildAlignComponent {
+                anchor: Vec2::new(0.0, 0.5),
+                direction: UiDirection::Horizontal,
+                min_gap: UiVal::px(TOOLBAR_GAP),
+                spacing: UiSpacing::Chunk,
+            },
+        ),
+    );
+    set_parent(ent.as_mut(), ent_toolbar, ent_image);
+
+    ent_toolbar
 }
 
 // a muted line in a view's corner: top (anchor_y 0) or bottom (anchor_y 1)

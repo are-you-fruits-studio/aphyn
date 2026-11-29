@@ -138,7 +138,8 @@
 //!         // shoot once
 //!     }
 //!
-//!     // Cursor position in physical pixels.
+//!     // Cursor position in render-resolution pixels (physical window pixels with the native
+//!     // resolution); see `WindowState::resolution`.
 //!     let [x, y] = input.mouse.position;
 //!
 //!     // Raw mouse motion accumulated since the last frame, without OS acceleration, in device units
@@ -279,17 +280,24 @@
 //! `FixedUpdate` passes and one `Update` pass. Fixed catch-up steps are not clamped yet, so a very long
 //! frame runs many fixed steps. Then the render core system runs, after which the handler clears the frame's events, calls
 //! `clear_frame` on the input storages, reconciles the window state, and requests the next
-//! redraw. Mouse (buttons, cursor, wheel), keyboard, and resize events arrive as their own
-//! `winit` callbacks and write directly into the resources between frames. Raw mouse motion arrives
+//! redraw. Mouse (buttons, wheel), keyboard, and resize events arrive as their own
+//! `winit` callbacks and write directly into the resources between frames. The cursor is the
+//! exception: the handler keeps its raw window position and, at frame start after the window state
+//! is read back, maps it into render-target pixels through the same letterbox the presentation uses,
+//! so a resolution change takes effect on the cursor in the frame it becomes visible. Raw mouse motion arrives
 //! as a `winit` device event rather than a window event; with `winit`'s default
 //! `DeviceEvents::WhenFocused` it is only delivered while the window is focused.
 //!
 //! #### Rendering
 //!
 //! The handler owns the frame's color target outside the world: an `Rgba16Float` texture
-//! (`RENDER_TARGET_FORMAT` from `aphyn_render`) the size of the surface, rebuilt whenever the
-//! `RenderApiResource` size changes, plus the `aphyn_render_core` shader and sampler that copy it
-//! onto the surface (`assets/copy_texture.wgsl`, nearest sampling, `REPLACE` blend). Each frame
+//! (`RENDER_TARGET_FORMAT` from `aphyn_render`) sized by the window state's `resolution` resolved
+//! against the surface size (`RenderApiResource::size`, not `WindowState::size`, so a `Native` target
+//! always matches the surface), plus the `aphyn_render_core` shader and sampler that copy it onto the
+//! surface (`assets/copy_texture.wgsl`, `REPLACE` blend, linear sampling with `should_interpolate`,
+//! else nearest). The target is rebuilt whenever its size or that flag changes. The copy clears the
+//! surface to black and draws through a viewport from `aphyn_window::letterbox`, which is a no-op
+//! for the native resolution. Each frame
 //! the render core system (without clearing the target, which the frame draws over) takes the first entity with a `GlobalTransform` and
 //! a `CameraComponent`, and calls `RenderFeatureRegistry::render_view` on the app's registry with the
 //! world data, a `CurrentRenderingResource` describing that camera and the target, and the same
