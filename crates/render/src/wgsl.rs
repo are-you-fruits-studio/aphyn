@@ -19,6 +19,8 @@ const ENGINE_LIBRARIES: &[(&str, &str)] = &[
     ("aphyn/shadows.wgsl", include_str!("./assets/wgsl/shadows.wgsl")),
     ("aphyn/clusters.wgsl", include_str!("./assets/wgsl/clusters.wgsl")),
     ("aphyn/skybox.wgsl", include_str!("./assets/wgsl/skybox.wgsl")),
+    ("aphyn/ssr_bindings.wgsl", include_str!("./assets/wgsl/ssr_bindings.wgsl")),
+    ("aphyn/ssr_march.wgsl", include_str!("./assets/wgsl/ssr_march.wgsl")),
     ("aphyn/ssr.wgsl", include_str!("./assets/wgsl/ssr.wgsl")),
     ("aphyn/mesh_copy.wgsl", include_str!("./assets/wgsl/mesh_copy.wgsl")),
 ];

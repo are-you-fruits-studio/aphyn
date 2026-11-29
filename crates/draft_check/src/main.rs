@@ -2,9 +2,10 @@ use aphyn::{index_version_collection::VersionIndex, *};
 
 mod futures;
 mod serialization_macro_check;
+mod ssr_bench;
 
 fn main() {
-    check_all_assets_deserialization();
+    ssr_bench::run();
 }
 
 fn check_all_assets_deserialization() {

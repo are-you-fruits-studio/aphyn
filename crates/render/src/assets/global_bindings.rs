@@ -133,7 +133,9 @@ pub struct StandardSsrUniform {
     pub is_enabled: u32,
     pub has_history: u32,
     pub depth_bias: f32,
-    pub _padding: [u32; 3],
+    // todo: temporary SSR profiling switches
+    pub debug_flags: u32,
+    pub _padding: [u32; 2],
 }
 
 unsafe impl AllBitVariationsValid for StandardSsrUniform {}
@@ -152,7 +154,8 @@ impl Default for StandardSsrUniform {
             is_enabled: 0,
             has_history: 0,
             depth_bias: 0.0,
-            _padding: [0; 3],
+            debug_flags: 0,
+            _padding: [0; 2],
         }
     }
 }

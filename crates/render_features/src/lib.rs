@@ -158,7 +158,7 @@
 //! there, blurred by roughness. The color is the view's image after opaques and the sky, before
 //! transparents, so transparents never show up in reflections, but transparent lit surfaces (water)
 //! do reflect. Opaques reflect the previous frame's image (reprojected), transparents the current
-//! one. `max_distance` is the ray's view-space length, `max_steps` the march's sample count,
+//! one. `max_distance` is the ray's view-space length, `max_steps` caps the march's iterations,
 //! `thickness` how far behind the scene a ray still hits, `depth_bias` how far behind it a ray must
 //! be to hit at all (so a ray doesn't hit the surface it starts on; raise it if surfaces reflect
 //! themselves, at the cost of missing contact reflections), surfaces rougher than `max_roughness` keep
@@ -179,6 +179,13 @@
 //!
 //! Only what's on screen reflects: off-screen and occluded content, and rays toward the camera, fall
 //! back to the environment map. A custom shader reflects through `ssr_trace` (`aphyn/ssr.wgsl`).
+//!
+//! `debug_flags` and `history_mip_levels_max` are temporary profiling switches: `debug_flags` takes
+//! `SSR_DEBUG_*` bits (0, the default path, for normal use). Besides diagnostics (skipping work, fixed
+//! fetches), they select optional speedups that trade quality: `SSR_DEBUG_HALF_DEPTH`
+//! (half-resolution depth), `SSR_DEBUG_HALF_HISTORY` (half-resolution history),
+//! and `SSR_DEBUG_HALF_TRACE` (opaques traced in a separate pass at the depth's resolution with vertex
+//! normals; with `HALF_DEPTH` a quarter of the pixels).
 //!
 //! #### Materials
 //!
@@ -387,33 +394,48 @@
 //! [`SsrRenderFeature`] is registered after the globals feature (it writes the
 //! `StandardSsrUniform` of [`GlobalBindingsResource`]) and before the material feature, because its
 //! `add_passes` sets [`SsrTexturesResource`], which every material draw binds at group 0 bindings 12
-//! (depth), 13 (history) and 14 (a `Linear` sampler); binding 11 is the uniform. When
+//! (depth), 13 (history), 14 (a `Linear` sampler) and 15 (trace); binding 11 is the uniform. When
 //! [`SsrResource`] is off or missing it writes the default uniform (`is_enabled = 0`), binds 1x1
 //! fallbacks, drops every history and adds no pass. Otherwise:
 //!
 //! - it keeps one history per view target, keyed by the target texture's `GpuResourceId`: a texture
-//!   of the target's size and format with a full mip chain, plus the world-to-clip it was captured
-//!   with. A history is recreated (and marked invalid) when the target's size or format changes, and
-//!   dropped after `HISTORY_UNUSED_CALLS_MAX` `add_passes` calls without its target,
-//! - the uniform carries the settings, the history's world-to-clip as `world_to_clip_previous` and
-//!   `has_history`,
-//! - at [`RENDER_ORDER_REFLECTIONS_DEPTH`] (after the prepass) `shader_ssr_depth_copy.wgsl` copies
-//!   [`DepthTextureResource`] into the feature's own `Depth32Float` texture through `frag_depth`
-//!   (`copy_texture` refuses depth formats), because the original stays attached while the lit
-//!   passes that sample it draw,
+//!   of the target's format and size (half with `SSR_DEBUG_HALF_HISTORY`) with a mip chain capped by
+//!   `history_mip_levels_max`, plus the world-to-clip it was captured with. A history is recreated
+//!   (and marked invalid) when its size, format or level count changes, and dropped after
+//!   `HISTORY_UNUSED_CALLS_MAX` `add_passes` calls without its target,
+//! - the uniform carries the settings, the history's world-to-clip as `world_to_clip_previous`,
+//!   `has_history` and `debug_flags`,
+//! - at [`RENDER_ORDER_REFLECTIONS_DEPTH`] (after the prepass) the compute shader
+//!   `shader_ssr_depth_copy.wgsl` writes [`DepthTextureResource`] as linear view depth into level 0
+//!   of the feature's `R32Float` texture (`3e38` where nothing was drawn; with `SSR_DEBUG_HALF_DEPTH`
+//!   at half size, the nearest of each 2x2), and `shader_ssr_depth_downsample.wgsl` fills up to
+//!   `HIZ_LEVELS_MAX` levels with the nearest depth of the texels each covers (an odd size's last row
+//!   and column fold into the last texel). A storage texture, because `R32Float` can't be a blended
+//!   render target and the original depth stays attached while the lit passes that sample its copy
+//!   draw. With `SSR_DEBUG_HALF_TRACE` the same pass then dispatches `shader_ssr_trace.wgsl`, which
+//!   traces every texel of the depth texture (position rebuilt from linear depth, vertex normal from
+//!   the scene normals) and stores `ssr_trace_hit` in an `Rgba16Float` texture of the same size,
 //! - at [`RENDER_ORDER_REFLECTIONS_HISTORY`] (after the skybox, before transparents) it copies the
-//!   target into the history, generates its mips and stores the view's world-to-clip. The uniform
+//!   target into the history (or, at half size, draws `shader_ssr_history_downsample.wgsl`, one
+//!   bilinear tap per texel), generates its mips and stores the view's world-to-clip. The uniform
 //!   already uploaded still holds the previous matrix, which is what the opaque pass (run before the
 //!   copy) needs; the `TRANSPARENT` variants instead reproject with the current `world_to_clip`, since
 //!   they draw after the copy.
 //!
-//! `ssr_trace` (in `aphyn_render`) marches the ray in steps uniform on screen (perspective-correct
-//! `t`, IGN-jittered) from the fragment up to `max_distance` or the near plane, counts a hit where the
-//! ray's depth is behind the copied depth by more than `depth_bias` and less than `thickness` in view
-//! space (pixels with depth 0 never hit), refines it with 5 bisection steps, rejects hits on surfaces facing away from the ray
-//! (scene normals), and samples the history at lod `roughness * (levels - 1)`. Confidence fades with
-//! the screen edges (of both the hit and its reprojection), the ray's length, roughness toward
-//! `max_roughness` and rays facing the camera.
+//! `ssr_trace_hit` (`aphyn/ssr_march.wgsl` in `aphyn_render`) clips the ray at the near plane, projects
+//! it to the depth texture's pixels and to the screen's edge, and walks the pyramid: at each cell it
+//! compares the ray's farther view depth across the cell (pixel position and the view depth's
+//! numerator and denominator are linear on screen) with the cell's nearest depth; a ray in front of
+//! the whole cell skips it and climbs a level, otherwise it descends, and at level 0 a ray behind by
+//! more than `depth_bias` and less than `thickness` hits (one farther behind steps past the texel).
+//! `max_steps` caps the iterations, and the start is IGN-jittered by up to a pixel. The hit is
+//! refined with 5 bisection steps, rejected on surfaces facing away from the ray (scene normals) and
+//! reprojected into the history. Confidence fades with the screen edges (of both the hit and its
+//! reprojection), the ray's length and rays facing the camera. `ssr_trace` (`aphyn/ssr.wgsl`) adds the
+//! roughness fade toward `max_roughness` and the material's `reflections`, and samples the history at
+//! lod `roughness * (levels - 1)`. With `SSR_DEBUG_HALF_TRACE` the opaque variants read the trace
+//! texture instead of marching: its 4 nearest texels weighted bilinearly and by `1 / (1e-3 + |depth
+//! difference|)` against the fragment's view depth, averaging uvs by confidence.
 //!
 //! #### Material feature
 //!
@@ -460,7 +482,7 @@
 //!
 //! A draw binds group 0 to the globals (uniform at 0, lights at 1, shadow views at 2, shadow atlas at
 //! 3, its comparison sampler at 4, cluster grid at 5, cluster light indices at 6, scene normals at 7 except
-//! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11 and [`SsrTexturesResource`] at 12 to 14), the material's uniform buffers
+//! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11 and [`SsrTexturesResource`] at 12 to 15), the material's uniform buffers
 //! at their mapped `(group, binding)`, and every texture input resolved from
 //! `AssetStorageResource<StandardTexture>` on each draw, falling back to the input's
 //! `MaterialTextureFallback` texture of `RenderApiResource`. It draws into the view's target

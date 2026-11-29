@@ -322,9 +322,18 @@
 //!   (group 0 bindings 9 and 10) are the view's mipmapped octahedral environment map (look it up with
 //!   `octahedral_environment_uv` and `textureSampleLevel`); the lit standard variants take their
 //!   ambient light from it: diffuse from a low mip along the normal, specular along the reflection at
-//!   `roughness * (levels - 1)`, weighted by `environment_brdf_approx`. `ssr_data`, `ssr_depth`,
-//!   `ssr_history` and `ssr_sampler` (group 0 bindings 11 to 14) are the screen-space reflection inputs
-//!   `aphyn/ssr.wgsl` reads. Includes `standard_types`.
+//!   `roughness * (levels - 1)`, weighted by `environment_brdf_approx`. `ssr_history`, `ssr_sampler`
+//!   and `ssr_trace_texture` (group 0 bindings 13 to 15) are screen-space reflection inputs
+//!   `aphyn/ssr.wgsl` reads. Includes `ssr_bindings` (and so `standard_types`).
+//! - `aphyn/ssr_bindings.wgsl`: the group 0 bindings the SSR march reads, at their standard numbers:
+//!   `global_data` (0), `scene_normals` (7, left out with `DEPTH_NORMALS`), `ssr_data` (11) and
+//!   `ssr_depth` (12, an `R32Float` texture of linear view depth whose mips hold the nearest depth of
+//!   the texels they cover; `3e38` where nothing was drawn). Shared by `standard_bindings` and compute
+//!   shaders that trace. Includes `standard_types`.
+//! - `aphyn/ssr_march.wgsl`: `ssr_trace_hit(position_world, normal_world, view_dir, pixel,
+//!   history_world_to_clip)` marches a reflected ray against `ssr_depth` and returns the history uv of
+//!   the hit (`.xy`) and its confidence without the roughness and material terms (`.z`, 0 on a miss).
+//!   Includes `ssr_bindings`.
 //! - `aphyn/pbr.wgsl`: `PI`, `FragmentLight`, `light_generic_to_fragment` (point and spot lights fall
 //!   off as `1/d²` times `light_range_window`, `saturate(1 - (d/range)^4)^2`, which eases to 0 at
 //!   `range`), `cook_torrance_brdf` and its terms, `environment_brdf_approx` (analytic split-sum
@@ -341,7 +350,7 @@
 //!   replaces the environment map's specular radiance (0 when [`StandardSsrUniform`] is off, the
 //!   material's `reflections` is 0, or the ray hit nothing). The lit standard variants mix their
 //!   radiance with it. It reads `material_data` and `scene_normals`, so it can't be used with
-//!   `DEPTH_NORMALS`. Includes `standard_bindings`.
+//!   `DEPTH_NORMALS`. Includes `standard_bindings` and `ssr_march`.
 //! - `aphyn/fullscreen.wgsl`: `fullscreen_triangle_position(vertex_index)` and `fullscreen_uv(position)`
 //!   for drawing a fullscreen triangle with 3 vertices and no vertex buffer.
 //! - `aphyn/skybox.wgsl`: what a skybox shader (`SkyboxResource` of `aphyn_render_features`) builds
@@ -594,7 +603,9 @@
 //! The bindings also own a small [`StandardSsrUniform`] buffer (`ssr_data` in WGSL), written per view
 //! by the SSR feature of `aphyn_render_features` through
 //! [`write_ssr_uniform`](RenderApiResource::write_ssr_uniform); its default (written at creation) has
-//! `is_enabled = 0`, so shaders skip reflections until a feature turns them on.
+//! `is_enabled = 0`, so shaders skip reflections until a feature turns them on. Its `debug_flags` are
+//! temporary profiling switches (`SSR_DEBUG_*` of `aphyn_render_features`, mirrored as WGSL constants in
+//! `aphyn/ssr_march.wgsl`); 0 is the default path.
 //! [`StandardUniformGlobal`], [`StandardSsrUniform`], [`StandardGenericLight`], [`StandardShadowView`], [`StandardClusterCell`], and [`StandardVertex`] are `#[repr(C)]` and
 //! marked [`AllBitsInit`](aphyn_utils::mem::AllBitsInit) /
 //! [`AllBitVariationsValid`](aphyn_utils::mem::AllBitVariationsValid) so they can be uploaded as raw

@@ -33,6 +33,7 @@ struct SsrData {
     is_enabled: u32,
     has_history: u32,
     depth_bias: f32,
+    debug_flags: u32,
 }
 
 struct ClusterCell {

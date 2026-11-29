@@ -1,5 +1,9 @@
 # Immediate
 
+- make ssr thickness depth-dependent
+- fix optimized-ssr artifacts
+- implement visibility buffer and checks (occlusion culling)
+- support running the game at non-native resolutions
 - optimize rendering
     - upload geometry
     - MaterialRenderFeature::gather

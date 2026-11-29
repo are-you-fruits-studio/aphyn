@@ -148,6 +148,15 @@ mod tests {
                 "shader_ssr_depth_copy.wgsl",
                 include_str!("./assets/shader_ssr_depth_copy.wgsl"),
             ),
+            (
+                "shader_ssr_depth_downsample.wgsl",
+                include_str!("./assets/shader_ssr_depth_downsample.wgsl"),
+            ),
+            ("shader_ssr_trace.wgsl", include_str!("./assets/shader_ssr_trace.wgsl")),
+            (
+                "shader_ssr_history_downsample.wgsl",
+                include_str!("./assets/shader_ssr_history_downsample.wgsl"),
+            ),
         ];
 
         for (name, source) in shaders {

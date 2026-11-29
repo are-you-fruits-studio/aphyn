@@ -754,6 +754,7 @@ impl MaterialRenderFeature {
                     groups[0].push((12, texture_binding(&ssr.depth)));
                     groups[0].push((13, texture_binding(&ssr.history)));
                     groups[0].push((14, GpuBinding::Sampler(&ssr.sampler)));
+                    groups[0].push((15, texture_binding(&ssr.trace)));
                 }
 
                 for uniform in gpu_pass.uniforms() {

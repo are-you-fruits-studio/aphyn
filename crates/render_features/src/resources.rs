@@ -192,7 +192,23 @@ pub struct SsrResource {
     pub intensity: f32,
     // the part of the screen (in uv) over which reflections fade out towards its edges
     pub edge_fade: f32,
+    // todo: temporary profiling switches (SSR_DEBUG_*)
+    pub debug_flags: u32,
+    pub history_mip_levels_max: u32,
 }
+
+pub const SSR_DEBUG_SKIP_TRACE: u32 = 1 << 0;
+pub const SSR_DEBUG_NO_REFINE: u32 = 1 << 1;
+pub const SSR_DEBUG_CHECKERBOARD: u32 = 1 << 2;
+pub const SSR_DEBUG_NO_HISTORY_SAMPLE: u32 = 1 << 3;
+pub const SSR_DEBUG_SKIP_DEPTH_COPY: u32 = 1 << 4;
+pub const SSR_DEBUG_SKIP_HISTORY_COPY: u32 = 1 << 5;
+pub const SSR_DEBUG_SKIP_HISTORY_MIPS: u32 = 1 << 6;
+pub const SSR_DEBUG_CONST_FETCH: u32 = 1 << 7;
+pub const SSR_DEBUG_NO_FETCH: u32 = 1 << 8;
+pub const SSR_DEBUG_HALF_DEPTH: u32 = 1 << 9;
+pub const SSR_DEBUG_HALF_HISTORY: u32 = 1 << 10;
+pub const SSR_DEBUG_HALF_TRACE: u32 = 1 << 11;
 
 impl Default for SsrResource {
     fn default() -> Self {
@@ -205,6 +221,8 @@ impl Default for SsrResource {
             max_roughness: 0.6,
             intensity: 1.0,
             edge_fade: 0.1,
+            debug_flags: 0,
+            history_mip_levels_max: u32::MAX,
         }
     }
 }
@@ -215,6 +233,7 @@ pub struct SsrTexturesResource {
     pub depth: GpuTexture,
     pub history: GpuTexture,
     pub sampler: GpuSampler,
+    pub trace: GpuTexture,
 }
 
 #[repr(C)]
