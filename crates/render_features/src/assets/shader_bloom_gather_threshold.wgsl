@@ -8,7 +8,7 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
-    @location(0) instance_index: u32,
+    @location(0) @interpolate(flat) instance_index: u32,
 }
 
 @vertex

@@ -21,4 +21,4 @@ aphyn_time = { path = "../time" }
 
 
 [dev-dependencies]
-naga = { version = "27", features = ["wgsl-in"] }
+naga = { version = "30", features = ["wgsl-in"] }

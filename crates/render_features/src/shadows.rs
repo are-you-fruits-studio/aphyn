@@ -1,6 +1,6 @@
 use aphyn_ecs::Resource;
 use aphyn_ffi::FfiVec;
-use aphyn_math::{Mat3, Mat4, Vec3, Vec4};
+use aphyn_math::{Mat3x3, Mat4x3, Mat4x4, Vec3, Vec4};
 use aphyn_render::{Camera, SHADOW_VIEWS_MAX, StandardLight, StandardShadowView, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuCompareFunction, GpuFilterMode, GpuSampler, GpuTexture, GpuTextureFormat, GpuUniformStorageBuffer, GpuViewport, RenderApi,
@@ -79,7 +79,7 @@ impl ShadowAtlasResource {
 
         while self.caster_uniforms.len() < self.views.len() {
             self.caster_uniforms
-                .push(core.create_uniform_storage_buffer(Some("shadow caster uniform"), size_of::<Mat4<f32>>()));
+                .push(core.create_uniform_storage_buffer(Some("shadow caster uniform"), size_of::<Mat4x4<f32>>()));
         }
 
         for (view, uniform) in self.views.iter().zip(self.caster_uniforms.iter()) {
@@ -94,7 +94,7 @@ fn create_atlas_texture(core: &RenderApi, size: usize) -> GpuTexture {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShadowCamera {
-    pub world_to_clip: Mat4<f32>,
+    pub world_to_clip: Mat4x4<f32>,
     pub camera: Camera,
 }
 
@@ -129,7 +129,7 @@ pub(crate) fn cascade_splits(near: f32, far: f32, count: usize, lambda: f32) -> 
 }
 
 // rotation with `forward` as its local +z, the direction cameras look along
-pub(crate) fn look_rotation(forward: Vec3<f32>) -> Mat3<f32> {
+pub(crate) fn look_rotation(forward: Vec3<f32>) -> Mat3x3<f32> {
     let up_hint = match forward.y.abs() > 0.99 {
         true => Vec3::new(0.0, 0.0, 1.0),
         false => Vec3::new(0.0, 1.0, 0.0),
@@ -137,14 +137,18 @@ pub(crate) fn look_rotation(forward: Vec3<f32>) -> Mat3<f32> {
     let right = up_hint.cross(forward).normalized();
     let up = forward.cross(right);
 
-    Mat3::from_array([right.into_array(), up.into_array(), forward.into_array()])
+    Mat3x3::from_array([right.into_array(), up.into_array(), forward.into_array()])
 }
 
-fn world_to_view(rotation: Mat3<f32>, eye: Vec3<f32>) -> Mat4<f32> {
-    rotation.into_4x4_with_offset(eye).inverse().unwrap_or(Mat4::IDENTITY)
+fn world_to_view(rotation: Mat3x3<f32>, eye: Vec3<f32>) -> Mat4x4<f32> {
+    rotation
+        .into_4x3_with_offset(eye)
+        .inverse()
+        .unwrap_or(Mat4x3::IDENTITY)
+        .into_4x4()
 }
 
-fn spot_view(settings: &ShadowSettingsResource, center: Vec3<f32>, direction: Vec3<f32>, range: f32, fov: f32) -> Mat4<f32> {
+fn spot_view(settings: &ShadowSettingsResource, center: Vec3<f32>, direction: Vec3<f32>, range: f32, fov: f32) -> Mat4x4<f32> {
     let near = settings.spot_near.max(0.001);
     let projection = aphyn_math::perspective_proj_matrix(fov.clamp(0.01, SPOT_FOV_MAX), near, range.max(near * 2.0), 1.0);
 
@@ -157,8 +161,8 @@ pub(crate) fn cascade_view(
     direction: Vec3<f32>,
     split_near: f32,
     split_far: f32,
-) -> Mat4<f32> {
-    let clip_to_world = camera.world_to_clip.inverse().unwrap_or(Mat4::IDENTITY);
+) -> Mat4x4<f32> {
+    let clip_to_world = camera.world_to_clip.inverse().unwrap_or(Mat4x4::IDENTITY);
     let (near, far) = (camera.camera.near, camera.camera.far);
     let depth_t = |depth: f32| (depth - near) / (far - near);
     let (t_near, t_far) = (depth_t(split_near), depth_t(split_far));
@@ -314,8 +318,8 @@ mod tests {
 
     fn camera() -> ShadowCamera {
         let camera = Camera::default();
-        let rotation = Mat3::from_array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        let view = rotation.into_4x4_with_offset(Vec3::splat(0.0)).inverse().unwrap();
+        let rotation = Mat3x3::from_array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let view = rotation.into_4x3_with_offset(Vec3::splat(0.0)).inverse().unwrap().into_4x4();
 
         ShadowCamera {
             world_to_clip: camera.projection_matrix(1.0) * view,

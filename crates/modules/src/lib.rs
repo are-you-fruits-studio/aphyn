@@ -106,7 +106,7 @@
 //! types the engine needs: every engine component (transform, render, UI, audio, animation, collision, physics,
 //! [`NameComponent`]), the texture/mesh/shader/audio/animation-clip asset metadata types, the `Material` and
 //! `MaterialTemplate` assets the asset loaders read (with `GpuShaderDesc` and its parts), and, recursively, the type of every field they contain, generic instantiations
-//! included (`Vec2<FfiOption<UiVal>>`, `[[f32; 3]; 3]` behind `Mat3<f32>`, `f64` behind
+//! included (`Vec2<FfiOption<UiVal>>`, `[[f32; 3]; 3]` behind `Mat3x3<f32>`, `f64` behind
 //! `Quat<f32>`, ...). The list is maintained by hand: adding a component or a field type means
 //! adding it here, otherwise (de)serialization reports `MissingSerializer`. The `AssetHandle<T>`,
 //! `EntityId` and direct asset save/load serializers come from `aphyn_asset_loading`'s
@@ -116,7 +116,7 @@
 //! namespaced as `aphyn::<TypeName>` (`aphyn::LocalTransform`, `aphyn::FfiString`), primitives and
 //! std types stay bare (`f32`, `bool`, `String`), and generic instantiations spell their arguments the
 //! same way (`aphyn::Vec2<aphyn::FfiOption<aphyn::UiVal>>`, `[[f32; 3]; 3]`, `Vec<aphyn::EntityId>`);
-//! `Mat3<f32>` is named `aphyn::Mat<3, f32>`, as the generic helpers spell it.
+//! `Mat3x3<f32>` is named `aphyn::Mat<3, 3, f32>`, as the generic helpers spell it (registered for 2 to 4 columns and rows).
 //! [`register_related_common_transserializers`] composes those names from the inner type's name.
 //! Games should use their own prefix. Renaming a type breaks the asset files that use it.
 //!
@@ -162,7 +162,7 @@ use aphyn_collision::{
 use aphyn_app::FeatureInitCtx;
 use aphyn_ecs::{EntityId, Schedule, TypesRegistryCache};
 use aphyn_ffi::{FfiIndexMap, FfiOption, FfiSmallString, FfiString, FfiVec};
-use aphyn_math::{Mat, Mat3, Quat, Vec2, Vec3, Vec4};
+use aphyn_math::{Mat, Mat3x3, Quat, Vec2, Vec3, Vec4};
 use aphyn_physics::{
     PhysicsMaterial, PhysicsMaterialComponent, RigidbodyComponent, RigidbodyForces, RigidbodyInterpolationComponent,
     RigidbodyInterpolationState, RigidbodyType,
@@ -313,7 +313,7 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     register_transserializer::<Vec3<f32>>(types, "aphyn::Vec3<f32>", serializer);
     register_transserializer::<Vec4<f32>>(types, "aphyn::Vec4<f32>", serializer);
     register_transserializer::<[Vec3<f32>; 3]>(types, "[aphyn::Vec3<f32>; 3]", serializer);
-    register_transserializer::<Mat3<f32>>(types, "aphyn::Mat<3, f32>", serializer);
+    register_transserializer::<Mat3x3<f32>>(types, "aphyn::Mat<3, 3, f32>", serializer);
     register_transserializer::<Quat<f32>>(types, "aphyn::Quat<f32>", serializer);
     register_transserializer::<UiVal>(types, "aphyn::UiVal", serializer);
     register_transserializer::<UiUnit>(types, "aphyn::UiUnit", serializer);
@@ -437,7 +437,7 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register_with_factories::<Vec3<f32>>(types)
         .register_with_factories::<Vec4<f32>>(types)
         .register_with_factories::<[Vec3<f32>; 3]>(types)
-        .register_with_factories::<Mat3<f32>>(types)
+        .register_with_factories::<Mat3x3<f32>>(types)
         .register_with_factories::<Quat<f32>>(types)
         .register::<UiVal>(types)
         .register::<UiUnit>(types)
@@ -529,11 +529,15 @@ pub fn register_related_common_transserializers<T: 'static + Default>(types: &Ty
     serializer.register(types, &format!("aphyn::Vec3<{name}>"), StandardSerializer::<Vec3<T>>::default());
     serializer.register(types, &format!("aphyn::Vec4<{name}>"), StandardSerializer::<Vec4<T>>::default());
     // todo
-    serializer.register(types, &format!("aphyn::Mat<0, {name}>"), StandardSerializer::<Mat<0, T>>::default());
-    serializer.register(types, &format!("aphyn::Mat<1, {name}>"), StandardSerializer::<Mat<1, T>>::default());
-    serializer.register(types, &format!("aphyn::Mat<2, {name}>"), StandardSerializer::<Mat<2, T>>::default());
-    serializer.register(types, &format!("aphyn::Mat<3, {name}>"), StandardSerializer::<Mat<3, T>>::default());
-    serializer.register(types, &format!("aphyn::Mat<4, {name}>"), StandardSerializer::<Mat<4, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<2, 2, {name}>"), StandardSerializer::<Mat<2, 2, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<2, 3, {name}>"), StandardSerializer::<Mat<2, 3, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<2, 4, {name}>"), StandardSerializer::<Mat<2, 4, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<3, 2, {name}>"), StandardSerializer::<Mat<3, 2, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<3, 3, {name}>"), StandardSerializer::<Mat<3, 3, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<3, 4, {name}>"), StandardSerializer::<Mat<3, 4, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<4, 2, {name}>"), StandardSerializer::<Mat<4, 2, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<4, 3, {name}>"), StandardSerializer::<Mat<4, 3, T>>::default());
+    serializer.register(types, &format!("aphyn::Mat<4, 4, {name}>"), StandardSerializer::<Mat<4, 4, T>>::default());
     serializer.register(types, &format!("[{name}; 0]"), StandardSerializer::<[T; 0]>::default());
     serializer.register(types, &format!("[{name}; 1]"), StandardSerializer::<[T; 1]>::default());
     serializer.register(types, &format!("[{name}; 2]"), StandardSerializer::<[T; 2]>::default());

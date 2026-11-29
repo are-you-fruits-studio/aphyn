@@ -19,7 +19,10 @@ const ENGINE_LIBRARIES: &[(&str, &str)] = &[
     ("aphyn/shadows.wgsl", include_str!("./assets/wgsl/shadows.wgsl")),
     ("aphyn/clusters.wgsl", include_str!("./assets/wgsl/clusters.wgsl")),
     ("aphyn/skybox.wgsl", include_str!("./assets/wgsl/skybox.wgsl")),
+    ("aphyn/ssr_bindings.wgsl", include_str!("./assets/wgsl/ssr_bindings.wgsl")),
+    ("aphyn/ssr_march.wgsl", include_str!("./assets/wgsl/ssr_march.wgsl")),
     ("aphyn/ssr.wgsl", include_str!("./assets/wgsl/ssr.wgsl")),
+    ("aphyn/mesh_copy.wgsl", include_str!("./assets/wgsl/mesh_copy.wgsl")),
 ];
 
 #[derive(Default, Clone)]
@@ -241,8 +244,27 @@ mod tests {
             include_str!("./assets/mip_fill_shader.wgsl"),
         );
 
+        let spd_defs: &[&[&str]] = &[&[], &["SPD_RGBA8"], &["SPD_MIPS_6"], &["SPD_RGBA8", "SPD_MIPS_6"]];
+
+        for defs in spd_defs {
+            let code = composer
+                .compose("spd_downsample.wgsl", include_str!("./assets/spd_downsample.wgsl"), defs)
+                .unwrap();
+            let module =
+                naga::front::wgsl::parse_str(&code).unwrap_or_else(|error| panic!("{defs:?}\n{}", error.emit_to_string(&code)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|error| panic!("{defs:?}\n{}", error.emit_to_string(&code)));
+        }
+
         validate(&composer, "shader_shadow_caster.wgsl", super::SHADOW_CASTER_SHADER_WGSL);
         validate(&composer, "shader_skybox_gradient.wgsl", super::SKYBOX_GRADIENT_SHADER_WGSL);
+        validate(&composer, "mesh_defrag.wgsl", include_str!("./assets/wgsl/mesh_defrag.wgsl"));
+        validate(
+            &composer,
+            "mesh_batch_copy.wgsl",
+            include_str!("./assets/wgsl/mesh_batch_copy.wgsl"),
+        );
 
         let standard_defs: &[&[&str]] = &[
             &[],
@@ -285,7 +307,7 @@ struct VertexOutput {
 fn vs_main(vertex: VertexAttributes, instance_raw: InstanceRawAttributes) -> VertexOutput {
     let instance = map_instance_data(instance_raw);
     var out: VertexOutput;
-    out.position_clip = global_data.matrix_world_to_clip * instance.local_to_world * vec4<f32>(vertex.position, 1.0);
+    out.position_clip = global_data.matrix_world_to_clip * vec4<f32>(instance.local_to_world * vec4<f32>(vertex.position, 1.0), 1.0);
     out.color = vertex.color;
     return out;
 }

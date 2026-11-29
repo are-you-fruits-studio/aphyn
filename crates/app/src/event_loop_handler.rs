@@ -325,8 +325,6 @@ fn core_system_render(
         *render_target = RenderTarget::new(&render_api);
     }
 
-    render_target.clear(&render_api);
-
     let camera = data
         .entities()
         .query::<(&GlobalTransform, &CameraComponent)>()

@@ -128,6 +128,7 @@ impl TransformGizmoRenderFeature {
             },
             index_buffer,
             0..indices_count,
+            0,
             0..1,
         );
     }

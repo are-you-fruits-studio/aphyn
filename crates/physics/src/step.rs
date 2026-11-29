@@ -4,7 +4,7 @@ use aphyn_collision::{
     ColliderBvh, ColliderComponent, ColliderShape, CollisionLayer, CollisionShape, ContactManifold, LineBoundType, collide,
 };
 use aphyn_ecs::{EntitiesHolderMut, EntitiesHolderRef, EntityId, WorldDataMut, WorldQuery};
-use aphyn_math::{Mat, Mat3, Mat4, Quat, Vec3};
+use aphyn_math::{Mat3x3, Mat4x3, Quat, Vec3};
 use aphyn_time::TimeResource;
 use aphyn_transform::{ChildComponent, GlobalTransform, LocalTransform};
 
@@ -79,8 +79,8 @@ impl Body {
         self.body_type == RigidbodyType::Dynamic
     }
 
-    fn pose_matrix(&self) -> Mat4<f32> {
-        self.rotation.to_matrix().into_4x4_with_offset(self.position)
+    fn pose_matrix(&self) -> Mat4x3<f32> {
+        self.rotation.to_matrix().into_4x3_with_offset(self.position)
     }
 
     fn update_world_inertia(&mut self) {
@@ -94,15 +94,15 @@ struct Collider {
     body: Option<usize>,
     shape: ColliderShape,
     // body frame -> collider for body colliders, world matrix for static ones
-    matrix: Mat4<f32>,
+    matrix: Mat4x3<f32>,
     layer: CollisionLayer,
     material: PhysicsMaterial,
 }
 
 impl Collider {
-    fn world_matrix(&self, bodies: &[Body]) -> Mat4<f32> {
+    fn world_matrix(&self, bodies: &[Body]) -> Mat4x3<f32> {
         match self.body {
-            Some(b) => bodies[b].pose_matrix() * self.matrix,
+            Some(b) => bodies[b].pose_matrix().combine(&self.matrix),
             None => self.matrix,
         }
     }
@@ -115,8 +115,8 @@ impl Collider {
     }
 }
 
-fn local_matrix(local: &LocalTransform) -> Mat4<f32> {
-    (local.rotation.to_matrix() * Mat3::scale(local.scale)).into_4x4_with_offset(local.position)
+fn local_matrix(local: &LocalTransform) -> Mat4x3<f32> {
+    (local.rotation.to_matrix() * Mat3x3::scale(local.scale)).into_4x3_with_offset(local.position)
 }
 
 fn gather(ent: EntitiesHolderRef, settings: &PhysicsResource) -> (Vec<Body>, Vec<Collider>) {
@@ -149,7 +149,7 @@ fn gather(ent: EntitiesHolderRef, settings: &PhysicsResource) -> (Vec<Body>, Vec
         let (position, scale_rotation) = match local {
             Some(local) => (
                 parent.scale_rotation * local.position + parent.position,
-                parent.scale_rotation * (local.rotation.to_matrix() * Mat3::scale(local.scale)),
+                parent.scale_rotation * (local.rotation.to_matrix() * Mat3x3::scale(local.scale)),
             ),
             None => {
                 let global = global.copied().unwrap_or(GlobalTransform::IDENTITY);
@@ -192,7 +192,7 @@ fn gather(ent: EntitiesHolderRef, settings: &PhysicsResource) -> (Vec<Body>, Vec
 
         // nearest ancestor-or-self body, and the local transforms from that body down to the collider
         let mut owner = None;
-        let mut chain = Mat::IDENTITY;
+        let mut chain = Mat4x3::IDENTITY;
         let mut current = entity;
         for _ in 0..MAX_HIERARCHY_DEPTH {
             let Some((child, local, _, rb, _)) = hierarchy.get(current) else {
@@ -203,7 +203,7 @@ fn gather(ent: EntitiesHolderRef, settings: &PhysicsResource) -> (Vec<Body>, Vec
                 break;
             }
             if let Some(local) = local {
-                chain = local_matrix(local) * chain;
+                chain = local_matrix(local).combine(&chain);
             }
             match child {
                 Some(child) => current = child.parent(),
@@ -218,8 +218,8 @@ fn gather(ent: EntitiesHolderRef, settings: &PhysicsResource) -> (Vec<Body>, Vec
             .map_or(settings.default_material, |m| m.0);
 
         let matrix = match owner {
-            Some(b) => Mat3::scale(bodies[b].scale).into_4x4() * chain,
-            None => global.map_or(Mat::IDENTITY, |g| g.scale_rotation.into_4x4_with_offset(g.position)),
+            Some(b) => Mat4x3::scale(bodies[b].scale).combine(&chain),
+            None => global.map_or(Mat4x3::IDENTITY, |g| g.scale_rotation.into_4x3_with_offset(g.position)),
         };
 
         if let Some(b) = owner {
@@ -535,7 +535,7 @@ fn write_back_body(
 
     if let Some(global) = global {
         global.position = body.position;
-        global.scale_rotation = body.rotation.to_matrix() * Mat3::scale(body.scale);
+        global.scale_rotation = body.rotation.to_matrix() * Mat3x3::scale(body.scale);
     }
 }
 

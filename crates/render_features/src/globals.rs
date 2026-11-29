@@ -1,10 +1,11 @@
 use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
 use aphyn_ffi::FfiVec;
-use aphyn_math::{Mat4, Vec3, Vec4};
+use aphyn_math::{Mat4x4, Vec3, Vec4};
 use aphyn_render::{
     CLUSTER_DIMS, CurrentRenderingResource, FilterMode, LIGHTS_COUNT_MAX, RenderApiResource, StandardGenericLight, StandardLight,
     StandardTextureAssetMetadata, StandardTextureFormat, StandardUniformGlobal,
 };
+use aphyn_render_core::{GpuClearColor, GpuClearDepth};
 use aphyn_time::TimeResource;
 use aphyn_transform::GlobalTransform;
 
@@ -124,8 +125,8 @@ impl RenderFeature for GlobalsRenderFeature {
         let uniform = StandardUniformGlobal {
             world_to_clip,
             window_to_clip: create_window_to_clip_matrix(target_size[0] as f32, target_size[1] as f32, near, far),
-            world_to_view,
-            clip_to_view: view_to_clip.inverse().unwrap_or(Mat4::IDENTITY),
+            world_to_view: world_to_view.into_4x4(),
+            clip_to_view: view_to_clip.inverse().unwrap_or(Mat4x4::IDENTITY),
             camera_position_world: camera_position,
             lights_count: lights.len() as u32,
             ambient_color,
@@ -193,16 +194,28 @@ impl RenderFeature for GlobalsRenderFeature {
             let core = ctx.render_api.core();
             let resources = ctx.world.resources();
 
-            if let Some(depth) = resources.get::<DepthTextureResource>() {
-                core.clear_depth_texture(Some("clear depth"), depth.texture.texture(), 0, 0.0);
-            }
+            let colors = [
+                resources.get::<SceneNormalsTextureResource>().map(|normals| &normals.texture),
+                resources
+                    .get::<TransparentTargetResource>()
+                    .map(|transparent| &transparent.texture),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|texture| GpuClearColor {
+                texture: texture.texture(),
+                mip_level: 0,
+                color: [0.0; 4],
+            })
+            .collect::<Vec<_>>();
+            let depth = resources.get::<DepthTextureResource>().map(|depth| GpuClearDepth {
+                texture: depth.texture.texture(),
+                mip_level: 0,
+                depth: 0.0,
+            });
 
-            if let Some(normals) = resources.get::<SceneNormalsTextureResource>() {
-                core.clear_color_texture(Some("clear scene normals"), normals.texture.texture(), 0, [0.0; 4]);
-            }
-
-            if let Some(transparent) = resources.get::<TransparentTargetResource>() {
-                core.clear_color_texture(Some("clear transparent target"), transparent.texture.texture(), 0, [0.0; 4]);
+            if !colors.is_empty() || depth.is_some() {
+                core.clear_textures(Some("clear scene targets"), &colors, depth.as_ref());
             }
 
             if has_shadows && let Some(atlas) = resources.get::<ShadowAtlasResource>() {

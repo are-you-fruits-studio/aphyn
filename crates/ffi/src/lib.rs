@@ -104,6 +104,25 @@
 //! assert_eq!(FfiArc::strong_count(&a), 1);
 //! ```
 //!
+//! #### Locking shared data
+//!
+//! [`FfiSpinLock<T>`] is a stable-layout mutual-exclusion lock: an `AtomicBool` plus the value.
+//! [`lock`](FfiSpinLock::lock) spins until it gets the lock and returns a guard that derefs to
+//! the value and unlocks on drop; [`try_lock`](FfiSpinLock::try_lock) returns `None` while
+//! locked. Keep critical sections short, because waiters busy-wait. Combined with [`FfiArc`] it
+//! shares mutable state between binaries.
+//!
+//! ```
+//! use aphyn_ffi::{FfiArc, FfiSpinLock};
+//!
+//! let shared = FfiArc::new(FfiSpinLock::new(Vec::<u32>::new()));
+//! let other = shared.clone();
+//!
+//! other.lock().push(1);
+//! shared.lock().push(2);
+//! assert_eq!(*shared.lock(), [1, 2]);
+//! ```
+//!
 //! #### Mapping keys to values
 //!
 //! [`FfiIndexMap<K, V>`] is an insertion-ordered hash map (like `indexmap::IndexMap`) and
@@ -268,6 +287,11 @@
 //! than dropping in place means the value is always destroyed and freed by the code (and
 //! allocator) of the binary that created it, whichever side releases the last clone. It is
 //! `Send`/`Sync` only when `T: Send + Sync`, as `Arc` is.
+//! [`FfiSpinLock<T>`] is `#[repr(C)]` (the `AtomicBool` first, then the value in an
+//! `UnsafeCell`) and calls no function pointers: locking is one `Acquire` compare-exchange and
+//! unlocking one `Release` store, which both sides of the boundary compile identically. It is
+//! `Send`/`Sync` when `T: Send`, like `std::sync::Mutex`, and does not poison: a panic while
+//! locked unlocks through the guard's drop.
 //! [`FfiStaticRef<T>`] is a `#[repr(transparent)]`, [`Copy`] pointer to a `'static`
 //! value, used to share these tables cheaply.
 //!
@@ -349,6 +373,7 @@ mod closure;
 mod type_info;
 mod return_val;
 mod ptr;
+mod spin_lock;
 
 pub use alloc::*;
 pub use arc::*;
@@ -367,3 +392,4 @@ pub use closure::*;
 pub use type_info::*;
 pub use return_val::*;
 pub use ptr::*;
+pub use spin_lock::*;

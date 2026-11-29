@@ -48,7 +48,7 @@
 //!
 //! ```
 //! use aphyn_collision::{CollisionLine, LineBoundType, MeshCollider};
-//! use aphyn_math::{Mat4, Vec3};
+//! use aphyn_math::{Mat4x3, Vec3};
 //!
 //! let floor = MeshCollider::new([
 //!     [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.0, -1.0), Vec3::new(1.0, 0.0, 1.0)],
@@ -60,7 +60,7 @@
 //!     bounds: LineBoundType::SEGMENT,
 //! };
 //!
-//! let hit = floor.raycast(ray, Mat4::IDENTITY).unwrap();
+//! let hit = floor.raycast(ray, Mat4x3::IDENTITY).unwrap();
 //! assert!((hit.t - 0.5).abs() < 1e-5);
 //! assert!((hit.normal.y - 1.0).abs() < 1e-5);
 //! ```

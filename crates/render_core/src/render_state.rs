@@ -164,12 +164,12 @@ impl RenderApiCache {
             .iter()
             .map(|entries| self.get_or_create_bind_group_layout(device, entries))
             .collect::<Vec<_>>();
-        let bind_group_layout_refs = bind_group_layouts.iter().collect::<Vec<_>>();
+        let bind_group_layout_refs = bind_group_layouts.iter().map(Some).collect::<Vec<_>>();
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(&pipeline_layout_name(groups)),
             bind_group_layouts: &bind_group_layout_refs,
-            push_constant_ranges: &[],
+            immediate_size: 0,
         });
 
         self.pipeline_layouts.insert(key, layout.clone());
@@ -201,7 +201,7 @@ impl RenderApiCache {
             .vertex_buffers
             .iter()
             .zip(&vertex_attributes)
-            .map(|(layout, attributes)| layout.desc(attributes))
+            .map(|(layout, attributes)| Some(layout.desc(attributes)))
             .collect::<Vec<_>>();
 
         let color_targets = key
@@ -217,13 +217,13 @@ impl RenderApiCache {
 
         let depth_stencil = key.depth.map(|format| wgpu::DepthStencilState {
             format: format.to_wgpu(),
-            depth_write_enabled: desc.depth_write,
-            depth_compare: desc.depth_compare.to_wgpu(),
+            depth_write_enabled: Some(desc.depth_write),
+            depth_compare: Some(desc.depth_compare.to_wgpu()),
             stencil: Default::default(),
             bias: Default::default(),
         });
 
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&pipeline_name(shader.label(), &key)),
@@ -255,11 +255,11 @@ impl RenderApiCache {
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
-        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+        if let Some(err) = pollster::block_on(scope.pop()) {
             println!("failed to create render pipeline: {err}");
             self.pipelines.insert(key, None);
             return None;
@@ -271,6 +271,7 @@ impl RenderApiCache {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct TextureResource {
     label: Option<String>,
     texture: wgpu::Texture,

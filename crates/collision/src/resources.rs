@@ -1,5 +1,5 @@
 use aphyn_ecs::{EntityId, Resource};
-use aphyn_math::Mat4;
+use aphyn_math::Mat4x3;
 
 use crate::*;
 
@@ -7,7 +7,7 @@ use crate::*;
 pub struct ColliderEntry<T: Clone> {
     pub item: T,
     pub layer: CollisionLayer,
-    pub mesh: Option<(MeshCollider, Mat4<f32>)>,
+    pub mesh: Option<(MeshCollider, Mat4x3<f32>)>,
 }
 
 impl<T: Clone> ColliderEntry<T> {
@@ -33,7 +33,7 @@ impl<T: Clone> Default for ColliderBvh<T> {
 }
 
 impl<T: Clone> ColliderBvh<T> {
-    pub fn new(values: impl Iterator<Item = (ColliderShape, Mat4<f32>, CollisionLayer, T)>) -> Self {
+    pub fn new(values: impl Iterator<Item = (ColliderShape, Mat4x3<f32>, CollisionLayer, T)>) -> Self {
         let leaves = values.filter_map(|(shape, mat, layer, item)| match shape {
             ColliderShape::Primitive(shape) => Some((shape.apply_matrix_lossy(mat), ColliderEntry { item, layer, mesh: None })),
             ColliderShape::Mesh(mesh) => {
@@ -97,7 +97,7 @@ pub struct CollisionWorldResource {
 }
 
 impl CollisionWorldResource {
-    pub fn new(values: impl Iterator<Item = (ColliderShape, Mat4<f32>, CollisionLayer, EntityId)>) -> Self {
+    pub fn new(values: impl Iterator<Item = (ColliderShape, Mat4x3<f32>, CollisionLayer, EntityId)>) -> Self {
         Self {
             colliders: ColliderBvh::new(values),
         }

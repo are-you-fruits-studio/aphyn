@@ -61,8 +61,11 @@
 //! Sampling a level that the same pass renders into fails, as does any mip level out of range.
 //! [`GpuTexture::mip_level_count`] returns the number of levels.
 //!
-//! [`RenderApiNew::clear_color_texture`] and [`RenderApiNew::clear_depth_texture`] clear one mip level
-//! of a texture without a shader, and return `false` for a texture of the other kind.
+//! [`RenderApiNew::clear_textures`] clears up to [`MAX_CLEAR_COLORS`] color textures ([`GpuClearColor`])
+//! and an optional depth texture ([`GpuClearDepth`]) in one render pass without a shader, one mip level
+//! each. It returns `false` when nothing is given, a texture is of the other kind, a mip level is out of
+//! range, or the cleared levels differ in size. [`RenderApiNew::clear_color_texture`] and
+//! [`RenderApiNew::clear_depth_texture`] are shorthands for a single texture.
 //!
 //! [`RenderApiNew::copy_texture`] copies mip level 0 of one texture over mip level 0 of another.
 //! The sizes must match and the formats must be equal up to sRGB, so `Rgba8Unorm` and `Rgba8UnormSrgb`
@@ -87,8 +90,9 @@
 //! unique only within one [`RenderApiNew`] and its clones; separately created APIs may produce equal ids.
 //!
 //! All [`RenderApiNew`] methods and buffer writes take shared references, and the API is
-//! `Send + Sync`, so it can be used from several threads. Draws run one at a time. The `writer` closure
-//! of a `write_*_buffer_with` method runs without any lock held, so it may call back into the API.
+//! `Send + Sync`, so it can be used from several threads. Draws and dispatches from different threads
+//! encode in parallel, each submitting on its own. The `writer` closure of a `write_*_buffer_with`
+//! method runs without any lock held, so it may call back into the API.
 //!
 //! [`RenderApiNew::clone`] returns another handle to the same device and resources, so resources
 //! created through one clone can be drawn through any other. The API and its handles can be passed to
@@ -96,7 +100,9 @@
 //!
 //! [`RenderApiNew::draw_to_surface`] draws into the window and presents the frame, so it is one draw
 //! per frame. Its pass must have no `target`, and the load operation is passed separately. It returns
-//! `false` without presenting if the frame cannot be acquired or the draw fails.
+//! `false` without presenting if the frame cannot be acquired or the draw fails. An outdated or lost
+//! surface is reconfigured and the frame skipped; a suboptimal one is drawn, presented, then
+//! reconfigured.
 //! [`RenderApiNew::resize_surface`] ignores zero sizes, and [`RenderApiNew::surface_size`] returns the
 //! last accepted size. The surface starts with vsync (`Fifo`); [`RenderApi::set_vsync`]`(false)`
 //! switches to `Immediate`, else `Mailbox`, else stays on `Fifo` when the surface supports neither.
@@ -107,6 +113,21 @@
 //! untyped bytes for bind groups, and [`GpuIndexBuffer`] holds `u32` indices. The
 //! `write_*_buffer_with` methods take byte offsets and sizes; the size is clamped to the end of the
 //! buffer, and the write returns `false` if the offset or the clamped size is not a multiple of 4.
+//! The `writer` gets a [`GpuBufferWriter`] over the written range instead of a byte slice, because it
+//! points into mapped staging memory that is uninitialized and may be write-combined: it can only be
+//! written ([`write_at`](GpuBufferWriter::write_at), [`copy_from_slice`](GpuBufferWriter::copy_from_slice),
+//! [`fill`](GpuBufferWriter::fill)) and split ([`slice`](GpuBufferWriter::slice),
+//! [`chunks_exact`](GpuBufferWriter::chunks_exact)), never read. Bytes it leaves unwritten are undefined.
+//!
+//! [`RenderApi::copy_buffer`] copies bytes between two buffers of any kind, named through
+//! [`GpuBufferRef`] (`&GpuVertexBuffer`, `&GpuIndexBuffer` and `&GpuUniformStorageBuffer` convert into
+//! it). It submits its own copy, like a dispatch, and returns `false` when both are the same buffer,
+//! when an offset or the size is not a multiple of 4, or when a range does not fit its buffer. Growing a
+//! buffer is creating a larger one and copying the old content into it.
+//!
+//! [`RenderApi::draw_indexed`] takes a `base_vertex` that is added to every index before the vertex
+//! fetch, so meshes packed into one shared vertex buffer can keep indices relative to their own
+//! first vertex.
 //!
 //! Buffers may be empty, and writes to an empty buffer return `false`. A draw with an empty vertex
 //! or index buffer returns `false`, even when its ranges are empty. An empty [`GpuUniformStorageBuffer`]
@@ -129,7 +150,7 @@
 //! let entry = shader.bind_group_layout_entry(1, 0).unwrap(); // @group(1) @binding(0)
 //! let color = entry.member("color").unwrap();
 //! assert_eq!(color.ty, GpuBufferMemberTy::Float4);
-//! api.write_uniform_storage_buffer_with(&buffer, color.offset, 16, |bytes| bytes.copy_from_slice(&rgba));
+//! api.write_uniform_storage_buffer_with(&buffer, color.offset, 16, |mut bytes| bytes.copy_from_slice(&rgba));
 //! ```
 //!
 //! #### Compute shaders
@@ -154,6 +175,10 @@
 //! ```
 //!
 //! Every dispatch submits its own work, like a draw, so later draws and dispatches see its writes.
+//!
+//! The device is requested with wgpu's default limits, except that it asks for 6 storage textures per
+//! shader stage when the adapter supports that (the default is 4). [`RenderApi::limits`] returns the
+//! granted [`GpuLimits`], so a caller can pick a shader variant that fits.
 //!
 //! #### Storage bindings
 //!
@@ -193,8 +218,10 @@
 //! `FfiSliceRef` and `FfiStrSliceRef`. Bind groups cross as one flat slice of entries tagged with their
 //! group, plus the group count, because nested `FfiSliceRef`s can't be read through a reference; this
 //! costs one `Vec` per draw. `Option<&T>` fields are ABI-stable as they are. Buffer writers cross as an
-//! `FfiFnMutMut` taking an `FfiSliceMut`, whose `'static` lifetime is a lie the wrapper keeps safe by
-//! only passing the slice on to the caller's `FnOnce(&mut [u8])`. `RenderApiNew::new` is generic over
+//! `FfiFnMutMut` taking a `#[repr(C)]` [`GpuBufferWriter`] (pointer and length into the
+//! `QueueWriteBufferView`'s `WriteOnly` range), whose `'static` lifetime is a lie the wrapper keeps safe by
+//! only passing it on to the caller's `FnOnce(GpuBufferWriter)`. Its methods write with
+//! `ptr::copy_nonoverlapping` / `ptr::write_bytes` and never read, which is what `WriteOnly` permits. `RenderApiNew::new` is generic over
 //! the window, so it only runs in the creating binary. Handle accessors such as [`GpuTexture::size`]
 //! read `#[repr(C)]` fields directly, and handles release through `SharedResourceGuard`. Every new
 //! method needs a vtable entry and an `ffi_*` function in `RenderApiNew::from_inner`.
@@ -227,7 +254,8 @@
 //! Labels cross the FFI boundary as `FfiOption<FfiStrSliceRef>` and are copied into the resources,
 //! so the cache can name what it creates. Those names are built from the cache keys on a cache miss
 //! only, which is why shared layouts are named by their entries rather than by a shader. Pass labels
-//! cross the same way, inside `FfiRenderPass` / `FfiComputePass` or as a clear's argument. Texture
+//! cross the same way, inside `FfiRenderPass` / `FfiComputePass` or as a clear's argument. The single-texture
+//! clears are built on the wrapper side and cross as one `clear_textures` call. Texture
 //! views and command encoders keep fixed labels.
 //!
 //! Each `TextureResource` has a view of all mip levels and one view per level, all created with the
@@ -250,24 +278,36 @@
 //!
 //! #### Locking
 //!
-//! One `Mutex` guards `RenderApiResources` and `RenderApiCache`. wgpu keeps a single error scope stack
-//! per device, not per thread, so this lock must be held from `push_error_scope` to `pop_error_scope`,
-//! or errors get reported to the wrong operation. That covers `create_shader`, pipeline creation, and
-//! all of `encode_pass`, `create_compute_shader` and `dispatch`. A second `Mutex` guards the surface and is held from acquire to present, so
-//! waiting for a frame does not block other threads from creating resources, and a resize cannot
-//! reconfigure the surface while a frame is acquired. Always lock the surface first, then the state.
-//! `ResourceGuard` locks the state on drop, so no handle may be dropped while the state lock is held,
-//! since any drop may be the last clone's. Cloning a handle takes no lock.
-//! Removing a resource only drops wgpu objects, and `writer` closures run unlocked, so neither does this.
-//! `read_texture` holds the state lock only while encoding and submitting the copy into a fresh
-//! `MAP_READ` buffer (rows padded to `COPY_BYTES_PER_ROW_ALIGNMENT`), then releases it before polling the
-//! device and mapping, so other threads are not blocked while it waits for the GPU. `read_buffer`
-//! (behind `read_uniform_storage_buffer`) does the same with a buffer-to-buffer copy.
+//! One `Mutex` guards `RenderApiResources` and `RenderApiCache`. It is held only to look resources up
+//! and to resolve or create cached objects; operations clone the wgpu objects they need (pipelines,
+//! bind groups, buffers, texture views; all reference-counted) out of it and release it before encoding,
+//! submitting, writing, or waiting for the GPU. wgpu error scopes are per thread (`push_error_scope`
+//! returns a guard that is popped on the same thread), so a scope may be open without the lock and two
+//! threads never see each other's errors. Pipeline creation in `RenderApiCache::get_or_create_pipeline`
+//! still runs under the lock, so two threads drawing with the same new key don't both build it and
+//! the failed-pipeline entry is inserted once. `create_shader` compiles its module unlocked and locks
+//! only to insert it; `create_compute_shader` locks to get the pipeline layout, then builds the pipeline
+//! unlocked inside its scope.
+//!
+//! A second `Mutex` guards the surface and is held from acquire to present, so waiting for a frame does
+//! not block other threads from creating resources, and a resize cannot reconfigure the surface while a
+//! frame is acquired. Always lock the surface first, then the state. `ResourceGuard` locks the state on
+//! drop, so no handle may be dropped while the state lock is held, since any drop may be the last
+//! clone's. Cloning a handle takes no lock. Removing a resource only drops wgpu objects, and `writer`
+//! closures run unlocked, so neither does this; the wgpu objects cloned out of the state are not
+//! handles, and wgpu keeps them alive on its own.
+//! `read_texture` and `read_buffer` (behind `read_uniform_storage_buffer`) copy into a fresh `MAP_READ`
+//! buffer (texture rows padded to `COPY_BYTES_PER_ROW_ALIGNMENT`) and poll the device without the lock,
+//! so other threads are not blocked while one waits for the GPU.
 //!
 //! #### Surface
 //!
-//! `RenderApiNew::new` creates a DX12-only instance, an adapter compatible with the surface, the
-//! device, and the queue. It picks the first sRGB surface format if there is one, because the format
+//! `RenderApiNew::new` creates an instance on the primary backends (`WGPU_BACKEND` overrides them), an
+//! adapter compatible with the surface, the device, and the queue. The window is moved into an `Arc`
+//! wrapper (`SharedWindow`, which adds the `Debug` that `WgpuHasDisplayHandle` needs) and shared between
+//! the instance, as its display handle, and the surface; wgpu requires the display handle for GLES on
+//! Wayland and forbids passing a different one to `create_surface`. The surface uses
+//! `SurfaceColorSpace::Auto`. It picks the first sRGB surface format if there is one, because the format
 //! is only known at runtime and is often not a [`GpuTextureFormat`]; this is why `PipelineKey::target`
 //! stores a `wgpu::TextureFormat`. Only tests build the API without a surface, through `new_headless`.
 //! The window bound uses `raw-window-handle` traits so that this crate does not depend on winit and

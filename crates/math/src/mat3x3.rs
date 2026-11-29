@@ -1,12 +1,10 @@
 use std::ops::Mul;
 
-use crate::{Mat, Mat2, Mat4, Primitive, Quat};
+use crate::{Mat2x2, Mat3x3, Mat4x3, Mat4x4, Primitive, Quat};
 
 use super::{Vec2, Vec3, num::Number};
 
-pub type Mat3<T> = Mat<3, T>;
-
-impl<T: Primitive> Mat3<T> {
+impl<T: Primitive> Mat3x3<T> {
     pub const fn offset(offset: Vec2<T>) -> Self {
         Self::from_array([
             [T::ONE, T::ZERO, T::ZERO],
@@ -23,10 +21,10 @@ impl<T: Primitive> Mat3<T> {
         ])
     }
 
-    pub const fn into_4x4(&self) -> Mat4<T> {
+    pub const fn into_4x4(&self) -> Mat4x4<T> {
         let data = self.as_array();
 
-        Mat4::from_array([
+        Mat4x4::from_array([
             [data[0][0], data[0][1], data[0][2], T::ZERO],
             [data[1][0], data[1][1], data[1][2], T::ZERO],
             [data[2][0], data[2][1], data[2][2], T::ZERO],
@@ -34,25 +32,19 @@ impl<T: Primitive> Mat3<T> {
         ])
     }
 
-    pub const fn into_4x4_with_offset(&self, offset: Vec3<T>) -> Mat4<T> {
-        let data = self.as_array();
-
-        Mat4::from_array([
-            [data[0][0], data[0][1], data[0][2], T::ZERO],
-            [data[1][0], data[1][1], data[1][2], T::ZERO],
-            [data[2][0], data[2][1], data[2][2], T::ZERO],
-            [offset.x, offset.y, offset.z, T::ONE],
-        ])
+    #[inline]
+    pub const fn into_4x3_with_offset(&self, offset: Vec3<T>) -> Mat4x3<T> {
+        Mat4x3::from_scale_rotation_offset(*self, offset)
     }
 
-    pub const fn ignored(&self, x: usize, y: usize) -> Mat2<T> {
-        Mat2::from_array([
+    pub const fn ignored(&self, x: usize, y: usize) -> Mat2x2<T> {
+        Mat2x2::from_array([
             [self.ignored_element(x, y, 0, 0), self.ignored_element(x, y, 0, 1)],
             [self.ignored_element(x, y, 1, 0), self.ignored_element(x, y, 1, 1)],
         ])
     }
 }
-impl<T: Number> Mat3<T> {
+impl<T: Number> Mat3x3<T> {
     // todo
     // pub const fn from_euler(euler: Vec3<f64>) -> Self {
     //     // todo: check axis order
@@ -74,7 +66,7 @@ impl<T: Number> Mat3<T> {
     // }
 
     pub fn rotation_x(angle: f64) -> Self {
-        let matrix = Mat2::from_rotation(angle);
+        let matrix = Mat2x2::from_rotation(angle);
 
         Self::from_array([
             [T::ONE, T::ZERO, T::ZERO],
@@ -84,7 +76,7 @@ impl<T: Number> Mat3<T> {
     }
 
     pub fn rotation_y(angle: f64) -> Self {
-        let matrix = Mat2::from_rotation(angle);
+        let matrix = Mat2x2::from_rotation(angle);
 
         Self::from_array([
             [matrix[0][0], T::ZERO, matrix[1][0]],
@@ -94,7 +86,7 @@ impl<T: Number> Mat3<T> {
     }
 
     pub fn rotation_z(angle: f64) -> Self {
-        let matrix = Mat2::from_rotation(angle);
+        let matrix = Mat2x2::from_rotation(angle);
 
         Self::from_array([
             [matrix[0][0], matrix[0][1], T::ZERO],
@@ -190,39 +182,7 @@ impl<T: Number> Mat3<T> {
     }
 }
 
-impl<T: Number> Mul for Mat3<T> {
-    type Output = Self;
-
-    fn mul(self, rhs: Self) -> Self::Output {
-        let self_row_0 = self.row(0);
-        let self_row_1 = self.row(1);
-        let self_row_2 = self.row(2);
-
-        let rhs_col_0 = *rhs.col(0);
-        let rhs_col_1 = *rhs.col(1);
-        let rhs_col_2 = *rhs.col(2);
-
-        Self::from_array([
-            [
-                Vec3::from(self_row_0).dot(Vec3::from(rhs_col_0)),
-                Vec3::from(self_row_1).dot(Vec3::from(rhs_col_0)),
-                Vec3::from(self_row_2).dot(Vec3::from(rhs_col_0)),
-            ],
-            [
-                Vec3::from(self_row_0).dot(Vec3::from(rhs_col_1)),
-                Vec3::from(self_row_1).dot(Vec3::from(rhs_col_1)),
-                Vec3::from(self_row_2).dot(Vec3::from(rhs_col_1)),
-            ],
-            [
-                Vec3::from(self_row_0).dot(Vec3::from(rhs_col_2)),
-                Vec3::from(self_row_1).dot(Vec3::from(rhs_col_2)),
-                Vec3::from(self_row_2).dot(Vec3::from(rhs_col_2)),
-            ],
-        ])
-    }
-}
-
-impl<T: Number> Mul<Vec3<T>> for Mat3<T> {
+impl<T: Number> Mul<Vec3<T>> for Mat3x3<T> {
     type Output = Vec3<T>;
 
     fn mul(self, rhs: Vec3<T>) -> Self::Output {

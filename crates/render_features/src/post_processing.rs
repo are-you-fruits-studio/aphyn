@@ -163,7 +163,7 @@ impl BloomGpu {
             Some("bloom storage layers"),
             storage_layers.len() * size_of::<BloomStorageLayer>(),
         );
-        core.write_uniform_storage_buffer_with(&buffer_storage_layers, 0, buffer_storage_layers.size(), |bytes| {
+        core.write_uniform_storage_buffer_with(&buffer_storage_layers, 0, buffer_storage_layers.size(), |mut bytes| {
             bytes.copy_from_slice(aphyn_utils::mem::as_bytes_slice(&storage_layers))
         });
 

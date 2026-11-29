@@ -1,26 +1,26 @@
-use aphyn_render_core::{GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer, RenderApi};
+use aphyn_render_core::{GpuBufferWriter, GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer, RenderApi};
 use aphyn_utils::mem::AllBitsInit;
 
 use crate::{RenderApiResource, StandardTexture};
 
 pub trait GpuWritableBuffer {
-    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(&mut [u8])) -> bool;
+    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(GpuBufferWriter)) -> bool;
 }
 
 impl GpuWritableBuffer for GpuVertexBuffer {
-    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(&mut [u8])) -> bool {
+    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(GpuBufferWriter)) -> bool {
         core.write_vertex_buffer_with(self, offset, size, writer)
     }
 }
 
 impl GpuWritableBuffer for GpuUniformStorageBuffer {
-    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(&mut [u8])) -> bool {
+    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(GpuBufferWriter)) -> bool {
         core.write_uniform_storage_buffer_with(self, offset, size, writer)
     }
 }
 
 impl GpuWritableBuffer for GpuIndexBuffer {
-    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(&mut [u8])) -> bool {
+    fn write_bytes_with(&self, core: &RenderApi, offset: usize, size: usize, writer: impl FnOnce(GpuBufferWriter)) -> bool {
         core.write_index_buffer_with(self, offset, size, writer)
     }
 }
@@ -42,9 +42,9 @@ pub fn write_buffer_elements_with<T: AllBitsInit>(
         return false;
     }
 
-    buffer.write_bytes_with(core, start * element_size, count * element_size, |view| {
+    buffer.write_bytes_with(core, start * element_size, count * element_size, |mut view| {
         // byte copies: the staging view has no alignment guarantee for T
-        for (i, chunk) in view.chunks_exact_mut(element_size).enumerate() {
+        for (i, mut chunk) in view.chunks_exact(element_size).enumerate() {
             chunk.copy_from_slice(aphyn_utils::mem::as_bytes(&f(i)));
         }
     })
@@ -55,5 +55,8 @@ pub(crate) fn write_buffer_bytes(core: &RenderApi, buffer: &impl GpuWritableBuff
         return false;
     }
 
-    buffer.write_bytes_with(core, offset, bytes.len(), |view| view.copy_from_slice(&bytes[..view.len()]))
+    buffer.write_bytes_with(core, offset, bytes.len(), |mut view| {
+        let len = view.len();
+        view.copy_from_slice(&bytes[..len])
+    })
 }

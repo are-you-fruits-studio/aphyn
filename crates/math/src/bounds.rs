@@ -1,4 +1,4 @@
-use crate::{Mat4, Vec3, Vec4};
+use crate::{Mat4x3, Mat4x4, Vec3, Vec4};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -31,8 +31,8 @@ impl Aabb {
     }
 
     // bounds of the transformed box, `matrix` must be affine
-    pub fn transformed(&self, matrix: &Mat4<f32>) -> Self {
-        let center = matrix.mul_with_projection(self.center());
+    pub fn transformed(&self, matrix: &Mat4x3<f32>) -> Self {
+        let center = matrix.transform_point(self.center());
         let extents = self.extents();
         let m = matrix.as_array();
         let extents = Vec3::from_fn(|row| (0..3).map(|col| m[col][row].abs() * extents.as_array()[col]).sum::<f32>());
@@ -49,7 +49,7 @@ pub struct Frustum {
 
 impl Frustum {
     // planes point inwards; clip depth is `[0, w]` in either depth direction
-    pub fn from_world_to_clip(world_to_clip: &Mat4<f32>) -> Self {
+    pub fn from_world_to_clip(world_to_clip: &Mat4x4<f32>) -> Self {
         let m = world_to_clip.as_array();
         let row = |i: usize| Vec4::new(m[0][i], m[1][i], m[2][i], m[3][i]);
         let (x, y, z, w) = (row(0), row(1), row(2), row(3));
@@ -76,7 +76,7 @@ impl Frustum {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Mat3, orthographic_proj_matrix, perspective_proj_matrix};
+    use crate::{Mat3x3, orthographic_proj_matrix, perspective_proj_matrix};
 
     fn cube(center: Vec3<f32>, half: f32) -> Aabb {
         Aabb::new(center - Vec3::splat(half), center + Vec3::splat(half))
@@ -101,15 +101,15 @@ mod tests {
     fn transformed_bounds_the_transformed_corners() {
         let aabb = Aabb::new(Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0));
 
-        let moved = aabb.transformed(&Mat4::offset(Vec3::new(10.0, 0.0, -5.0)));
+        let moved = aabb.transformed(&Mat4x3::offset(Vec3::new(10.0, 0.0, -5.0)));
         assert!(approx(moved.min, Vec3::new(9.0, -2.0, -8.0)) && approx(moved.max, Vec3::new(11.0, 2.0, -2.0)));
 
-        let scaled = aabb.transformed(&Mat4::scale(Vec4::new(2.0, 0.5, -1.0, 1.0)));
+        let scaled = aabb.transformed(&Mat4x3::scale(Vec3::new(2.0, 0.5, -1.0)));
         assert!(approx(scaled.min, Vec3::new(-2.0, -1.0, -3.0)) && approx(scaled.max, Vec3::new(2.0, 1.0, 3.0)));
 
         // 90 degrees around z swaps the x and y extents
-        let rotation = Mat3::from_array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
-        let rotated = aabb.transformed(&rotation.into_4x4_with_offset(Vec3::new(0.0, 0.0, 1.0)));
+        let rotation = Mat3x3::from_array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+        let rotated = aabb.transformed(&rotation.into_4x3_with_offset(Vec3::new(0.0, 0.0, 1.0)));
         assert!(approx(rotated.min, Vec3::new(-2.0, -1.0, -2.0)) && approx(rotated.max, Vec3::new(2.0, 1.0, 4.0)));
     }
 
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn orthographic_frustum_culls_outside_boxes() {
-        let view = Mat4::offset(Vec3::new(0.0, 0.0, 5.0));
+        let view = Mat4x4::offset(Vec3::new(0.0, 0.0, 5.0));
         let frustum = Frustum::from_world_to_clip(&(orthographic_proj_matrix(10.0, 0.0, 20.0, 2.0) * view));
 
         assert!(frustum.intersects_aabb(&cube(Vec3::new(0.0, 0.0, 0.0), 1.0)));

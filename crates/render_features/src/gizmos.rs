@@ -1,6 +1,6 @@
 use aphyn_ecs::{ResMut, ThreadPoolAccess, WorldDataMut};
 use aphyn_ffi::FfiVec;
-use aphyn_math::{Mat4, Vec4};
+use aphyn_math::{Mat4x4, Vec4};
 use aphyn_render::{CurrentRenderingResource, RenderSpace, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuCullMode, GpuPassOps, GpuPrimitiveTopology, GpuRenderPass, GpuRenderPassTarget, GpuShader,
@@ -62,7 +62,7 @@ impl GizmosRenderFeature {
             .map_or((-10_000.0, 10_000.0), |screen_space| (screen_space.near, screen_space.far));
 
         let gpu = self.gpu.get_or_insert_with(|| {
-            let transform_buffer = core.create_uniform_storage_buffer(Some("gizmos transform"), size_of::<Mat4<f32>>());
+            let transform_buffer = core.create_uniform_storage_buffer(Some("gizmos transform"), size_of::<Mat4x4<f32>>());
 
             GizmosGpu {
                 vertex_buffer: core.create_uniform_storage_buffer(
@@ -94,7 +94,7 @@ impl GizmosRenderFeature {
             }
 
             let transform = match space {
-                RenderSpace::Clip => Mat4::<f32>::IDENTITY,
+                RenderSpace::Clip => Mat4x4::<f32>::IDENTITY,
                 RenderSpace::Window => create_window_to_clip_matrix(target_size[0] as f32, target_size[1] as f32, near, far),
                 RenderSpace::World => current.world_to_clip(),
             };

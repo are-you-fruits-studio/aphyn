@@ -1,6 +1,6 @@
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
-use aphyn_math::{Mat4, Vec3};
+use aphyn_math::{Mat4x4, Vec3};
 use aphyn_render::{CurrentRenderingResource, FilterMode, RenderApiResource, Shader, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget, GpuSampler, GpuShader, GpuTexture,
@@ -18,7 +18,7 @@ const ENVIRONMENT_FORMAT: GpuTextureFormat = GpuTextureFormat::Rgba16Float;
 #[repr(C)]
 #[derive(Copy, Clone)]
 struct SkyboxUniform {
-    clip_to_world: Mat4<f32>,
+    clip_to_world: Mat4x4<f32>,
     is_octahedral: u32,
     _padding: [u32; 3],
 }
@@ -65,7 +65,7 @@ impl RenderFeature for SkyboxRenderFeature {
             .ambient_light
             .or_else(|| res.get::<AmbientLightResource>().map(|ambient| ambient.color))
             .unwrap_or(Vec3::splat(0.0));
-        let clip_to_world = current.world_to_clip().inverse().unwrap_or(Mat4::IDENTITY);
+        let clip_to_world = current.world_to_clip().inverse().unwrap_or(Mat4x4::IDENTITY);
 
         let skybox = res.get::<SkyboxResource>().cloned().unwrap_or_default();
         let shader = res
@@ -134,7 +134,7 @@ impl SkyboxRenderFeature {
         };
 
         let uniform = SkyboxUniform {
-            clip_to_world: Mat4::IDENTITY,
+            clip_to_world: Mat4x4::IDENTITY,
             is_octahedral: 1,
             _padding: [0; 3],
         };
@@ -162,7 +162,7 @@ impl SkyboxRenderFeature {
         ctx.render_api.generate_mipmaps(texture);
     }
 
-    fn draw_screen(&mut self, shader: &GpuShader, clip_to_world: Mat4<f32>, ctx: &mut RenderPassCtx) {
+    fn draw_screen(&mut self, shader: &GpuShader, clip_to_world: Mat4x4<f32>, ctx: &mut RenderPassCtx) {
         let core = ctx.render_api.core();
         let resources = ctx.world.resources();
         let (Some(gpu), Some(current), Some(depth)) = (

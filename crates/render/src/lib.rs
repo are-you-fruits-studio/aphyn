@@ -18,13 +18,32 @@
 //!
 //! #### Uploading a mesh to the GPU
 //!
-//! Turn a vertex list and a `u32` index list into a [`StandardMesh`] that lives in GPU memory.
-//! The mesh also keeps the local-space [`Aabb`](aphyn_math::Aabb) of its vertex positions
-//! ([`aabb`](StandardMesh::aabb), a zero box at the origin for an empty mesh), which frustum culling uses.
-//! Most code reaches the resource through the world it is running in:
+//! Turn a vertex list and a `u32` index list into a [`StandardMesh`] that lives in GPU memory. The
+//! [`MeshBatchingMode`] passed to `create_mesh` picks where, and with it how `aphyn_render_features`
+//! batches the mesh:
+//!
+//! - [`Cpu`](MeshBatchingMode::Cpu) (the default): the mesh owns a vertex and an index buffer
+//!   ([`own_buffers`](StandardMesh::own_buffers)); batches are transformed on the CPU from its RAM copy.
+//! - [`Gpu`](MeshBatchingMode::Gpu): the mesh lives in one of the [`MESH_ARENA_PAGES`] pages of the
+//!   [`MeshArena`] the resource owns, each a shared vertex buffer and a shared index buffer.
+//!   [`arena_location`](StandardMesh::arena_location) is its `(page, slot)`, whose [`MeshSlot`] (page,
+//!   vertex and index ranges, indices relative to the first vertex) the arena resolves
+//!   ([`mesh_arena`](RenderApiResource::mesh_arena)`().slot(page, id)`); the slot is freed when the mesh
+//!   drops. A mesh goes into the first page with room for it; one that would push the buffers of every
+//!   page past [`MAX_MESH_BUFFER_BYTES`] is logged and gets an empty slot. Batches are copied and
+//!   transformed on the GPU.
+//!
+//! The world's [`MeshBatchingResource`] holds the global mode: the mesh loaders of `aphyn_asset_loading`
+//! create meshes in it, and the material feature of `aphyn_render_features` converts every loaded mesh
+//! with [`convert_mesh`](RenderApiResource::convert_mesh) when it changes. Every mesh keeps a RAM copy of
+//! its vertices and indices ([`vertices`](StandardMesh::vertices), [`indices`](StandardMesh::indices)) in
+//! both modes, so a conversion re-uploads it without reading the asset file. It also keeps the
+//! local-space [`Aabb`](aphyn_math::Aabb) of its vertex positions ([`aabb`](StandardMesh::aabb), a zero box
+//! at the origin for an empty mesh), which frustum culling uses. Most code reaches the resource through
+//! the world it is running in:
 //!
 //! ```ignore
-//! use aphyn_render::{RenderApiResource, StandardVertex};
+//! use aphyn_render::{MeshBatchingMode, RenderApiResource, StandardVertex};
 //!
 //! // `render_api` is the `&RenderApiResource` the engine inserted into the world.
 //! let vertex = |position: [f32; 3], uv: [f32; 2]| StandardVertex {
@@ -42,7 +61,10 @@
 //! let indices = [0u32, 1, 2];
 //!
 //! // No asset metadata: the mesh was not loaded from an asset file.
-//! let mesh = render_api.create_mesh(&vertices, &indices, None);
+//! let mut mesh = render_api.create_mesh(MeshBatchingMode::Cpu, &vertices, &indices, None);
+//!
+//! // Same handle and data, now in the GPU-batched mesh arena.
+//! render_api.convert_mesh(&mut mesh, MeshBatchingMode::Gpu);
 //! ```
 //!
 //! #### Uploading a texture to the GPU
@@ -69,7 +91,8 @@
 //! shallow: the clone names the same GPU texture and has the same [`id`](StandardTexture::id).
 //! [`clear_color_target`] clears a color texture to a color, and
 //! [`generate_mipmaps`](RenderApiResource::generate_mipmaps) refills mip levels `1..` of any color
-//! core texture from its level 0 (e.g. after drawing into it).
+//! core texture from its level 0 (e.g. after drawing into it), with a compute downsampler for
+//! `Rgba16Float` and `Rgba8Unorm` and a raster fill for the other formats.
 //!
 //! #### Shaders
 //!
@@ -118,7 +141,11 @@
 //! [`MaterialTextureBinding`] binds a texture input's texture and optionally its sampler. Group 0
 //! belongs to the engine (camera, lights and shadows, see [`StandardGlobalBindings`]); material inputs use
 //! groups 1 and up. `skip_frustum_culling` (default `false`) draws the template's meshes without
-//! frustum culling, for geometry that is not in world space (the built-in UI templates set it):
+//! frustum culling, for geometry that is not in world space (the built-in UI templates set it).
+//! `should_use_vertex_batching` (default `false`, set by every built-in template) makes
+//! `aphyn_render_features` merge the template's meshes per material into vertex batches, copied and
+//! transformed on the GPU and drawn with one call each, instead of instanced draws; its passes then see an
+//! identity instance matrix and world-space vertices:
 //!
 //! ```
 //! use aphyn_asset_storage::AssetHandle;
@@ -166,7 +193,7 @@
 //!
 //! #### Drawing instances of a mesh
 //!
-//! A [`StandardInstanceBuffer`] is a fixed-length GPU array of `local_to_world` matrices. Fill it with
+//! A [`StandardInstanceBuffer`] is a fixed-length GPU array of affine `local_to_world` [`Mat4x3`](aphyn_math::Mat4x3) matrices. Fill it with
 //! [`write_instances`](RenderApiResource::write_instances) from a slice, or with
 //! [`write_instances_with`](RenderApiResource::write_instances_with), which asks a callback for each
 //! element and writes it straight into the upload staging memory; both clamp the written range to
@@ -177,8 +204,8 @@
 //! use aphyn::*;
 //!
 //! let instances = render_api.create_instance_buffer(1024);
-//! let shifted = Mat3::<f32>::IDENTITY.into_4x4_with_offset(Vec3::new(2.0, 0.0, 0.0));
-//! render_api.write_instances(&instances, 0, &[Mat4::IDENTITY, shifted]);
+//! let shifted = Mat4x3::<f32>::offset(Vec3::new(2.0, 0.0, 0.0));
+//! render_api.write_instances(&instances, 0, &[Mat4x3::IDENTITY, shifted]);
 //! ```
 //!
 //! #### Runtime-layout GPU buffers
@@ -232,7 +259,7 @@
 //! Custom passes that draw standard geometry declare the buffer layouts it is fed through.
 //! [`StandardVertex::desc`] describes the per-vertex stream (position, normal, tangent, color, uv
 //! at shader locations 0–4) and [`StandardInstance::desc`] the per-instance stream (a
-//! `local_to_world` matrix at locations 5–8):
+//! `local_to_world` `mat4x3`, one `vec3` column per location 5–8):
 //!
 //! ```
 //! use aphyn_render::{GpuVertexBufferLayoutEntryTy as Ty, GpuVertexStepMode, StandardInstance, StandardVertex};
@@ -250,7 +277,7 @@
 //! assert_eq!(instance_layout.step_mode(), GpuVertexStepMode::Instance);
 //! assert_eq!(
 //!     instance_layout.entries().iter().map(|e| (e.location, e.ty)).collect::<Vec<_>>(),
-//!     [(5, Ty::Float4), (6, Ty::Float4), (7, Ty::Float4), (8, Ty::Float4)],
+//!     [(5, Ty::Float3), (6, Ty::Float3), (7, Ty::Float3), (8, Ty::Float3)],
 //! );
 //! ```
 //!
@@ -295,9 +322,18 @@
 //!   (group 0 bindings 9 and 10) are the view's mipmapped octahedral environment map (look it up with
 //!   `octahedral_environment_uv` and `textureSampleLevel`); the lit standard variants take their
 //!   ambient light from it: diffuse from a low mip along the normal, specular along the reflection at
-//!   `roughness * (levels - 1)`, weighted by `environment_brdf_approx`. `ssr_data`, `ssr_depth`,
-//!   `ssr_history` and `ssr_sampler` (group 0 bindings 11 to 14) are the screen-space reflection inputs
-//!   `aphyn/ssr.wgsl` reads. Includes `standard_types`.
+//!   `roughness * (levels - 1)`, weighted by `environment_brdf_approx`. `ssr_history`, `ssr_sampler`
+//!   and `ssr_trace_texture` (group 0 bindings 13 to 15) are screen-space reflection inputs
+//!   `aphyn/ssr.wgsl` reads. Includes `ssr_bindings` (and so `standard_types`).
+//! - `aphyn/ssr_bindings.wgsl`: the group 0 bindings the SSR march reads, at their standard numbers:
+//!   `global_data` (0), `scene_normals` (7, left out with `DEPTH_NORMALS`), `ssr_data` (11) and
+//!   `ssr_depth` (12, an `R32Float` texture of linear view depth whose mips hold the nearest depth of
+//!   the texels they cover; `3e38` where nothing was drawn). Shared by `standard_bindings` and compute
+//!   shaders that trace. Includes `standard_types`.
+//! - `aphyn/ssr_march.wgsl`: `ssr_trace_hit(position_world, normal_world, view_dir, pixel,
+//!   history_world_to_clip)` marches a reflected ray against `ssr_depth` and returns the history uv of
+//!   the hit (`.xy`) and its confidence without the roughness and material terms (`.z`, 0 on a miss).
+//!   Includes `ssr_bindings`.
 //! - `aphyn/pbr.wgsl`: `PI`, `FragmentLight`, `light_generic_to_fragment` (point and spot lights fall
 //!   off as `1/d²` times `light_range_window`, `saturate(1 - (d/range)^4)^2`, which eases to 0 at
 //!   `range`), `cook_torrance_brdf` and its terms, `environment_brdf_approx` (analytic split-sum
@@ -314,7 +350,7 @@
 //!   replaces the environment map's specular radiance (0 when [`StandardSsrUniform`] is off, the
 //!   material's `reflections` is 0, or the ray hit nothing). The lit standard variants mix their
 //!   radiance with it. It reads `material_data` and `scene_normals`, so it can't be used with
-//!   `DEPTH_NORMALS`. Includes `standard_bindings`.
+//!   `DEPTH_NORMALS`. Includes `standard_bindings` and `ssr_march`.
 //! - `aphyn/fullscreen.wgsl`: `fullscreen_triangle_position(vertex_index)` and `fullscreen_uv(position)`
 //!   for drawing a fullscreen triangle with 3 vertices and no vertex buffer.
 //! - `aphyn/skybox.wgsl`: what a skybox shader (`SkyboxResource` of `aphyn_render_features`) builds
@@ -425,7 +461,7 @@
 //!
 //! [`RenderApiResource`] is the `#[repr(C)]` ECS resource that lives in the world. It is a plain
 //! struct of the core API (`aphyn_render_core::RenderApiNew`) plus the engine's own GPU data: the
-//! mip fill shader and its `Linear` sampler, and the three 2×2 fallback textures (white, black, and a
+//! mip fill shader and its `Linear` sampler, the shared [`MeshArena`], and the three 2×2 fallback textures (white, black, and a
 //! linear flat normal; [`fallback_texture`](RenderApiResource::fallback_texture) maps a
 //! [`MaterialTextureFallback`] to them). It has no vtable of its own: its methods are
 //! plain Rust that runs in whichever binary calls it, including a dynamically loaded game library,
@@ -442,11 +478,63 @@
 //! `resize_surface` (which ignores zero sizes) and `surface_size`, converting between this crate's
 //! `[u32; 2]` and core's `[usize; 2]`.
 //!
+//! #### Mesh arena
+//!
+//! [`MeshArena`] owns [`MESH_ARENA_PAGES`] (2) [`MeshArenaPage`]s, the temp buffers for
+//! defragmentation (shared, since one page defragments at a time), and the params uniform and defrag
+//! request buffer of the copy shaders. A page is a shared mesh vertex buffer, a shared index buffer and
+//! the CPU bookkeeping in [`MeshArenaLayout`]: slots indexed by id (dead ids are reused), and the live
+//! non-empty slots in buffer order. Slot ids are per page, so a mesh is named by `(page, id)`; the
+//! layout knows nothing of pages and [`MeshArena::slot`] stamps the page into the [`MeshSlot`]. Vertex
+//! and index ranges are kept in the same slot order, so a freed mesh leaves a
+//! gap in both buffers at the same position. Two pages is what fits wgpu's default 8 storage buffers per
+//! shader stage in the batch copy (see below); `MESH_ARENA_PAGES` and the bindings of
+//! `mesh_batch_copy.wgsl` must change together. The resource holds it as
+//! `FfiArc<FfiSpinLock<MeshArena>>` and every [`StandardMesh`] holds a clone of that `FfiArc`, so the
+//! arena outlives the resource while meshes exist and can be reached from a mesh's `Drop` (and from a
+//! conversion), which locks it to free the slot. Only meshes in [`MeshBatchingMode::Gpu`] occupy the
+//! arena; in CPU mode it stays empty and defragmentation finds nothing to do. Never drop or convert a
+//! mesh while holding the lock (the spin lock is not reentrant).
+//!
+//! Allocation appends at the tail of the first page whose buffers stay within [`MAX_MESH_BUFFER_BYTES`]
+//! with the mesh (page 0 until it is full); freed ranges are reclaimed only by defragmentation. That
+//! keeps the ranges recorded for draws of the current frame valid while loaders create meshes. When
+//! the tail passes a buffer's capacity the buffer grows (×2, at most [`MAX_MESH_BUFFER_BYTES`],
+//! wgpu's default storage binding limit, since the copy shaders bind the whole buffer) by creating a
+//! new one and `copy_buffer`ing the used prefix; the new data is then written with a queue write,
+//! which lands before the next submit.
+//!
+//! [`MeshArena::defragment`] (through [`RenderApiResource::defragment_meshes`]) works on one page per
+//! call, round-robin from `next_defrag_page`: a page without a gap is skipped so the next one gets the
+//! call, which keeps the cost per call at the budget. On that page it runs
+//! [`MeshArenaLayout::plan_defrag`]: from `gap_hint` it finds the earliest gap, takes the contiguous
+//! run of slots after it up to the vertex budget (at least one slot, so it always converges) and
+//! slides it left by the gap size, updating the slot offsets. With run length `L` and shift `s`, the
+//! sources `[a, a+L-s)` overlap the destinations, so pass 1 copies them into the temp buffers and
+//! pass 2 copies them from temp to their place together with the safe sources `[a+L-s, a+L)`, read
+//! straight from the mesh buffers (pass 2 never writes those). `mesh_defrag.wgsl` does both passes
+//! (`MeshCopyParams::mode`) with the mesh and temp buffers bound read-write, because one dispatch can't
+//! bind a buffer twice.
+//!
+//! [`MeshArena::copy_batches`] dispatches `mesh_batch_copy.wgsl` over the caller's [`BatchRequest`]s
+//! (`aphyn_render_features` builds them). It binds both pages' buffers (requests, 2 × vertices and
+//! indices, instances, batch vertices and indices: 8 storage buffers) and reads each request's sources
+//! from its `src_page`; WGSL can't pick a binding by index, so the shader branches on the page.
+//! Each invocation copies at most one vertex and one index:
+//! `aphyn/mesh_copy.wgsl` binary searches the requests separately by `dst_vertex` and by `dst_index`, so
+//! both must be sorted and their ranges disjoint; destinations no request covers are skipped (the
+//! CPU writes those). A request with an `instance_index` other than [`MESH_COPY_NO_INSTANCE`]
+//! transforms position, normal and tangent by that `StandardInstance` (read as storage) like the CPU
+//! batching of `BatchedMeshComponent`, and every index gets `base_vertex` added. Dispatches are 2D
+//! (`x` capped at 65535 workgroups of 64). Each copy writes its params uniform and submits, so the
+//! defrag passes and batch copy of a frame run in order and before later draws.
+//!
 //! #### GPU assets and buffers
 //!
 //! The asset types hold core handles directly in `#[repr(C)]` fields and expose them through
-//! accessors: [`StandardTexture`] its texture and sampler, [`StandardMesh`] its vertex and index
-//! buffers, index count and the AABB computed once in `new` (not serialized), [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
+//! accessors: [`StandardTexture`] its texture and sampler, [`StandardMesh`] its storage (a private
+//! `MeshStorage`: its own vertex and index buffer, or an arena page and slot id), the RAM copy of its
+//! vertices and indices and the AABB computed once in `new` (not serialized), [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
 //! its uniform and lights buffers, [`Shader`] its `GpuShader`, and [`ComputeShader`] its
 //! `GpuComputeShader`. Meshes, textures and both shader kinds keep their optional asset metadata so the
 //! asset can be saved back.
@@ -466,11 +554,25 @@
 //! pads any source with fewer than four channels out to RGBA with opaque alpha; `Rgba16Float` data
 //! must already be 8 bytes per pixel. Empty data skips the upload and leaves the texture zeroed,
 //! which is how render targets are created. Its sampler uses the caller's [`FilterMode`], which is
-//! core's `GpuFilterMode`. With `should_generate_mipmaps` it allocates the full mip chain and fills
-//! each level `n` by drawing a fullscreen triangle with `mip_fill_shader.wgsl` into level `n` while
-//! sampling level `n - 1` (instance `n - 1`), with the `Linear` mip fill sampler and no culling. The
-//! fill keeps alpha. That loop is `assets::texture::generate_mipmaps`, which
-//! [`generate_mipmaps`](RenderApiResource::generate_mipmaps) exposes for any core texture.
+//! core's `GpuFilterMode`. With `should_generate_mipmaps` it allocates the full mip chain and fills it
+//! with `assets::texture::generate_mipmaps`, which
+//! [`generate_mipmaps`](RenderApiResource::generate_mipmaps) exposes for any core texture. Both keep
+//! alpha, and `MipGenerator` (owned by [`RenderApiResource`]) holds their shaders:
+//!
+//! - `Rgba16Float` and `Rgba8Unorm` go through `spd_downsample.wgsl`, an AMD-SPD-style compute
+//!   downsampler. One dispatch reads level `b` with `textureLoad` and writes levels `b + 1 ..= b + N`
+//!   as storage textures. Each workgroup of 64 threads reduces a `2^N` texel tile: its first levels in
+//!   registers, the rest in an 8x8 workgroup shared array with a barrier per level. `N` is 6 (64x64 tiles,
+//!   levels 1-3 in registers) when core's `limits()` grants 6 storage textures per stage, and 4 otherwise
+//!   (16x16 tiles, level 1 in registers). Keep the shared array at 1 KB: under Nsight Graphics (DX12 and
+//!   Vulkan) a 256-thread variant with a 4 KB array hung the GPU, while it ran fine without Nsight;
+//!   the defines `SPD_MIPS_6` and `SPD_RGBA8` select the variant. The filter is a 2x2 box. For odd sizes the
+//!   last row or column is dropped, as in AMD SPD, and a parent read is clamped only where that level is
+//!   1 texel wide. Outputs past the last level of a shorter final pass bind distinct mips of a per-format
+//!   dummy texture. There is no cross-workgroup atomic: WGSL has no globally coherent memory, so every
+//!   `N` levels take one dispatch.
+//! - Every other format draws a fullscreen triangle with `mip_fill_shader.wgsl` into each level `n` while
+//!   sampling level `n - 1` (instance `n - 1`), with the `Linear` mip fill sampler and no culling.
 //!
 //! The world-to-clip and window-to-clip matrices live in [`StandardUniformGlobal`] (written by the
 //! globals feature of `aphyn_render_features` once per view), and a shader decides which one to use.
@@ -501,7 +603,9 @@
 //! The bindings also own a small [`StandardSsrUniform`] buffer (`ssr_data` in WGSL), written per view
 //! by the SSR feature of `aphyn_render_features` through
 //! [`write_ssr_uniform`](RenderApiResource::write_ssr_uniform); its default (written at creation) has
-//! `is_enabled = 0`, so shaders skip reflections until a feature turns them on.
+//! `is_enabled = 0`, so shaders skip reflections until a feature turns them on. Its `debug_flags` are
+//! temporary profiling switches (`SSR_DEBUG_*` of `aphyn_render_features`, mirrored as WGSL constants in
+//! `aphyn/ssr_march.wgsl`); 0 is the default path.
 //! [`StandardUniformGlobal`], [`StandardSsrUniform`], [`StandardGenericLight`], [`StandardShadowView`], [`StandardClusterCell`], and [`StandardVertex`] are `#[repr(C)]` and
 //! marked [`AllBitsInit`](aphyn_utils::mem::AllBitsInit) /
 //! [`AllBitVariationsValid`](aphyn_utils::mem::AllBitVariationsValid) so they can be uploaded as raw
@@ -567,8 +671,7 @@
 //!
 //! #### Helpers and unfinished parts
 //!
-//! [`clear_color_target`] clears mip level 0 of a color texture through core, with an optional pass label (used by `aphyn_app`
-//! and the editor). `render_graph.rs` is an unfinished render-graph sketch whose methods are
+//! [`clear_color_target`] clears mip level 0 of a color texture through core, with an optional pass label. `render_graph.rs` is an unfinished render-graph sketch whose methods are
 //! `todo!()`; it is compiled but not exported. The `aphyn` facade re-exports
 //! `aphyn_render_core` next to this crate.
 //!
@@ -608,8 +711,12 @@
 //! include both; `octahedral_environment_uv` therefore lives in `standard_types`, and must stay the
 //! inverse of the octahedral branch of `skybox_direction` (`fullscreen_uv` of the encoded direction).
 //! `shader_skybox_gradient.wgsl` ([`SKYBOX_GRADIENT_SHADER_WGSL`]) is the built-in gradient sky.
-//! `mip_fill_shader.wgsl` uses `aphyn/fullscreen.wgsl`. The `engine_shaders_are_valid` unit test
-//! composes every library, `mip_fill_shader.wgsl`, `shader_shadow_caster.wgsl`, `shader_skybox_gradient.wgsl`, and the seven `shader_standard.wgsl` define sets,
+//! `mip_fill_shader.wgsl` uses `aphyn/fullscreen.wgsl`. `aphyn/mesh_copy.wgsl` holds the request and
+//! params structs, their group 0 bindings 0 and 1, and the binary searches shared by the compute
+//! shaders `mesh_defrag.wgsl` and `mesh_batch_copy.wgsl`; its `MeshCopyRequest` must match
+//! [`BatchRequest`], and `MESH_VERTEX_WORDS` / `INSTANCE_WORDS` the sizes of [`StandardVertex`] and
+//! [`StandardInstance`]. The `engine_shaders_are_valid` unit test
+//! composes every library, `mip_fill_shader.wgsl`, the four `spd_downsample.wgsl` variants, `shader_shadow_caster.wgsl`, `shader_skybox_gradient.wgsl`, both mesh copy shaders, and the seven `shader_standard.wgsl` define sets,
 //! and `custom_shader_with_user_library_is_valid` composes a custom standard shader with a user
 //! library; both validate with `naga`, so no GPU is needed. The composer uses std types because it
 //! runs at shader creation and is not stored in the world.
@@ -633,6 +740,9 @@ mod render_graph;
 
 mod buffers;
 pub use buffers::*;
+
+mod mesh_arena;
+pub use mesh_arena::*;
 
 // todo
 // pub use render_graph::*;

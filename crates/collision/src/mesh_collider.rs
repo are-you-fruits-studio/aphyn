@@ -1,5 +1,5 @@
 use aphyn_ffi::{FfiArc, FfiVec};
-use aphyn_math::{Mat4, Vec3};
+use aphyn_math::{Mat4x3, Vec3};
 use aphyn_serialization::*;
 
 use crate::{Bvh, CollisionAabb, CollisionLine, CollisionShape, ContactManifold, LineBoundType, RayHit, collide, overlaps, raycast};
@@ -48,7 +48,7 @@ impl MeshCollider {
         self.data.bvh.aabb()
     }
 
-    pub fn world_aabb(&self, mesh_to_world: Mat4<f32>) -> Option<CollisionAabb> {
+    pub fn world_aabb(&self, mesh_to_world: Mat4x3<f32>) -> Option<CollisionAabb> {
         self.local_aabb().map(|aabb| aabb.transformed(mesh_to_world))
     }
 
@@ -62,19 +62,19 @@ impl MeshCollider {
     pub fn for_each_candidate(
         &self,
         world_shape: CollisionShape,
-        mesh_to_world: Mat4<f32>,
+        mesh_to_world: Mat4x3<f32>,
         mut on_candidate: impl FnMut(u32, Triangle),
     ) {
         let Some(world_to_mesh) = mesh_to_world.inverse() else {
             return;
         };
-        let to_world = |tri: Triangle| tri.map(|p| mesh_to_world.mul_with_projection(p));
+        let to_world = |tri: Triangle| tri.map(|p| mesh_to_world.transform_point(p));
 
         match world_shape {
             CollisionShape::Line(line) if line.bounds != LineBoundType::SEGMENT => {
                 let local = CollisionLine {
-                    start: world_to_mesh.mul_with_projection(line.start),
-                    end: world_to_mesh.mul_with_projection(line.end),
+                    start: world_to_mesh.transform_point(line.start),
+                    end: world_to_mesh.transform_point(line.end),
                     bounds: line.bounds,
                 };
                 self.query_triangles(local.into(), |i, tri| on_candidate(i, to_world(tri)));
@@ -88,7 +88,7 @@ impl MeshCollider {
         }
     }
 
-    pub fn overlaps(&self, world_shape: CollisionShape, mesh_to_world: Mat4<f32>) -> bool {
+    pub fn overlaps(&self, world_shape: CollisionShape, mesh_to_world: Mat4x3<f32>) -> bool {
         let mut hit = false;
         self.for_each_candidate(world_shape, mesh_to_world, |_, tri| {
             hit = hit || overlaps(tri.into(), world_shape);
@@ -96,7 +96,12 @@ impl MeshCollider {
         hit
     }
 
-    pub fn collide(&self, world_shape: CollisionShape, mesh_to_world: Mat4<f32>, mut on_contact: impl FnMut(u32, ContactManifold)) {
+    pub fn collide(
+        &self,
+        world_shape: CollisionShape,
+        mesh_to_world: Mat4x3<f32>,
+        mut on_contact: impl FnMut(u32, ContactManifold),
+    ) {
         self.for_each_candidate(world_shape, mesh_to_world, |i, tri| {
             if let Some(manifold) = collide(world_shape, tri.into()) {
                 on_contact(i, manifold);
@@ -104,7 +109,7 @@ impl MeshCollider {
         });
     }
 
-    pub fn raycast(&self, world_line: CollisionLine, mesh_to_world: Mat4<f32>) -> Option<RayHit> {
+    pub fn raycast(&self, world_line: CollisionLine, mesh_to_world: Mat4x3<f32>) -> Option<RayHit> {
         let mut best: Option<RayHit> = None;
         self.for_each_candidate(world_line.into(), mesh_to_world, |_, tri| {
             if let Some(hit) = raycast(world_line, tri.into()) {

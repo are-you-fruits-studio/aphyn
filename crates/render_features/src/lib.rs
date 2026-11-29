@@ -25,7 +25,15 @@
 //! mesh's AABB, moved by the `GlobalTransform`, must intersect the camera frustum to be drawn into the
 //! view's passes, and a shadow map tile's light frustum to be drawn into that tile (so off-screen
 //! casters keep their shadows). Batched meshes and templates with `skip_frustum_culling` (the
-//! built-in UI ones) are never culled. Nothing is drawn without a camera: the app
+//! built-in UI ones) are never culled. `BatchedMeshComponent`s are transformed on the CPU and merged per
+//! material into vertex batches of at most [`MAX_VERTEX_COUNT_PER_BATCH`] vertices, one draw call per
+//! batch. When the material's template sets `should_use_vertex_batching` (all built-in templates do),
+//! its `MeshComponent`s join those batches too: with `aphyn_render::MeshBatchingMode::Cpu` (the default
+//! of `MeshBatchingResource`) transformed on the CPU from the mesh's RAM copy, with `Gpu` copied and
+//! transformed on the GPU from the shared mesh arena of `aphyn_render`; a mesh over that cap (or one that
+//! is not loaded) is drawn instanced instead. Changing `MeshBatchingResource::mode` converts every loaded
+//! mesh to the new mode on the next frame. Each frame also defragments at most
+//! [`MAX_DEFRAG_VERTICES_PER_FRAME`] vertices of the mesh arena (at least one mesh). Nothing is drawn without a camera: the app
 //! renders through the first [`CameraComponent`]. Lit materials are shaded by every
 //! [`StandardLightComponent`] (up to `LIGHTS_COUNT_MAX`); point and spot lights sit at their
 //! transform's position, spot and directional lights point along their local `-Y` axis. Point and spot
@@ -150,7 +158,7 @@
 //! there, blurred by roughness. The color is the view's image after opaques and the sky, before
 //! transparents, so transparents never show up in reflections, but transparent lit surfaces (water)
 //! do reflect. Opaques reflect the previous frame's image (reprojected), transparents the current
-//! one. `max_distance` is the ray's view-space length, `max_steps` the march's sample count,
+//! one. `max_distance` is the ray's view-space length, `max_steps` caps the march's iterations,
 //! `thickness` how far behind the scene a ray still hits, `depth_bias` how far behind it a ray must
 //! be to hit at all (so a ray doesn't hit the surface it starts on; raise it if surfaces reflect
 //! themselves, at the cost of missing contact reflections), surfaces rougher than `max_roughness` keep
@@ -171,6 +179,13 @@
 //!
 //! Only what's on screen reflects: off-screen and occluded content, and rays toward the camera, fall
 //! back to the environment map. A custom shader reflects through `ssr_trace` (`aphyn/ssr.wgsl`).
+//!
+//! `debug_flags` and `history_mip_levels_max` are temporary profiling switches: `debug_flags` takes
+//! `SSR_DEBUG_*` bits (0, the default path, for normal use). Besides diagnostics (skipping work, fixed
+//! fetches), they select optional speedups that trade quality: `SSR_DEBUG_HALF_DEPTH`
+//! (half-resolution depth), `SSR_DEBUG_HALF_HISTORY` (half-resolution history),
+//! and `SSR_DEBUG_HALF_TRACE` (opaques traced in a separate pass at the depth's resolution with vertex
+//! normals; with `HALF_DEPTH` a quarter of the pixels).
 //!
 //! #### Materials
 //!
@@ -292,7 +307,7 @@
 //! with the [`ScreenSpaceResource`] depth range, `CurrentRenderingResource::ambient_light` when set,
 //! else the [`AmbientLightResource`] color, else zero), and replaces [`DepthTextureResource`],
 //! [`SceneNormalsTextureResource`] and [`TransparentTargetResource`] when their size differs from the
-//! target. Its pass at [`RENDER_ORDER_PREPARE`] clears all three (depth, like the shadow atlas, to 0: depth is reversed, 1 is
+//! target. Its pass at [`RENDER_ORDER_PREPARE`] clears all three in one `clear_textures` pass (depth, like the shadow atlas, to 0: depth is reversed, 1 is
 //! near and 0 is far, so every engine shader tests with `GreaterEqual`). The uploads are queued writes that land at the next
 //! submit, which is before any draw. Lights are uploaded directional first; the uniform's
 //! `directional_lights_count` marks where the clustered (point and spot) lights start. The uniform
@@ -382,33 +397,48 @@
 //! [`SsrRenderFeature`] is registered after the globals feature (it writes the
 //! `StandardSsrUniform` of [`GlobalBindingsResource`]) and before the material feature, because its
 //! `add_passes` sets [`SsrTexturesResource`], which every material draw binds at group 0 bindings 12
-//! (depth), 13 (history) and 14 (a `Linear` sampler); binding 11 is the uniform. When
+//! (depth), 13 (history), 14 (a `Linear` sampler) and 15 (trace); binding 11 is the uniform. When
 //! [`SsrResource`] is off or missing it writes the default uniform (`is_enabled = 0`), binds 1x1
 //! fallbacks, drops every history and adds no pass. Otherwise:
 //!
 //! - it keeps one history per view target, keyed by the target texture's `GpuResourceId`: a texture
-//!   of the target's size and format with a full mip chain, plus the world-to-clip it was captured
-//!   with. A history is recreated (and marked invalid) when the target's size or format changes, and
-//!   dropped after `HISTORY_UNUSED_CALLS_MAX` `add_passes` calls without its target,
-//! - the uniform carries the settings, the history's world-to-clip as `world_to_clip_previous` and
-//!   `has_history`,
-//! - at [`RENDER_ORDER_REFLECTIONS_DEPTH`] (after the prepass) `shader_ssr_depth_copy.wgsl` copies
-//!   [`DepthTextureResource`] into the feature's own `Depth32Float` texture through `frag_depth`
-//!   (`copy_texture` refuses depth formats), because the original stays attached while the lit
-//!   passes that sample it draw,
+//!   of the target's format and size (half with `SSR_DEBUG_HALF_HISTORY`) with a mip chain capped by
+//!   `history_mip_levels_max`, plus the world-to-clip it was captured with. A history is recreated
+//!   (and marked invalid) when its size, format or level count changes, and dropped after
+//!   `HISTORY_UNUSED_CALLS_MAX` `add_passes` calls without its target,
+//! - the uniform carries the settings, the history's world-to-clip as `world_to_clip_previous`,
+//!   `has_history` and `debug_flags`,
+//! - at [`RENDER_ORDER_REFLECTIONS_DEPTH`] (after the prepass) the compute shader
+//!   `shader_ssr_depth_copy.wgsl` writes [`DepthTextureResource`] as linear view depth into level 0
+//!   of the feature's `R32Float` texture (`3e38` where nothing was drawn; with `SSR_DEBUG_HALF_DEPTH`
+//!   at half size, the nearest of each 2x2), and `shader_ssr_depth_downsample.wgsl` fills up to
+//!   `HIZ_LEVELS_MAX` levels with the nearest depth of the texels each covers (an odd size's last row
+//!   and column fold into the last texel). A storage texture, because `R32Float` can't be a blended
+//!   render target and the original depth stays attached while the lit passes that sample its copy
+//!   draw. With `SSR_DEBUG_HALF_TRACE` the same pass then dispatches `shader_ssr_trace.wgsl`, which
+//!   traces every texel of the depth texture (position rebuilt from linear depth, vertex normal from
+//!   the scene normals) and stores `ssr_trace_hit` in an `Rgba16Float` texture of the same size,
 //! - at [`RENDER_ORDER_REFLECTIONS_HISTORY`] (after the skybox, before transparents) it copies the
-//!   target into the history, generates its mips and stores the view's world-to-clip. The uniform
+//!   target into the history (or, at half size, draws `shader_ssr_history_downsample.wgsl`, one
+//!   bilinear tap per texel), generates its mips and stores the view's world-to-clip. The uniform
 //!   already uploaded still holds the previous matrix, which is what the opaque pass (run before the
 //!   copy) needs; the `TRANSPARENT` variants instead reproject with the current `world_to_clip`, since
 //!   they draw after the copy.
 //!
-//! `ssr_trace` (in `aphyn_render`) marches the ray in steps uniform on screen (perspective-correct
-//! `t`, IGN-jittered) from the fragment up to `max_distance` or the near plane, counts a hit where the
-//! ray's depth is behind the copied depth by more than `depth_bias` and less than `thickness` in view
-//! space (pixels with depth 0 never hit), refines it with 5 bisection steps, rejects hits on surfaces facing away from the ray
-//! (scene normals), and samples the history at lod `roughness * (levels - 1)`. Confidence fades with
-//! the screen edges (of both the hit and its reprojection), the ray's length, roughness toward
-//! `max_roughness` and rays facing the camera.
+//! `ssr_trace_hit` (`aphyn/ssr_march.wgsl` in `aphyn_render`) clips the ray at the near plane, projects
+//! it to the depth texture's pixels and to the screen's edge, and walks the pyramid: at each cell it
+//! compares the ray's farther view depth across the cell (pixel position and the view depth's
+//! numerator and denominator are linear on screen) with the cell's nearest depth; a ray in front of
+//! the whole cell skips it and climbs a level, otherwise it descends, and at level 0 a ray behind by
+//! more than `depth_bias` and less than `thickness` hits (one farther behind steps past the texel).
+//! `max_steps` caps the iterations, and the start is IGN-jittered by up to a pixel. The hit is
+//! refined with 5 bisection steps, rejected on surfaces facing away from the ray (scene normals) and
+//! reprojected into the history. Confidence fades with the screen edges (of both the hit and its
+//! reprojection), the ray's length and rays facing the camera. `ssr_trace` (`aphyn/ssr.wgsl`) adds the
+//! roughness fade toward `max_roughness` and the material's `reflections`, and samples the history at
+//! lod `roughness * (levels - 1)`. With `SSR_DEBUG_HALF_TRACE` the opaque variants read the trace
+//! texture instead of marching: its 4 nearest texels weighted bilinearly and by `1 / (1e-3 + |depth
+//! difference|)` against the fragment's view depth, averaging uvs by confidence.
 //!
 //! #### Material feature
 //!
@@ -416,20 +446,36 @@
 //!
 //! 1. gathers one item per mesh component of every enabled entity whose material resolves
 //!    (template handle, material, instanced mesh handle or a raw pointer to the
-//!    `BatchedMeshComponent`, `local_to_world`, visibility) and sorts them by `(template, material, instanced
-//!    before batched, mesh)`. Visibility is `in_camera` plus a `shadow_mask` bit per
+//!    `BatchedMeshComponent`, `local_to_world`, visibility) and sorts them by `(template, material, kind,
+//!    mesh)`, kind being instanced, then batched: a GPU-batched (arena) or CPU-batched (own buffers) mesh,
+//!    chosen by the mesh's storage when the template has `should_use_vertex_batching` and the mesh is loaded
+//!    and fits `MAX_VERTEX_COUNT_PER_BATCH`, or a CPU-batched `BatchedMeshComponent`. Before gathering, a
+//!    `MeshBatchingResource` mode other than the last applied one (`applied_mode`, none at first) converts
+//!    every mesh of `AssetStorageResource<StandardMesh>` with `RenderApiResource::convert_mesh`. Visibility is `in_camera` plus a `shadow_mask` bit per
 //!    `ShadowAtlasResource` view (at most `SHADOW_VIEWS_MAX` = 64, so a `u64`), tested with
 //!    `aphyn_math::Frustum`s built from `CurrentRenderingResource::world_to_clip` and each view's
 //!    `world_to_clip` (the globals feature is registered first, so the views are already laid out).
 //!    Shadow bits are only set when the template has a `Shadow` pass. Items with nothing to test
 //!    (batched, `skip_frustum_culling`, mesh or template not loaded) are visible everywhere; items
 //!    visible nowhere are dropped,
-//! 2. calls `RenderApiResource::upload_material_changes` once per material (snapshot-driven),
-//! 3. uploads the frame's geometry: per `(material, mesh)` run the camera-visible instance matrices,
+//! 2. calls `RenderApiResource::upload_material_changes` once per material (snapshot-driven), then
+//!    `RenderApiResource::defragment_meshes`, which may move meshes inside the arena,
+//! 3. resolves every arena mesh's `MeshSlot` (after the defragmentation, so the ranges are final for
+//!    the frame), then uploads the frame's geometry: per `(material, mesh)` run the camera-visible instance matrices,
 //!    then, when any item of the run casts, one compacted range per shadow view (kept in
-//!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material the CPU-transformed batched vertices (vertex
-//!    colors are taken as linear and copied as is) into one growing vertex buffer. All ranges of the frame
-//!    coexist in the buffers, so passes may run in any order,
+//!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material one
+//!    instance per batched item (read by the batch copy, not drawn), then the batched items laid out by
+//!    `layout_vertex_batches` once for the camera-visible items and, when any item casts, once per shadow
+//!    view (ranges kept in `batch_shadow_ranges`). Each source gets the next vertex and index range of the
+//!    growing batch vertex and index buffers; a new batch (an index range in `vertex_batches`) starts
+//!    whenever the next source would push the batch past `MAX_VERTEX_COUNT_PER_BATCH` vertices. A
+//!    `BatchedMeshComponent` is CPU-transformed (vertex colors taken as linear, copied as is) and written
+//!    there right away, its indices offset to the vertices' absolute position; a GPU-batched mesh adds an
+//!    `aphyn_render::BatchRequest` (arena source ranges, destination ranges, `base_vertex` = destination
+//!    vertex, its instance). The requests, sorted by destination because the cursor only grows, are
+//!    uploaded to a growing storage buffer and executed by `MeshArena::copy_batches`. The batch buffers
+//!    are capped at `MAX_MESH_BUFFER_BYTES`; sources past that are not drawn and printed once. All ranges
+//!    of the frame coexist in the buffers, so passes may run in any order,
 //! 4. builds one draw per (template pass, geometry run) whose material has GPU data for that pass;
 //!    a material whose template does not resolve or whose GPU data was never built is skipped and
 //!    printed once (tracked in `logged`),
@@ -439,7 +485,7 @@
 //!
 //! A draw binds group 0 to the globals (uniform at 0, lights at 1, shadow views at 2, shadow atlas at
 //! 3, its comparison sampler at 4, cluster grid at 5, cluster light indices at 6, scene normals at 7 except
-//! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11 and [`SsrTexturesResource`] at 12 to 14), the material's uniform buffers
+//! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11 and [`SsrTexturesResource`] at 12 to 15), the material's uniform buffers
 //! at their mapped `(group, binding)`, and every texture input resolved from
 //! `AssetStorageResource<StandardTexture>` on each draw, falling back to the input's
 //! `MaterialTextureFallback` texture of `RenderApiResource`. It draws into the view's target
@@ -449,8 +495,11 @@
 //! repeats the draw once per shadow view with no color target, the atlas as depth, the tile as
 //! viewport, that view's instance range and only that view's caster uniform at group 0 binding 0.
 //! Other passes draw the camera range; empty ranges issue no draw. The caster shader declares no
-//! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Batched draws pass a
-//! one-element identity instance buffer. The batched pointers are only dereferenced inside
+//! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Instanced draws
+//! use the mesh's own buffers, or for an arena mesh the shared vertex and index buffers of its page (both
+//! pages' buffers are cloned once per pass closure, since a loader may grow them) with the mesh's index
+//! range and its first vertex as `base_vertex`. Vertex batches (one indexed
+//! draw per batch of the view's range) pass a one-element identity instance buffer. The batched pointers are only dereferenced inside
 //! `add_passes`, while no entity can change; the item vec is cleared before returning.
 //!
 //! #### Built-ins
@@ -463,6 +512,7 @@
 //! composed with `DEPTH_NORMALS` as [`BUILTIN_SHADER_DEPTH_NORMALS`], and `aphyn_render::SKYBOX_GRADIENT_SHADER_WGSL`
 //! as [`BUILTIN_SHADER_SKYBOX_GRADIENT`] with the fullscreen desc (each once), and the opaque,
 //! non-UI templates get a pass with each, at [`RENDER_ORDER_SHADOW`] and [`RENDER_ORDER_DEPTH_PREPASS`].
+//! Every built-in template sets `should_use_vertex_batching` (not yet measured against instancing).
 //! The standard pass and [`depth_normals_template_pass`] share one input-to-binding mapping
 //! (`standard_template_pass`), so the prepass sees the same material data. It needs the `RenderApiResource`, so it runs in `Start`; asset
 //! loading must run after it so material files can reference the built-in keys. A variant whose
@@ -550,7 +600,7 @@ pub use utils::*;
 
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
-use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
+use aphyn_render::{ComputeShader, Material, MaterialTemplate, MeshBatchingResource, Shader, StandardMesh, StandardTexture};
 
 pub const SYSTEM_GROUP_RENDER: &str = "aphyn_render";
 
@@ -577,6 +627,7 @@ pub fn add_render_features_module_to(
     resources.insert(AssetStorageResource::<Shader>::new());
     resources.insert(AssetStorageResource::<ComputeShader>::new());
     resources.insert(AssetStorageResource::<StandardMesh>::new());
+    resources.insert(MeshBatchingResource::default());
     resources.insert(AssetStorageResource::<StandardTexture>::new());
     resources.insert(GizmosResource::default());
     resources.insert(GizmosFrameResource::default());

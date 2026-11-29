@@ -1,4 +1,9 @@
-use std::hash::{Hash, Hasher};
+use std::{
+    hash::{Hash, Hasher},
+    marker::PhantomData,
+    ops::{Bound, RangeBounds},
+    ptr::NonNull,
+};
 
 use aphyn_ffi::FfiVec;
 use aphyn_utils::index_version_collection::VersionIndex;
@@ -31,6 +36,58 @@ impl GpuVertexBuffer {
     pub fn size(&self) -> usize {
         self.len * self.layout.total_size
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum GpuBufferRef<'a> {
+    Vertex(&'a GpuVertexBuffer),
+    Index(&'a GpuIndexBuffer),
+    UniformStorage(&'a GpuUniformStorageBuffer),
+}
+
+impl GpuBufferRef<'_> {
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Vertex(buffer) => buffer.size(),
+            Self::Index(buffer) => buffer.size(),
+            Self::UniformStorage(buffer) => buffer.size(),
+        }
+    }
+
+    pub(crate) fn to_ffi(self) -> FfiBufferRef {
+        let id = match self {
+            Self::Vertex(buffer) => buffer.id,
+            Self::Index(buffer) => buffer.id,
+            Self::UniformStorage(buffer) => buffer.id,
+        };
+
+        FfiBufferRef { id, size: self.size() }
+    }
+}
+
+impl<'a> From<&'a GpuVertexBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuVertexBuffer) -> Self {
+        Self::Vertex(buffer)
+    }
+}
+
+impl<'a> From<&'a GpuIndexBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuIndexBuffer) -> Self {
+        Self::Index(buffer)
+    }
+}
+
+impl<'a> From<&'a GpuUniformStorageBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuUniformStorageBuffer) -> Self {
+        Self::UniformStorage(buffer)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FfiBufferRef {
+    pub(crate) id: VersionIndex,
+    pub(crate) size: usize,
 }
 
 #[repr(C)]
@@ -222,6 +279,88 @@ impl GpuVertexBufferLayout {
             },
             attributes,
         }
+    }
+}
+
+#[repr(C)]
+pub struct GpuBufferWriter<'a> {
+    ptr: NonNull<u8>,
+    len: usize,
+    _phantom: PhantomData<&'a mut [u8]>,
+}
+
+unsafe impl Send for GpuBufferWriter<'_> {}
+
+impl<'a> GpuBufferWriter<'a> {
+    // safety: `ptr` must be valid for writes of `len` bytes for `'a` and not accessed elsewhere meanwhile
+    pub(crate) unsafe fn from_raw(ptr: NonNull<u8>, len: usize) -> Self {
+        Self {
+            ptr,
+            len,
+            _phantom: PhantomData,
+        }
+    }
+
+    pub fn from_mut(bytes: &'a mut [u8]) -> Self {
+        let len = bytes.len();
+        unsafe { Self::from_raw(NonNull::from(bytes).cast(), len) }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn copy_from_slice(&mut self, src: &[u8]) {
+        assert_eq!(src.len(), self.len, "source slice length does not match the writer length");
+
+        self.write_at(0, src);
+    }
+
+    pub fn write_at(&mut self, offset: usize, src: &[u8]) {
+        assert!(
+            offset.checked_add(src.len()).is_some_and(|end| end <= self.len),
+            "write of {} bytes at {offset} is out of bounds of {} bytes",
+            src.len(),
+            self.len
+        );
+
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.as_ptr().add(offset), src.len()) };
+    }
+
+    pub fn fill(&mut self, value: u8) {
+        unsafe { std::ptr::write_bytes(self.ptr.as_ptr(), value, self.len) };
+    }
+
+    pub fn slice(&mut self, range: impl RangeBounds<usize>) -> GpuBufferWriter<'_> {
+        let start = match range.start_bound() {
+            Bound::Included(&start) => start,
+            Bound::Excluded(&start) => start.checked_add(1).expect("range start overflows"),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&end) => end.checked_add(1).expect("range end overflows"),
+            Bound::Excluded(&end) => end,
+            Bound::Unbounded => self.len,
+        };
+        assert!(
+            start <= end && end <= self.len,
+            "range {start}..{end} is out of bounds of {} bytes",
+            self.len
+        );
+
+        unsafe { GpuBufferWriter::from_raw(self.ptr.add(start), end - start) }
+    }
+
+    pub fn chunks_exact(&mut self, chunk_size: usize) -> impl Iterator<Item = GpuBufferWriter<'_>> {
+        assert!(chunk_size != 0, "chunk size must be non-zero");
+
+        let ptr = self.ptr;
+        // chunks are disjoint, so they may live at the same time
+        (0..self.len / chunk_size).map(move |i| unsafe { GpuBufferWriter::from_raw(ptr.add(i * chunk_size), chunk_size) })
     }
 }
 

@@ -1,5 +1,5 @@
 use aphyn_ecs::Resource;
-use aphyn_math::{Mat3, Mat4, Vec3};
+use aphyn_math::{Mat3x3, Mat4x3, Mat4x4, Vec3};
 use aphyn_reflection::*;
 use aphyn_render_core::GpuTextureFormat;
 use aphyn_serialization::*;
@@ -42,7 +42,7 @@ impl Default for CameraProjection {
 }
 
 impl Camera {
-    pub fn projection_matrix(&self, aspect: f32) -> Mat4<f32> {
+    pub fn projection_matrix(&self, aspect: f32) -> Mat4x4<f32> {
         match self.projection {
             CameraProjection::Perspective { fov } => aphyn_math::perspective_proj_matrix(fov, self.near, self.far, aspect),
             CameraProjection::Orthographic { height } => aphyn_math::orthographic_proj_matrix(height, self.near, self.far, aspect),
@@ -54,7 +54,7 @@ impl Camera {
 #[derive(Resource)]
 pub struct CurrentRenderingResource {
     pub camera_position: Vec3<f32>,
-    pub camera_scale_rotation: Mat3<f32>,
+    pub camera_scale_rotation: Mat3x3<f32>,
     pub camera: Camera,
     pub light: Option<StandardLight>,
     pub ambient_light: Option<Vec3<f32>>,
@@ -66,18 +66,18 @@ impl CurrentRenderingResource {
         self.target.size()
     }
 
-    pub fn world_to_clip(&self) -> Mat4<f32> {
-        self.view_to_clip() * self.world_to_view()
+    pub fn world_to_clip(&self) -> Mat4x4<f32> {
+        self.view_to_clip() * self.world_to_view().into_4x4()
     }
 
-    pub fn world_to_view(&self) -> Mat4<f32> {
+    pub fn world_to_view(&self) -> Mat4x3<f32> {
         self.camera_scale_rotation
-            .into_4x4_with_offset(self.camera_position)
+            .into_4x3_with_offset(self.camera_position)
             .inverse()
             .unwrap()
     }
 
-    pub fn view_to_clip(&self) -> Mat4<f32> {
+    pub fn view_to_clip(&self) -> Mat4x4<f32> {
         let [width, height] = self.target_size();
         let aspect = width as f32 / height as f32;
 

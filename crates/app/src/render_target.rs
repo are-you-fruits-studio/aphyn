@@ -1,6 +1,5 @@
 use aphyn_render::{
     FilterMode, RenderApiResource, StandardTexture, StandardTextureAssetMetadata, StandardTextureFormat, WgslComposer,
-    clear_color_target,
 };
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuCullMode, GpuPassOps, GpuPrimitiveTopology, GpuRenderPass, GpuSampler, GpuShader, GpuShaderDesc,
@@ -54,10 +53,6 @@ impl RenderTarget {
 
     pub fn size(&self) -> [u32; 2] {
         self.texture.size()
-    }
-
-    pub fn clear(&self, render_api: &RenderApiResource) {
-        clear_color_target(render_api, Some("clear render target"), &self.texture, [0.0; 4]);
     }
 
     pub fn render_to_surface(&self, render_api: &RenderApiResource) {

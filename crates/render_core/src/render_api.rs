@@ -15,9 +15,7 @@ use std::{
     },
 };
 
-use aphyn_ffi::{
-    FfiArc, FfiDroppable, FfiFnMutMut, FfiOption, FfiSliceMut, FfiSliceRef, FfiStaticRef, FfiStrSliceRef, FfiString, FfiVec,
-};
+use aphyn_ffi::{FfiArc, FfiDroppable, FfiFnMutMut, FfiOption, FfiSliceRef, FfiStaticRef, FfiStrSliceRef, FfiString, FfiVec};
 use aphyn_reflection::*;
 use aphyn_serialization::*;
 use aphyn_utils::index_version_collection::VersionIndex;
@@ -29,7 +27,10 @@ use wgpu::{
 use crate::{
     BufferResource, ComputeShaderResource, RenderApiCache, RenderApiResources, RenderApiState, SamplerResource, ShaderResource,
     TextureResource,
-    buffers::{GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer, GpuVertexBufferLayout, GpuVertexBufferLayoutEntryTy},
+    buffers::{
+        FfiBufferRef, GpuBufferRef, GpuBufferWriter, GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer,
+        GpuVertexBufferLayout, GpuVertexBufferLayoutEntryTy,
+    },
     compute_pipeline_name,
 };
 
@@ -296,6 +297,12 @@ struct RenderSurface {
     config: wgpu::SurfaceConfiguration,
     size: [usize; 2],
     present_modes: Vec<wgpu::PresentMode>,
+}
+
+impl RenderSurface {
+    fn configure(&self, device: &wgpu::Device) {
+        self.surface.configure(device, &self.config);
+    }
 }
 
 struct SurfaceDrawTarget<'a> {
@@ -736,18 +743,49 @@ fn unsupported_binding<T>(binding: &naga::ResourceBinding) -> Option<T> {
     None
 }
 
-fn create_instance() -> wgpu::Instance {
-    wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY.with_env(),
-        ..Default::default()
-    })
+fn create_instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+    let mut desc = match display {
+        Some(display) => wgpu::InstanceDescriptor::new_with_display_handle(display),
+        None => wgpu::InstanceDescriptor::new_without_display_handle(),
+    };
+    desc.backends = wgpu::Backends::PRIMARY.with_env();
+
+    wgpu::Instance::new(desc)
+}
+
+// `WgpuHasDisplayHandle` needs `Debug`, which the window type is not required to implement
+struct SharedWindow<W>(Arc<W>);
+
+impl<W> Clone for SharedWindow<W> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<W> std::fmt::Debug for SharedWindow<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedWindow")
+    }
+}
+
+impl<W: HasWindowHandle> HasWindowHandle for SharedWindow<W> {
+    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+        self.0.window_handle()
+    }
+}
+
+impl<W: HasDisplayHandle> HasDisplayHandle for SharedWindow<W> {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        self.0.display_handle()
+    }
 }
 
 fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> Option<wgpu::Adapter> {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: wgpu::PowerPreference::from_env().unwrap_or_else(|| wgpu::PowerPreference::HighPerformance),
         compatible_surface: surface,
         force_fallback_adapter: false,
+        apply_limit_buckets: false,
     }));
 
     match adapter {
@@ -759,11 +797,19 @@ fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -
     }
 }
 
+const PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE: u32 = 6;
+
 fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)> {
+    let mut required_limits = wgpu::Limits::default();
+
+    if adapter.limits().max_storage_textures_per_shader_stage >= PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE {
+        required_limits.max_storage_textures_per_shader_stage = PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE;
+    }
+
     let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         // without it, sampling an `R32Float` texture fails validation
         required_features: adapter.features() & wgpu::Features::FLOAT32_FILTERABLE,
-        required_limits: wgpu::Limits::default(),
+        required_limits,
         label: None,
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
@@ -783,7 +829,7 @@ struct RenderApiInner {
     queue: wgpu::Queue,
     // lock order: surface, then state
     surface: Option<Mutex<RenderSurface>>,
-    // error scopes are one stack per device, so a scope must only be open while this is locked
+    // held only for lookups and cache updates, never while encoding or waiting for the GPU
     state: Arc<Mutex<RenderApiState>>,
 }
 
@@ -791,7 +837,8 @@ impl RenderApiInner {
     fn new(window: impl HasWindowHandle + HasDisplayHandle + Send + Sync + 'static, size: [usize; 2]) -> Option<Self> {
         let size = size.map(|x| x.max(1));
 
-        let instance = create_instance();
+        let window = SharedWindow(Arc::new(window));
+        let instance = create_instance(Some(Box::new(window.clone())));
 
         let surface = match instance.create_surface(window) {
             Ok(surface) => surface,
@@ -823,6 +870,7 @@ impl RenderApiInner {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: size[0] as u32,
             height: size[1] as u32,
             // always supported; `set_vsync` picks another one
@@ -849,7 +897,7 @@ impl RenderApiInner {
 
     #[cfg(test)]
     fn new_headless() -> Option<Self> {
-        let adapter = request_adapter(&create_instance(), None)?;
+        let adapter = request_adapter(&create_instance(None), None)?;
         let (device, queue) = request_device(&adapter)?;
 
         Some(Self {
@@ -862,6 +910,14 @@ impl RenderApiInner {
 
     fn surface_size(&self) -> [usize; 2] {
         self.surface.as_ref().map_or([0, 0], |surface| surface.lock().unwrap().size)
+    }
+
+    fn limits(&self) -> GpuLimits {
+        let limits = self.device.limits();
+
+        GpuLimits {
+            max_storage_textures_per_shader_stage: limits.max_storage_textures_per_shader_stage as usize,
+        }
     }
 
     fn resize_surface(&self, size: [usize; 2]) {
@@ -879,7 +935,7 @@ impl RenderApiInner {
         surface.config.width = size[0] as u32;
         surface.config.height = size[1] as u32;
 
-        surface.surface.configure(&self.device, &surface.config);
+        surface.configure(&self.device);
     }
 
     fn set_vsync(&self, is_vsync: bool) {
@@ -902,7 +958,7 @@ impl RenderApiInner {
         }
 
         surface.config.present_mode = present_mode;
-        surface.surface.configure(&self.device, &surface.config);
+        surface.configure(&self.device);
     }
 
     fn create_guard(&self, key: ResourceKey) -> SharedResourceGuard {
@@ -1051,7 +1107,7 @@ impl RenderApiInner {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu_filter,
             min_filter: wgpu_filter,
-            mipmap_filter: wgpu_filter,
+            mipmap_filter: filter.to_wgpu_mipmap(),
             compare: compare.map(GpuCompareFunction::to_wgpu),
             ..Default::default()
         });
@@ -1074,21 +1130,19 @@ impl RenderApiInner {
         let vertex_attributes = reflect_vertex_attributes(&parsed_module)?;
         check_stage_interface(&parsed_module)?;
 
-        let mut state = self.state.lock().unwrap();
-
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label.unwrap_or("aphyn shader")),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
         });
 
-        if let Some(err) = pollster::block_on(self.device.pop_error_scope()) {
+        if let Some(err) = pollster::block_on(scope.pop()) {
             println!("failed to create shader: {err}");
             return None;
         }
 
-        let id = state.resources.shaders.insert(ShaderResource::new(
+        let id = self.state.lock().unwrap().resources.shaders.insert(ShaderResource::new(
             label.map(str::to_owned),
             module,
             desc,
@@ -1109,16 +1163,18 @@ impl RenderApiInner {
         let workgroup_size = reflect_workgroup_size(&parsed_module)?;
         let layout_keys = layout_keys(&bind_group_layouts);
 
-        let mut state = self.state.lock().unwrap();
-        let RenderApiState { cache, resources } = &mut *state;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
 
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-
+        let pipeline_layout = self
+            .state
+            .lock()
+            .unwrap()
+            .cache
+            .get_or_create_pipeline_layout(&self.device, &layout_keys);
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label.unwrap_or("aphyn compute shader")),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
         });
-        let pipeline_layout = cache.get_or_create_pipeline_layout(&self.device, &layout_keys);
         let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(&compute_pipeline_name(label)),
             layout: Some(&pipeline_layout),
@@ -1128,12 +1184,16 @@ impl RenderApiInner {
             cache: None,
         });
 
-        if let Some(err) = pollster::block_on(self.device.pop_error_scope()) {
+        if let Some(err) = pollster::block_on(scope.pop()) {
             println!("failed to create compute shader: {err}");
             return None;
         }
 
-        let id = resources
+        let id = self
+            .state
+            .lock()
+            .unwrap()
+            .resources
             .compute_shaders
             .insert(ComputeShaderResource::new(pipeline, layout_keys));
 
@@ -1151,14 +1211,19 @@ impl RenderApiInner {
         buffer_size: usize,
         offset: usize,
         mut size: usize,
-        writer: impl FnOnce(&mut [u8]),
+        writer: impl FnOnce(GpuBufferWriter),
     ) -> bool {
-        let state = self.state.lock().unwrap();
-
-        let Some(buffer_resource) = state.resources.buffers.get(id) else {
+        let Some(buffer) = self
+            .state
+            .lock()
+            .unwrap()
+            .resources
+            .buffers
+            .get(id)
+            .map(|resource| resource.buffer.clone())
+        else {
             return false;
         };
-        let buffer = buffer_resource.buffer.clone();
 
         if offset >= buffer_size {
             return false;
@@ -1180,18 +1245,16 @@ impl RenderApiInner {
             return false;
         };
 
-        // the writer may call back into the API
-        drop(state);
-
-        writer(&mut buffer_view);
+        let mut view = buffer_view.slice(..);
+        let len = view.len();
+        // the writer only writes through it, which is what `WriteOnly` permits
+        writer(unsafe { GpuBufferWriter::from_raw(view.as_raw_element_ptr(), len) });
 
         true
     }
 
     fn write_texture(&self, texture: &GpuTexture, mip_level: usize, data: &[u8]) -> bool {
-        let state = self.state.lock().unwrap();
-
-        let Some(texture) = state.resources.textures.get(texture.id) else {
+        let Some(texture) = self.state.lock().unwrap().resources.textures.get(texture.id).cloned() else {
             return false;
         };
 
@@ -1239,78 +1302,107 @@ impl RenderApiInner {
         })
     }
 
-    fn clear_color_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, color: [f32; 4]) -> bool {
-        if texture.format == GpuTextureFormat::Depth32Float {
+    fn clear_textures(&self, label: Option<&str>, colors: &[GpuClearColor], depth: Option<&GpuClearDepth>) -> bool {
+        if colors.len() > MAX_CLEAR_COLORS || (colors.is_empty() && depth.is_none()) {
             return false;
         }
 
-        self.clear_texture_resource(texture, mip_level, |encoder, view| {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label.unwrap_or("aphyn clear pass")),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        let is_depth_valid = depth.is_none_or(|depth| depth.texture.format == GpuTextureFormat::Depth32Float);
+        if !is_depth_valid
+            || colors
+                .iter()
+                .any(|color| color.texture.format == GpuTextureFormat::Depth32Float)
+        {
+            return false;
+        }
+
+        let mip_size = |texture: &GpuTexture, mip_level: usize| texture.size.map(|x| (x >> mip_level).max(1));
+        let mut sizes = colors
+            .iter()
+            .map(|color| mip_size(color.texture, color.mip_level))
+            .chain(depth.map(|depth| mip_size(depth.texture, depth.mip_level)));
+        let first_size = sizes.next();
+        if sizes.any(|size| Some(size) != first_size) {
+            return false;
+        }
+
+        let Self { device, queue, .. } = self;
+
+        let (color_views, depth_view) = {
+            let state = self.state.lock().unwrap();
+
+            let view = |texture: &GpuTexture, mip_level: usize| {
+                state
+                    .resources
+                    .textures
+                    .get(texture.id)
+                    .and_then(|texture| texture.mip_views().get(mip_level))
+                    .cloned()
+            };
+
+            let Some(color_views) = colors
+                .iter()
+                .map(|color| view(color.texture, color.mip_level))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+
+            let depth_view = match depth {
+                Some(depth) => match view(depth.texture, depth.mip_level) {
+                    Some(view) => Some(view),
+                    None => return false,
+                },
+                None => None,
+            };
+
+            (color_views, depth_view)
+        };
+
+        let color_attachments = colors
+            .iter()
+            .zip(&color_views)
+            .map(|(color, view)| {
+                Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: GpuPassOps::Clear(color).to_wgpu(),
+                        load: GpuPassOps::Clear(color.color).to_wgpu(),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
-                })],
-                ..Default::default()
-            });
-        })
-    }
+                })
+            })
+            .collect::<Vec<_>>();
 
-    fn clear_depth_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, depth: f32) -> bool {
-        if texture.format != GpuTextureFormat::Depth32Float {
-            return false;
-        }
-
-        self.clear_texture_resource(texture, mip_level, |encoder, view| {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label.unwrap_or("aphyn clear pass")),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: GpuPassOps::Clear(depth).to_wgpu(),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+        let depth_stencil_attachment = depth
+            .zip(depth_view.as_ref())
+            .map(|(depth, view)| wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: GpuPassOps::Clear(depth.depth).to_wgpu(),
+                    store: wgpu::StoreOp::Store,
                 }),
-                ..Default::default()
+                stencil_ops: None,
             });
-        })
-    }
 
-    fn clear_texture_resource(
-        &self,
-        texture: &GpuTexture,
-        mip_level: usize,
-        begin_pass: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
-    ) -> bool {
-        let Self { device, queue, .. } = self;
-
-        let state = self.state.lock().unwrap();
-
-        let Some(texture) = state.resources.textures.get(texture.id) else {
-            return false;
-        };
-        let Some(view) = texture.mip_views().get(mip_level) else {
-            return false;
-        };
-
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("aphyn clear encoder"),
         });
 
-        begin_pass(&mut encoder, view);
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label.unwrap_or("aphyn clear pass")),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment,
+            ..Default::default()
+        });
 
         queue.submit([encoder.finish()]);
 
-        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
-            println!("failed to clear texture: {err}");
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            println!("failed to clear textures: {err}");
             return false;
         }
 
@@ -1322,9 +1414,12 @@ impl RenderApiInner {
             return false;
         }
 
-        let state = self.state.lock().unwrap();
-
-        let (Some(src), Some(dst)) = (state.resources.textures.get(src.id), state.resources.textures.get(dst.id)) else {
+        let (src, dst) = {
+            let state = self.state.lock().unwrap();
+            let textures = &state.resources.textures;
+            (textures.get(src.id).cloned(), textures.get(dst.id).cloned())
+        };
+        let (Some(src), Some(dst)) = (src, dst) else {
             return false;
         };
 
@@ -1358,9 +1453,7 @@ impl RenderApiInner {
     }
 
     fn read_buffer(&self, id: VersionIndex, size: usize) -> Option<Vec<u8>> {
-        let state = self.state.lock().unwrap();
-
-        let source = state.resources.buffers.get(id)?.buffer.clone();
+        let source = self.state.lock().unwrap().resources.buffers.get(id)?.buffer.clone();
         let size = (size as u64).min(source.size());
 
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1376,9 +1469,6 @@ impl RenderApiInner {
         encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, size);
         self.queue.submit([encoder.finish()]);
 
-        // waiting for the GPU doesn't need the state
-        drop(state);
-
         let (sender, receiver) = std::sync::mpsc::channel();
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |result| _ = sender.send(result));
@@ -1393,16 +1483,20 @@ impl RenderApiInner {
             return None;
         }
 
-        let data = slice.get_mapped_range().to_vec();
+        let data = match slice.get_mapped_range() {
+            Ok(view) => view.to_vec(),
+            Err(err) => {
+                println!("failed to read buffer: {err}");
+                return None;
+            }
+        };
         buffer.unmap();
 
         Some(data)
     }
 
     fn read_texture(&self, texture: &GpuTexture, mip_level: usize) -> Option<Vec<u8>> {
-        let state = self.state.lock().unwrap();
-
-        let texture = state.resources.textures.get(texture.id)?;
+        let texture = self.state.lock().unwrap().resources.textures.get(texture.id)?.clone();
 
         if texture.format() == GpuTextureFormat::Depth32Float || mip_level >= texture.mip_level_count() {
             return None;
@@ -1447,9 +1541,6 @@ impl RenderApiInner {
 
         self.queue.submit([encoder.finish()]);
 
-        // waiting for the GPU doesn't need the state
-        drop(state);
-
         let (sender, receiver) = std::sync::mpsc::channel();
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |result| _ = sender.send(result));
@@ -1464,10 +1555,18 @@ impl RenderApiInner {
             return None;
         }
 
+        let mapped = match slice.get_mapped_range() {
+            Ok(view) => view,
+            Err(err) => {
+                println!("failed to read texture: {err}");
+                return None;
+            }
+        };
         let mut data = Vec::with_capacity(row_size * height);
-        for row in slice.get_mapped_range().chunks(padded_row_size) {
+        for row in mapped.chunks(padded_row_size) {
             data.extend_from_slice(&row[..row_size]);
         }
+        drop(mapped);
         buffer.unmap();
 
         Some(data)
@@ -1493,8 +1592,16 @@ impl RenderApiInner {
 
         let format = surface.config.format;
 
-        let Ok(frame) = surface.surface.get_current_texture() else {
-            return false;
+        let (frame, is_suboptimal) = match surface.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                surface.configure(&self.device);
+                return false;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => return false,
         };
 
         let view = frame.texture.create_view(&Default::default());
@@ -1509,8 +1616,15 @@ impl RenderApiInner {
             render_pass.draw(to_u32_range(vertices), to_u32_range(instances));
         });
 
+        drop(view);
         if is_drawn {
-            frame.present();
+            self.queue.present(frame);
+        } else {
+            drop(frame);
+        }
+
+        if is_suboptimal {
+            surface.configure(&self.device);
         }
 
         is_drawn
@@ -1521,11 +1635,46 @@ impl RenderApiInner {
         pass: FfiRenderPass,
         index_buffer: &GpuIndexBuffer,
         indices: Range<usize>,
+        base_vertex: i32,
         instances: Range<usize>,
     ) -> bool {
         self.encode_pass(pass, Some(index_buffer), None, |render_pass| {
-            render_pass.draw_indexed(to_u32_range(indices), 0, to_u32_range(instances));
+            render_pass.draw_indexed(to_u32_range(indices), base_vertex, to_u32_range(instances));
         })
+    }
+
+    fn copy_buffer(&self, src: FfiBufferRef, src_offset: usize, dst: FfiBufferRef, dst_offset: usize, size: usize) -> bool {
+        if src.id == dst.id || [src_offset, dst_offset, size].iter().any(|x| x % 4 != 0) {
+            return false;
+        }
+        if src_offset.checked_add(size).is_none_or(|end| end > src.size)
+            || dst_offset.checked_add(size).is_none_or(|end| end > dst.size)
+        {
+            return false;
+        }
+        if size == 0 {
+            return true;
+        }
+
+        let (src, dst) = {
+            let state = self.state.lock().unwrap();
+            let buffers = &state.resources.buffers;
+            (
+                buffers.get(src.id).map(|resource| resource.buffer.clone()),
+                buffers.get(dst.id).map(|resource| resource.buffer.clone()),
+            )
+        };
+        let (Some(src), Some(dst)) = (src, dst) else {
+            return false;
+        };
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("aphyn buffer copy encoder"),
+        });
+        encoder.copy_buffer_to_buffer(&src, src_offset as u64, &dst, dst_offset as u64, size as u64);
+        self.queue.submit([encoder.finish()]);
+
+        true
     }
 
     // todo: indirect draws
@@ -1542,25 +1691,29 @@ impl RenderApiInner {
         } = pass;
         let [x, y, z] = workgroups.0.map(|count| count as u32);
 
-        let mut state = self.state.lock().unwrap();
-        let RenderApiState { cache, resources } = &mut *state;
+        let (pipeline, bind_groups) = {
+            let mut state = self.state.lock().unwrap();
+            let RenderApiState { cache, resources } = &mut *state;
 
-        let Some(shader) = resources.compute_shaders.get(shader_handle.id) else {
-            return false;
+            let Some(shader) = resources.compute_shaders.get(shader_handle.id) else {
+                return false;
+            };
+
+            let Some(bind_groups) = Self::resolve_bind_groups(
+                device,
+                cache,
+                resources,
+                shader.layout_keys(),
+                bind_group_entries.into_slice(),
+                bind_group_count,
+            ) else {
+                return false;
+            };
+
+            (shader.pipeline().clone(), bind_groups)
         };
 
-        let Some(bind_groups) = Self::resolve_bind_groups(
-            device,
-            cache,
-            resources,
-            shader.layout_keys(),
-            bind_group_entries.into_slice(),
-            bind_group_count,
-        ) else {
-            return false;
-        };
-
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("aphyn compute encoder"),
@@ -1572,7 +1725,7 @@ impl RenderApiInner {
                 timestamp_writes: None,
             });
 
-            compute_pass.set_pipeline(shader.pipeline());
+            compute_pass.set_pipeline(&pipeline);
             for (i, bind_group) in bind_groups.iter().enumerate() {
                 compute_pass.set_bind_group(i as u32, bind_group, &[]);
             }
@@ -1581,7 +1734,7 @@ impl RenderApiInner {
 
         queue.submit([encoder.finish()]);
 
-        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+        if let Some(err) = pollster::block_on(scope.pop()) {
             println!("failed to dispatch: {err}");
             return false;
         }
@@ -1666,88 +1819,93 @@ impl RenderApiInner {
             return false;
         }
 
-        let mut state = self.state.lock().unwrap();
-        let RenderApiState { cache, resources } = &mut *state;
+        let (pipeline, bind_groups, target, depth, vertex_buffers, index_buffer) = {
+            let mut state = self.state.lock().unwrap();
+            let RenderApiState { cache, resources } = &mut *state;
 
-        let Some(shader) = resources.shaders.get(shader_handle.id) else {
-            return false;
-        };
+            let Some(shader) = resources.shaders.get(shader_handle.id) else {
+                return false;
+            };
 
-        let vertex_layouts = pass_vertex_buffers.iter().map(|buffer| buffer.layout()).collect::<Vec<_>>();
+            let vertex_layouts = pass_vertex_buffers.iter().map(|buffer| buffer.layout()).collect::<Vec<_>>();
 
-        if !vertex_layouts_satisfy_attributes(&shader.vertex_attributes(), &vertex_layouts) {
-            return false;
-        }
-
-        let Some(bind_groups) = Self::resolve_bind_groups(
-            device,
-            cache,
-            resources,
-            shader.layout_keys(),
-            bind_group_entries,
-            bind_group_count,
-        ) else {
-            return false;
-        };
-
-        let target = match (surface_target, pass_target) {
-            (Some(_), Some(_)) => return false,
-            (Some(surface), None) => Some((surface.view, surface.format, surface.ops)),
-            (None, None) => None,
-            (None, Some(target)) => {
-                let Some(texture) = resources.textures.get(target.view.id) else {
-                    return false;
-                };
-                let Some(view) = texture.mip_views().get(target.mip_level) else {
-                    return false;
-                };
-
-                Some((view, texture.format().to_wgpu(), target.ops))
+            if !vertex_layouts_satisfy_attributes(&shader.vertex_attributes(), &vertex_layouts) {
+                return false;
             }
-        };
-        let depth = match pass_depth {
-            None => None,
-            Some(depth) => {
-                let Some(texture) = resources.textures.get(depth.view.id) else {
-                    return false;
-                };
-                let Some(view) = texture.mip_views().get(depth.mip_level) else {
-                    return false;
-                };
 
-                Some((view, texture.format(), depth.ops))
-            }
-        };
+            let Some(bind_groups) = Self::resolve_bind_groups(
+                device,
+                cache,
+                resources,
+                shader.layout_keys(),
+                bind_group_entries,
+                bind_group_count,
+            ) else {
+                return false;
+            };
 
-        let pipeline_key = PipelineKey {
-            shader: shader_handle.id,
-            target: target.map(|(_, format, _)| format),
-            depth: depth.map(|(_, format, _)| format),
-            // todo: avoid cloning the layouts into the key on every draw
-            vertex_buffers: vertex_layouts.iter().map(|&layout| layout.clone()).collect(),
-        };
+            let target = match (surface_target, pass_target) {
+                (Some(_), Some(_)) => return false,
+                (Some(surface), None) => Some((surface.view.clone(), surface.format, surface.ops)),
+                (None, None) => None,
+                (None, Some(target)) => {
+                    let Some(texture) = resources.textures.get(target.view.id) else {
+                        return false;
+                    };
+                    let Some(view) = texture.mip_views().get(target.mip_level) else {
+                        return false;
+                    };
 
-        let Some(pipeline) = cache.get_or_create_pipeline(device, resources, pipeline_key) else {
-            return false;
-        };
+                    Some((view.clone(), texture.format().to_wgpu(), target.ops))
+                }
+            };
+            let depth = match pass_depth {
+                None => None,
+                Some(depth) => {
+                    let Some(texture) = resources.textures.get(depth.view.id) else {
+                        return false;
+                    };
+                    let Some(view) = texture.mip_views().get(depth.mip_level) else {
+                        return false;
+                    };
 
-        let Some(vertex_buffers) = pass_vertex_buffers
-            .iter()
-            .map(|buffer| resources.buffers.get(buffer.id))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return false;
-        };
-        let index_buffer = match index_buffer {
-            None => None,
-            Some(buffer) => match resources.buffers.get(buffer.id) {
-                Some(buffer_resource) => Some(buffer_resource),
-                None => return false,
-            },
+                    Some((view.clone(), texture.format(), depth.ops))
+                }
+            };
+
+            let pipeline_key = PipelineKey {
+                shader: shader_handle.id,
+                target: target.as_ref().map(|&(_, format, _)| format),
+                depth: depth.as_ref().map(|&(_, format, _)| format),
+                // todo: avoid cloning the layouts into the key on every draw
+                vertex_buffers: vertex_layouts.iter().map(|&layout| layout.clone()).collect(),
+            };
+
+            let Some(pipeline) = cache.get_or_create_pipeline(device, resources, pipeline_key) else {
+                return false;
+            };
+
+            let Some(vertex_buffers) = pass_vertex_buffers
+                .iter()
+                .map(|buffer| resources.buffers.get(buffer.id).map(|resource| resource.buffer.clone()))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+            let index_buffer = match index_buffer {
+                None => None,
+                Some(buffer) => match resources.buffers.get(buffer.id) {
+                    Some(buffer_resource) => Some(buffer_resource.buffer.clone()),
+                    None => return false,
+                },
+            };
+
+            (pipeline, bind_groups, target, depth, vertex_buffers, index_buffer)
         };
 
         let color_attachments = target
-            .map(|(view, _, ops)| wgpu::RenderPassColorAttachment {
+            .as_ref()
+            .map(|&(ref view, _, ops)| wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -1759,16 +1917,18 @@ impl RenderApiInner {
             .into_iter()
             .map(Some)
             .collect::<Vec<_>>();
-        let depth_stencil_attachment = depth.map(|(view, _, ops)| wgpu::RenderPassDepthStencilAttachment {
-            view,
-            depth_ops: Some(wgpu::Operations {
-                load: ops.to_wgpu(),
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        });
+        let depth_stencil_attachment = depth
+            .as_ref()
+            .map(|&(ref view, _, ops)| wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: ops.to_wgpu(),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            });
 
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         // todo: batch draws into a frame encoder instead of submitting per draw
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1788,10 +1948,10 @@ impl RenderApiInner {
                 render_pass.set_bind_group(i as u32, bind_group, &[]);
             }
             for (i, buffer) in vertex_buffers.iter().enumerate() {
-                render_pass.set_vertex_buffer(i as u32, buffer.buffer.slice(..));
+                render_pass.set_vertex_buffer(i as u32, buffer.slice(..));
             }
             if let Some(buffer) = index_buffer {
-                render_pass.set_index_buffer(buffer.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                render_pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
             if let Some(viewport) = viewport {
                 render_pass.set_viewport(
@@ -1817,7 +1977,7 @@ impl RenderApiInner {
 
         queue.submit([encoder.finish()]);
 
-        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+        if let Some(err) = pollster::block_on(scope.pop()) {
             println!("failed to draw: {err}");
             return false;
         }
@@ -1926,6 +2086,7 @@ impl FfiBinding<'_> {
 #[repr(C)]
 struct RenderApiVTable {
     surface_size_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> FfiArray<usize, 2>,
+    limits_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> GpuLimits,
     resize_surface_fn: unsafe extern "C-unwind" fn(this: *const c_void, size: FfiArray<usize, 2>),
     set_vsync_fn: unsafe extern "C-unwind" fn(this: *const c_void, is_vsync: bool),
     create_vertex_buffer_fn: unsafe extern "C-unwind" fn(
@@ -1971,7 +2132,7 @@ struct RenderApiVTable {
         buffer_size: usize,
         offset: usize,
         size: usize,
-        writer: FfiFnMutMut<'_, FfiSliceMut<'static, u8>, ()>,
+        writer: FfiFnMutMut<'_, GpuBufferWriter<'static>, ()>,
     ) -> bool,
     write_texture_fn:
         unsafe extern "C-unwind" fn(this: *const c_void, texture: &GpuTexture, mip_level: usize, data: FfiSliceRef<'_, u8>) -> bool,
@@ -1982,7 +2143,16 @@ struct RenderApiVTable {
         pass: FfiRenderPass<'_>,
         index_buffer: &GpuIndexBuffer,
         indices: FfiRange,
+        base_vertex: i32,
         instances: FfiRange,
+    ) -> bool,
+    copy_buffer_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        src: FfiBufferRef,
+        src_offset: usize,
+        dst: FfiBufferRef,
+        dst_offset: usize,
+        size: usize,
     ) -> bool,
     draw_to_surface_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
@@ -1992,19 +2162,11 @@ struct RenderApiVTable {
         instances: FfiRange,
     ) -> bool,
     dispatch_fn: unsafe extern "C-unwind" fn(this: *const c_void, pass: FfiComputePass<'_>) -> bool,
-    clear_color_texture_fn: unsafe extern "C-unwind" fn(
+    clear_textures_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
         label: FfiOption<FfiStrSliceRef<'_>>,
-        texture: &GpuTexture,
-        mip_level: usize,
-        color: FfiArray<f32, 4>,
-    ) -> bool,
-    clear_depth_texture_fn: unsafe extern "C-unwind" fn(
-        this: *const c_void,
-        label: FfiOption<FfiStrSliceRef<'_>>,
-        texture: &GpuTexture,
-        mip_level: usize,
-        depth: f32,
+        colors: FfiSliceRef<'_, GpuClearColor<'_>>,
+        depth: Option<&GpuClearDepth<'_>>,
     ) -> bool,
     copy_texture_fn: unsafe extern "C-unwind" fn(this: *const c_void, src: &GpuTexture, dst: &GpuTexture) -> bool,
     read_texture_fn:
@@ -2054,6 +2216,9 @@ impl RenderApi {
     fn from_inner(inner: RenderApiInner) -> Self {
         unsafe extern "C-unwind" fn ffi_surface_size(this: *const c_void) -> FfiArray<usize, 2> {
             FfiArray(unsafe { inner_ref(this) }.surface_size())
+        }
+        unsafe extern "C-unwind" fn ffi_limits(this: *const c_void) -> GpuLimits {
+            unsafe { inner_ref(this) }.limits()
         }
         unsafe extern "C-unwind" fn ffi_resize_surface(this: *const c_void, size: FfiArray<usize, 2>) {
             unsafe { inner_ref(this) }.resize_surface(size.0)
@@ -2125,12 +2290,12 @@ impl RenderApi {
             buffer_size: usize,
             offset: usize,
             size: usize,
-            mut writer: FfiFnMutMut<'_, FfiSliceMut<'static, u8>, ()>,
+            mut writer: FfiFnMutMut<'_, GpuBufferWriter<'static>, ()>,
         ) -> bool {
             unsafe { inner_ref(this) }.write_buffer_resource_with(id, buffer_size, offset, size, |bytes| {
-                // not actually 'static: the caller side only hands it to an `FnOnce(&mut [u8])`, which can't keep it
-                let bytes = unsafe { &mut *(bytes as *mut [u8]) };
-                writer.execute(FfiSliceMut::from_slice(bytes))
+                // not actually 'static: the caller side only hands it to an `FnOnce(GpuBufferWriter)`, which can't keep it
+                let bytes = unsafe { std::mem::transmute::<GpuBufferWriter<'_>, GpuBufferWriter<'static>>(bytes) };
+                writer.execute(bytes)
             })
         }
         unsafe extern "C-unwind" fn ffi_write_texture(
@@ -2154,9 +2319,20 @@ impl RenderApi {
             pass: FfiRenderPass<'_>,
             index_buffer: &GpuIndexBuffer,
             indices: FfiRange,
+            base_vertex: i32,
             instances: FfiRange,
         ) -> bool {
-            unsafe { inner_ref(this) }.draw_indexed(pass, index_buffer, indices.into_range(), instances.into_range())
+            unsafe { inner_ref(this) }.draw_indexed(pass, index_buffer, indices.into_range(), base_vertex, instances.into_range())
+        }
+        unsafe extern "C-unwind" fn ffi_copy_buffer(
+            this: *const c_void,
+            src: FfiBufferRef,
+            src_offset: usize,
+            dst: FfiBufferRef,
+            dst_offset: usize,
+            size: usize,
+        ) -> bool {
+            unsafe { inner_ref(this) }.copy_buffer(src, src_offset, dst, dst_offset, size)
         }
         unsafe extern "C-unwind" fn ffi_draw_to_surface(
             this: *const c_void,
@@ -2170,23 +2346,13 @@ impl RenderApi {
         unsafe extern "C-unwind" fn ffi_dispatch(this: *const c_void, pass: FfiComputePass<'_>) -> bool {
             unsafe { inner_ref(this) }.dispatch(pass)
         }
-        unsafe extern "C-unwind" fn ffi_clear_color_texture(
+        unsafe extern "C-unwind" fn ffi_clear_textures(
             this: *const c_void,
             label: FfiOption<FfiStrSliceRef<'_>>,
-            texture: &GpuTexture,
-            mip_level: usize,
-            color: FfiArray<f32, 4>,
+            colors: FfiSliceRef<'_, GpuClearColor<'_>>,
+            depth: Option<&GpuClearDepth<'_>>,
         ) -> bool {
-            unsafe { inner_ref(this) }.clear_color_texture(label_from_ffi(label), texture, mip_level, color.0)
-        }
-        unsafe extern "C-unwind" fn ffi_clear_depth_texture(
-            this: *const c_void,
-            label: FfiOption<FfiStrSliceRef<'_>>,
-            texture: &GpuTexture,
-            mip_level: usize,
-            depth: f32,
-        ) -> bool {
-            unsafe { inner_ref(this) }.clear_depth_texture(label_from_ffi(label), texture, mip_level, depth)
+            unsafe { inner_ref(this) }.clear_textures(label_from_ffi(label), colors.into_slice(), depth)
         }
         unsafe extern "C-unwind" fn ffi_copy_texture(this: *const c_void, src: &GpuTexture, dst: &GpuTexture) -> bool {
             unsafe { inner_ref(this) }.copy_texture(src, dst)
@@ -2212,6 +2378,7 @@ impl RenderApi {
             data: FfiDroppable::new(Arc::new(inner)),
             vtable: FfiStaticRef::new(&RenderApiVTable {
                 surface_size_fn: ffi_surface_size,
+                limits_fn: ffi_limits,
                 resize_surface_fn: ffi_resize_surface,
                 set_vsync_fn: ffi_set_vsync,
                 create_vertex_buffer_fn: ffi_create_vertex_buffer,
@@ -2225,10 +2392,10 @@ impl RenderApi {
                 write_texture_fn: ffi_write_texture,
                 draw_fn: ffi_draw,
                 draw_indexed_fn: ffi_draw_indexed,
+                copy_buffer_fn: ffi_copy_buffer,
                 draw_to_surface_fn: ffi_draw_to_surface,
                 dispatch_fn: ffi_dispatch,
-                clear_color_texture_fn: ffi_clear_color_texture,
-                clear_depth_texture_fn: ffi_clear_depth_texture,
+                clear_textures_fn: ffi_clear_textures,
                 copy_texture_fn: ffi_copy_texture,
                 read_texture_fn: ffi_read_texture,
                 read_buffer_fn: ffi_read_buffer,
@@ -2246,6 +2413,10 @@ impl RenderApi {
 
     pub fn surface_size(&self) -> [usize; 2] {
         unsafe { (self.vtable.surface_size_fn)(self.data.get()) }.0
+    }
+
+    pub fn limits(&self) -> GpuLimits {
+        unsafe { (self.vtable.limits_fn)(self.data.get()) }
     }
 
     pub fn resize_surface(&self, size: [usize; 2]) {
@@ -2301,7 +2472,7 @@ impl RenderApi {
         buffer: &GpuVertexBuffer,
         offset: usize,
         size: usize,
-        writer: impl FnOnce(&mut [u8]),
+        writer: impl FnOnce(GpuBufferWriter),
     ) -> bool {
         self.write_buffer_with(buffer.id, buffer.size(), offset, size, writer)
     }
@@ -2311,7 +2482,7 @@ impl RenderApi {
         buffer: &GpuUniformStorageBuffer,
         offset: usize,
         size: usize,
-        writer: impl FnOnce(&mut [u8]),
+        writer: impl FnOnce(GpuBufferWriter),
     ) -> bool {
         self.write_buffer_with(buffer.id, buffer.size, offset, size, writer)
     }
@@ -2321,7 +2492,7 @@ impl RenderApi {
         buffer: &GpuIndexBuffer,
         offset: usize,
         size: usize,
-        writer: impl FnOnce(&mut [u8]),
+        writer: impl FnOnce(GpuBufferWriter),
     ) -> bool {
         self.write_buffer_with(buffer.id, buffer.size(), offset, size, writer)
     }
@@ -2332,12 +2503,12 @@ impl RenderApi {
         buffer_size: usize,
         offset: usize,
         size: usize,
-        writer: impl FnOnce(&mut [u8]),
+        writer: impl FnOnce(GpuBufferWriter),
     ) -> bool {
         let mut writer = Some(writer);
-        let mut writer = |bytes: FfiSliceMut<'static, u8>| {
+        let mut writer = |bytes: GpuBufferWriter<'static>| {
             if let Some(writer) = writer.take() {
-                writer(bytes.into_slice_mut());
+                writer(bytes);
             }
         };
 
@@ -2364,6 +2535,7 @@ impl RenderApi {
         pass: &GpuRenderPass,
         index_buffer: &GpuIndexBuffer,
         indices: Range<usize>,
+        base_vertex: i32,
         instances: Range<usize>,
     ) -> bool {
         pass.with_ffi(|pass| unsafe {
@@ -2372,9 +2544,23 @@ impl RenderApi {
                 pass,
                 index_buffer,
                 FfiRange::from_range(indices),
+                base_vertex,
                 FfiRange::from_range(instances),
             )
         })
+    }
+
+    // byte offsets and size
+    pub fn copy_buffer<'a, 'b>(
+        &self,
+        src: impl Into<GpuBufferRef<'a>>,
+        src_offset: usize,
+        dst: impl Into<GpuBufferRef<'b>>,
+        dst_offset: usize,
+        size: usize,
+    ) -> bool {
+        let (src, dst) = (src.into().to_ffi(), dst.into().to_ffi());
+        unsafe { (self.vtable.copy_buffer_fn)(self.data.get(), src, src_offset, dst, dst_offset, size) }
     }
 
     // todo: allow several draws per frame
@@ -2410,12 +2596,32 @@ impl RenderApi {
         unsafe { (self.vtable.dispatch_fn)(self.data.get(), pass) }
     }
 
+    pub fn clear_textures(&self, label: Option<&str>, colors: &[GpuClearColor], depth: Option<&GpuClearDepth>) -> bool {
+        unsafe { (self.vtable.clear_textures_fn)(self.data.get(), label_to_ffi(label), FfiSliceRef::from_slice(colors), depth) }
+    }
+
     pub fn clear_color_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, color: [f32; 4]) -> bool {
-        unsafe { (self.vtable.clear_color_texture_fn)(self.data.get(), label_to_ffi(label), texture, mip_level, FfiArray(color)) }
+        self.clear_textures(
+            label,
+            &[GpuClearColor {
+                texture,
+                mip_level,
+                color,
+            }],
+            None,
+        )
     }
 
     pub fn clear_depth_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, depth: f32) -> bool {
-        unsafe { (self.vtable.clear_depth_texture_fn)(self.data.get(), label_to_ffi(label), texture, mip_level, depth) }
+        self.clear_textures(
+            label,
+            &[],
+            Some(&GpuClearDepth {
+                texture,
+                mip_level,
+                depth,
+            }),
+        )
     }
 
     pub fn copy_texture(&self, src: &GpuTexture, dst: &GpuTexture) -> bool {
@@ -2455,6 +2661,12 @@ impl GpuShader {
             .iter()
             .find(|entry| entry.binding == binding)
     }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct GpuLimits {
+    pub max_storage_textures_per_shader_stage: usize,
 }
 
 #[repr(C)]
@@ -2885,6 +3097,21 @@ pub struct GpuRenderPassDepth<'a> {
     pub ops: GpuPassOps<f32>,
 }
 
+pub const MAX_CLEAR_COLORS: usize = 8;
+
+#[repr(C)]
+pub struct GpuClearColor<'a> {
+    pub texture: &'a GpuTexture,
+    pub mip_level: usize,
+    pub color: [f32; 4],
+}
+#[repr(C)]
+pub struct GpuClearDepth<'a> {
+    pub texture: &'a GpuTexture,
+    pub mip_level: usize,
+    pub depth: f32,
+}
+
 #[repr(C)]
 #[derive(Clone)]
 pub struct GpuTexture {
@@ -2988,6 +3215,13 @@ impl GpuFilterMode {
         match self {
             Self::Nearest => wgpu::FilterMode::Nearest,
             Self::Linear => wgpu::FilterMode::Linear,
+        }
+    }
+
+    fn to_wgpu_mipmap(self) -> wgpu::MipmapFilterMode {
+        match self {
+            Self::Nearest => wgpu::MipmapFilterMode::Nearest,
+            Self::Linear => wgpu::MipmapFilterMode::Linear,
         }
     }
 }
@@ -3168,10 +3402,33 @@ mod tests {
         };
 
         let buffer = api.create_uniform_storage_buffer(None, 16);
-        assert!(api.write_uniform_storage_buffer_with(&buffer, 4, 8, |bytes| bytes.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8])));
+        assert!(api.write_uniform_storage_buffer_with(&buffer, 4, 8, |mut bytes| bytes.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8])));
 
         let data = api.read_uniform_storage_buffer(&buffer).unwrap();
         assert_eq!(data.to_vec(), [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn copies_between_buffers() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let indices = api.create_index_buffer(None, 4);
+        assert!(api.write_index_buffer_with(&indices, 0, 16, |mut bytes| bytes.copy_from_slice(&[1u8; 16])));
+        let buffer = api.create_uniform_storage_buffer(None, 16);
+
+        assert!(api.copy_buffer(&indices, 4, &buffer, 8, 8));
+        assert_eq!(
+            api.read_uniform_storage_buffer(&buffer).unwrap().to_vec(),
+            [[0; 8], [1; 8]].concat()
+        );
+
+        assert!(!api.copy_buffer(&buffer, 0, &buffer, 8, 4), "same buffer");
+        assert!(!api.copy_buffer(&indices, 2, &buffer, 0, 4), "unaligned");
+        assert!(!api.copy_buffer(&indices, 8, &buffer, 0, 12), "source out of range");
+        assert!(!api.copy_buffer(&indices, 0, &buffer, 12, 8), "destination out of range");
+        assert!(api.copy_buffer(&indices, 0, &buffer, 0, 0));
     }
 
     #[test]
@@ -3221,6 +3478,70 @@ mod tests {
         let pixels = read_texture_rgba8(&api, &texture, 0);
 
         assert_eq!(pixels, [255, 0, 255, 0].repeat(16));
+    }
+
+    #[test]
+    fn clears_several_textures_in_one_pass() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let a = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let b = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+
+        assert!(api.clear_textures(
+            None,
+            &[
+                GpuClearColor {
+                    texture: &a,
+                    mip_level: 0,
+                    color: [1.0, 0.0, 1.0, 0.0],
+                },
+                GpuClearColor {
+                    texture: &b,
+                    mip_level: 0,
+                    color: [0.0, 1.0, 0.0, 1.0],
+                },
+            ],
+            Some(&GpuClearDepth {
+                texture: &depth,
+                mip_level: 0,
+                depth: 0.0,
+            }),
+        ));
+
+        assert_eq!(read_texture_rgba8(&api, &a, 0), [255, 0, 255, 0].repeat(16));
+        assert_eq!(read_texture_rgba8(&api, &b, 0), [0, 255, 0, 255].repeat(16));
+    }
+
+    #[test]
+    fn rejects_invalid_combined_clears() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let color = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
+        let small = api.create_texture(None, [2, 2], GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let clear_color = |texture, mip_level| GpuClearColor {
+            texture,
+            mip_level,
+            color: [0.0; 4],
+        };
+        let clear_depth = |texture| GpuClearDepth {
+            texture,
+            mip_level: 0,
+            depth: 0.0,
+        };
+
+        assert!(!api.clear_textures(None, &[], None));
+        assert!(!api.clear_textures(None, &[clear_color(&color, 0), clear_color(&small, 0)], None));
+        assert!(!api.clear_textures(None, &[clear_color(&depth, 0)], None));
+        assert!(!api.clear_textures(None, &[], Some(&clear_depth(&color))));
+        assert!(!api.clear_textures(None, &[clear_color(&color, 2)], None));
+        assert!(api.clear_textures(None, &[clear_color(&color, 1), clear_color(&small, 0)], None));
+        assert!(!api.clear_textures(None, &[clear_color(&color, 1)], Some(&clear_depth(&depth))));
     }
 
     #[test]
@@ -3713,7 +4034,7 @@ mod tests {
                     };
 
                     for _ in 0..16 {
-                        assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |bytes| bytes.fill(1)));
+                        assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| bytes.fill(1)));
                         assert!(api.draw(&pass, 0..3, 0..1));
                     }
                 });
@@ -3729,10 +4050,10 @@ mod tests {
 
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
-        let is_written = api.write_uniform_storage_buffer_with(&buffer, 0, 16, |bytes| {
+        let is_written = api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| {
             let other = api.create_uniform_storage_buffer(None, 16);
 
-            assert!(api.write_uniform_storage_buffer_with(&other, 0, 16, |other_bytes| other_bytes.fill(2)));
+            assert!(api.write_uniform_storage_buffer_with(&other, 0, 16, |mut other_bytes| other_bytes.fill(2)));
 
             bytes.fill(1);
         });
@@ -3981,9 +4302,9 @@ mod tests {
             ..pass_without_target(&shader)
         };
 
-        assert!(api.draw_indexed(&pass, &filled, 0..3, 0..1));
-        assert!(!api.draw_indexed(&pass, &empty, 0..0, 0..1));
-        assert!(!api.draw_indexed(&pass, &empty, 0..3, 0..1));
+        assert!(api.draw_indexed(&pass, &filled, 0..3, 0, 0..1));
+        assert!(!api.draw_indexed(&pass, &empty, 0..0, 0, 0..1));
+        assert!(!api.draw_indexed(&pass, &empty, 0..3, 0, 0..1));
     }
 
     #[test]
@@ -4270,7 +4591,7 @@ mod tests {
         drop(sampler);
         drop(buffer);
 
-        assert!(api.write_uniform_storage_buffer_with(&buffer_clone, 0, 16, |bytes| bytes.fill(1)));
+        assert!(api.write_uniform_storage_buffer_with(&buffer_clone, 0, 16, |mut bytes| bytes.fill(1)));
         assert!(draw_with_bindings(
             &api,
             &shader_clone,
@@ -4412,7 +4733,7 @@ mod tests {
         let buffer = api.create_uniform_storage_buffer(None, 16);
         let other = api.create_uniform_storage_buffer(None, 16);
 
-        assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |bytes| {
+        assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| {
             drop(other);
             bytes.fill(1);
         }));
@@ -4947,6 +5268,22 @@ mod tests {
     }
 
     #[test]
+    fn reports_the_requested_storage_texture_limit() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let limits = api.limits();
+        let device_limits = api.inner().device.limits();
+
+        assert_eq!(
+            limits.max_storage_textures_per_shader_stage,
+            device_limits.max_storage_textures_per_shader_stage as usize
+        );
+        assert!(matches!(limits.max_storage_textures_per_shader_stage, 4 | 6));
+    }
+
+    #[test]
     fn creates_compute_shaders_and_reflects_them() {
         let Some(api) = RenderApi::new_headless() else {
             return;
@@ -5189,7 +5526,7 @@ mod tests {
             ..pass_without_target(&shader)
         };
 
-        assert!(api.draw_indexed(&pass, &indices, 0..3, 0..1));
+        assert!(api.draw_indexed(&pass, &indices, 0..3, 0, 0..1));
         assert_eq!(read_texture_rgba8(&api, &target, 0), [255, 255, 0, 255].repeat(16));
     }
 

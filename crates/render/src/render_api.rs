@@ -2,27 +2,29 @@ use std::sync::Arc;
 
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ecs::Resource;
-use aphyn_math::Mat4;
-use aphyn_render_core::{GpuCullMode, GpuSampler, GpuShader, GpuShaderDesc, GpuTexture, RenderApi};
+use aphyn_ffi::{FfiArc, FfiSpinLock, FfiSpinLockGuard};
+use aphyn_math::Mat4x3;
+use aphyn_render_core::{GpuShaderDesc, GpuTexture, RenderApi};
 use winit::window::Window;
 
 use crate::{
     ComputeShader, ComputeShaderAssetMetadata, FilterMode, GpuVertexBufferLayout, Material, MaterialData, MaterialGpuData,
-    MaterialTemplate, MaterialTextureFallback, Shader, ShaderAssetMetadata, StandardGenericLight, StandardGlobalBindings,
-    StandardInstanceBuffer, StandardMesh, StandardMeshAssetMetadata, StandardShadowView, StandardSsrUniform, StandardTexture,
-    StandardTextureAssetMetadata, StandardTextureFormat, StandardUniformGlobal, StandardVertex, TypedStorageBuffer,
-    TypedUniformBuffer, TypedUniformBufferLayout, TypedVertexBuffer, TypedVertexWriter,
+    MaterialTemplate, MaterialTextureFallback, MeshArena, MeshBatchingMode, MipGenerator, Shader, ShaderAssetMetadata,
+    StandardGenericLight, StandardGlobalBindings, StandardInstanceBuffer, StandardMesh, StandardMeshAssetMetadata,
+    StandardShadowView, StandardSsrUniform, StandardTexture, StandardTextureAssetMetadata, StandardTextureFormat,
+    StandardUniformGlobal, StandardVertex, TypedStorageBuffer, TypedUniformBuffer, TypedUniformBufferLayout, TypedVertexBuffer,
+    TypedVertexWriter,
 };
 
 #[derive(Resource)]
 #[repr(C)]
 pub struct RenderApiResource {
     core: RenderApi,
-    mip_fill_shader: GpuShader,
-    mip_fill_sampler: GpuSampler,
+    mip_generator: MipGenerator,
     texture_white: StandardTexture,
     texture_black: StandardTexture,
     texture_normal_default: StandardTexture,
+    mesh_arena: FfiArc<FfiSpinLock<MeshArena>>,
 }
 
 impl RenderApiResource {
@@ -32,26 +34,12 @@ impl RenderApiResource {
 
         let core = RenderApi::new(window, size).expect("failed to initialize the GPU");
 
-        let mip_fill_code = crate::WgslComposer::with_engine_libraries()
-            .compose("mip_fill_shader.wgsl", include_str!("./assets/mip_fill_shader.wgsl"), &[])
-            .unwrap();
-        let mip_fill_shader = core
-            .create_shader(
-                Some("mip_fill_shader.wgsl"),
-                &mip_fill_code,
-                GpuShaderDesc {
-                    cull_mode: GpuCullMode::None,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let mip_fill_sampler = core.create_sampler(Some("mip fill"), FilterMode::Linear);
+        let mip_generator = MipGenerator::new(&core);
 
         let fallback_texture = |pixel: [u8; 4], format: StandardTextureFormat| {
             StandardTexture::new(
                 &core,
-                &mip_fill_shader,
-                &mip_fill_sampler,
+                &mip_generator,
                 FilterMode::Linear,
                 [2, 2],
                 &pixel.repeat(4),
@@ -66,10 +54,12 @@ impl RenderApiResource {
         let texture_black = fallback_texture([0, 0, 0, 255], StandardTextureFormat::default());
         let texture_normal_default = fallback_texture([128, 128, 255, 255], StandardTextureFormat::Rgba8Unorm);
 
+        let mesh_arena = FfiArc::new(FfiSpinLock::new(MeshArena::new(&core)));
+
         Self {
             core,
-            mip_fill_shader,
-            mip_fill_sampler,
+            mesh_arena,
+            mip_generator,
             texture_white,
             texture_black,
             texture_normal_default,
@@ -115,28 +105,35 @@ impl RenderApiResource {
         data: &[u8],
         meta: StandardTextureAssetMetadata,
     ) -> StandardTexture {
-        StandardTexture::new(
-            &self.core,
-            &self.mip_fill_shader,
-            &self.mip_fill_sampler,
-            filter_mode,
-            dimensions,
-            data,
-            meta,
-        )
+        StandardTexture::new(&self.core, &self.mip_generator, filter_mode, dimensions, data, meta)
     }
 
     pub fn generate_mipmaps(&self, texture: &GpuTexture) {
-        crate::assets::generate_mipmaps(&self.core, &self.mip_fill_shader, &self.mip_fill_sampler, texture);
+        crate::assets::generate_mipmaps(&self.core, &self.mip_generator, texture);
     }
 
     pub fn create_mesh(
         &self,
+        mode: MeshBatchingMode,
         vertices: &[StandardVertex],
         indices: &[u32],
         meta: Option<StandardMeshAssetMetadata>,
     ) -> StandardMesh {
-        StandardMesh::new(&self.core, vertices, indices, meta)
+        StandardMesh::new(&self.core, &self.mesh_arena, mode, vertices, indices, meta)
+    }
+
+    // moves the mesh into the storage of `mode`, uploading its RAM copy; a no-op when it already uses `mode`
+    pub fn convert_mesh(&self, mesh: &mut StandardMesh, mode: MeshBatchingMode) {
+        mesh.set_mode(&self.core, mode);
+    }
+
+    pub fn mesh_arena(&self) -> FfiSpinLockGuard<'_, MeshArena> {
+        self.mesh_arena.lock()
+    }
+
+    // returns whether anything was moved
+    pub fn defragment_meshes(&self, budget_vertices: u32) -> bool {
+        self.mesh_arena.lock().defragment(&self.core, budget_vertices)
     }
 
     pub fn create_shader(
@@ -196,11 +193,11 @@ impl RenderApiResource {
         StandardInstanceBuffer::new(&self.core, len)
     }
 
-    pub fn write_instances(&self, buffer: &StandardInstanceBuffer, start: u32, matrices: &[Mat4<f32>]) {
+    pub fn write_instances(&self, buffer: &StandardInstanceBuffer, start: u32, matrices: &[Mat4x3<f32>]) {
         buffer.write(&self.core, start, matrices);
     }
 
-    pub fn write_instances_with(&self, buffer: &StandardInstanceBuffer, start: u32, count: u32, f: impl FnMut(u32) -> Mat4<f32>) {
+    pub fn write_instances_with(&self, buffer: &StandardInstanceBuffer, start: u32, count: u32, f: impl FnMut(u32) -> Mat4x3<f32>) {
         buffer.write_with(&self.core, start, count, f);
     }
 
@@ -270,11 +267,11 @@ impl RenderApiResource {
     pub fn clone(&self) -> Self {
         Self {
             core: self.core.clone(),
-            mip_fill_shader: self.mip_fill_shader.clone(),
-            mip_fill_sampler: self.mip_fill_sampler.clone(),
+            mip_generator: self.mip_generator.clone(),
             texture_white: self.texture_white.clone(),
             texture_black: self.texture_black.clone(),
             texture_normal_default: self.texture_normal_default.clone(),
+            mesh_arena: self.mesh_arena.clone(),
         }
     }
 }

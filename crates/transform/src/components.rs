@@ -1,6 +1,6 @@
 use aphyn_ecs::{Component, EntityId, Resource};
 use aphyn_ffi::{FfiOption, FfiSmallString, FfiVec};
-use aphyn_math::{Mat, Mat3, Quat, Vec2, Vec3};
+use aphyn_math::{Mat, Mat3x3, Quat, Vec2, Vec3};
 use aphyn_reflection::*;
 use aphyn_serialization::*;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Component, Copy, Clone, Debug, PartialEq, Serializable, Reflectable, Serialize, Deserialize)]
 pub struct GlobalTransform {
     pub position: Vec3<f32>,
-    pub scale_rotation: Mat3<f32>,
+    pub scale_rotation: Mat3x3<f32>,
 }
 impl GlobalTransform {
     pub const IDENTITY: GlobalTransform = GlobalTransform {
@@ -20,7 +20,7 @@ impl GlobalTransform {
     pub fn calculate_child(&self, child: &LocalTransform) -> GlobalTransform {
         GlobalTransform {
             position: self.scale_rotation * child.position + self.position,
-            scale_rotation: self.scale_rotation * (child.rotation.to_matrix() * Mat3::scale(child.scale)),
+            scale_rotation: self.scale_rotation * (child.rotation.to_matrix() * Mat3x3::scale(child.scale)),
         }
     }
 }

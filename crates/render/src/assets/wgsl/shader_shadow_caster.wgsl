@@ -10,7 +10,7 @@ struct ShadowCasterData {
 fn vs_main(vertex: VertexAttributes, instance_raw: InstanceRawAttributes) -> @builtin(position) vec4<f32> {
     let instance = map_instance_data(instance_raw);
 
-    return shadow_caster_data.matrix_world_to_clip * instance.local_to_world * vec4<f32>(vertex.position, 1.0);
+    return shadow_caster_data.matrix_world_to_clip * vec4<f32>(instance.local_to_world * vec4<f32>(vertex.position, 1.0), 1.0);
 }
 
 @fragment

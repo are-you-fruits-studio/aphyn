@@ -1,10 +1,18 @@
 # Immediate
 
+- make ssr thickness depth-dependent
+- fix optimized-ssr artifacts
+- implement visibility buffer and checks (occlusion culling)
+- support running the game at non-native resolutions
 - optimize rendering
     - upload geometry
     - MaterialRenderFeature::gather
-    - 
-- name passes in a shader-related way, so nsight debug is more readable
+    - RenderFeatureRegistry::collect_passes
+    - too many draw calls
+        - optional vertex batching controlled with a checkbox (? mesh-based or material-based)
+        - allow using storage buffer to combine different uniform buffers into a single draw call
+        - combine same passes of different materials
+        - allow combining textures into atlases to combine different materials into a single draw call
 - use reflection for prefab spawning instead of serialization
 - shader runtime define switching and recompilation
 - allow using cached TypesRegistry key in systems/render-features to avoid string lookup and even hashmap lookup where possible.
@@ -58,7 +66,6 @@
 
 - make sure prefab root entity is the first one serialized
 
-- implement animation
 - implement engine assets (like in Unity they have Assets folder and Packages folder in the Project window).
 - show opened asset with different kind of selection
 - drag-drop files to move/assign them
@@ -82,7 +89,7 @@
 
 # Not prioritized yet
 
-- SPD (Single Pass Downsampling)
+- make gpu batching universal (allows multiple big meshes) and not limited to the size of 2 pages of vertex arena. GPU batching works better on discrete gpu. Integrated gpu handles both cpu and gpu batching with similar performance
 - subsurface scattering
 - scroll while RMB pressed changes camera movement speed
 - cubemaps support
@@ -99,7 +106,6 @@
 # Low-prio
 
 - describe project structure and architecture better for claude
-- implement SSR (Screen-Space Reflections)
 
 - improve editor playmode performance:
     - optimize update_hierarchy_window_system
@@ -111,6 +117,5 @@
 - maybe add scroll with automatic visibility to dynamic dropdown
 - other "todo"s throughout the project
 - support saving assets (and project files changes: create/rename/delete) in play mode
-- performance profiler window
 - dynamic shadowmap allocations inside shadowmap atlas
 - point light shadows (cube faces in the shadow atlas)

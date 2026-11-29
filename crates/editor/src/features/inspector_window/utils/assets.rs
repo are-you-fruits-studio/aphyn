@@ -69,6 +69,12 @@ pub fn reload_asset_from_inspected_copy(
 }
 
 fn reload_asset(mut res: ResourcesHolderMut, key: &str, asset_type: AssetType, copy: AnyBox, assets_dir_path: &str) -> bool {
+    let mesh_mode = res
+        .as_ref()
+        .get::<MeshBatchingResource>()
+        .map(|resource| resource.mode)
+        .unwrap_or_default();
+
     macro_rules! reload_with {
         ($meta: ty, $asset: ty, |$render_api: ident, $meta_value: ident| $load: expr) => {{
             let Some($meta_value) = take::<$meta>(res.types(), copy) else {
@@ -92,7 +98,11 @@ fn reload_asset(mut res: ResourcesHolderMut, key: &str, asset_type: AssetType, c
             TextureLoader { render_api }.load_from_deserialized(meta, assets_dir_path)
         }),
         AssetType::Mesh => reload_with!(StandardMeshAssetMetadata, StandardMesh, |render_api, meta| {
-            MeshLoader { render_api }.load_from_deserialized(meta, assets_dir_path)
+            MeshLoader {
+                render_api,
+                mode: mesh_mode,
+            }
+            .load_from_deserialized(meta, assets_dir_path)
         }),
         AssetType::Shader => reload_with!(ShaderAssetMetadata, Shader, |render_api, meta| {
             ShaderLoader { render_api }.load_from_deserialized(meta, assets_dir_path)

@@ -330,6 +330,8 @@ pub fn insert_builtin_render_assets_to(mut res: ResourcesHolderMut) {
         );
         // ui geometry is in window pixels, so the world frusta don't apply
         template.skip_frustum_culling = variant.is_ui;
+        // todo: verify that vertex batching outperforms instancing for the built-in templates
+        template.should_use_vertex_batching = true;
         templates.insert_and_register(template, template_key.into());
     }
 }

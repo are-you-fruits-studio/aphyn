@@ -10,7 +10,7 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) mip_index: u32,
+    @location(0) @interpolate(flat) mip_index: u32,
     @location(1) uv: vec2<f32>,
 }
 

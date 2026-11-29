@@ -50,7 +50,8 @@
 //! [`index_version_collection::VersionCollection`] hands out a
 //! [`VersionIndex`](index_version_collection::VersionIndex) for each inserted
 //! value. Removing a value frees its slot for reuse, but bumps the slot's
-//! version so the old handle stops resolving.
+//! version so the old handle stops resolving. [`iter`](index_version_collection::VersionCollection::iter) and
+//! [`iter_mut`](index_version_collection::VersionCollection::iter_mut) visit the live values in slot order.
 //!
 //! ```
 //! use aphyn_utils::index_version_collection::VersionCollection;

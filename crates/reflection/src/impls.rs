@@ -250,8 +250,8 @@ impl<T: 'static> Reflectable for Quat<T> {
 }
 
 // columns
-impl<T: 'static, const N: usize> Reflectable for Mat<N, T> {
+impl<T: 'static, const C: usize, const R: usize> Reflectable for Mat<C, R, T> {
     fn reflector() -> Reflector {
-        ListReflectorBuilder::<Self, [T; N]>::new(|_| N, |m, i| m.try_col(i), |m, i| m.try_col_mut(i), None).build()
+        ListReflectorBuilder::<Self, [T; R]>::new(|_| C, |m, i| m.try_col(i), |m, i| m.try_col_mut(i), None).build()
     }
 }
