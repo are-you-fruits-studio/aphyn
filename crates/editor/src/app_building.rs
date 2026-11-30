@@ -4,6 +4,8 @@ use std::{
     time::SystemTime,
 };
 
+use aphyn::{APP_DATA_FILE_NAME, PROJECT_SETTINGS_FILE_NAME, load_project_settings_file, store_project_settings_file};
+
 pub fn file_name_scripts_lib() -> String {
     format!("{}aphynapp{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
 }
@@ -41,7 +43,7 @@ pub fn build_app(project_path: &str) -> Result<(), Box<dyn Error>> {
         .into());
     }
 
-    build_cargo_project(&scripts_path, &[])?;
+    build_cargo_project(&scripts_path, &[], &[("APHYN_APP_RELEASE", "1")])?;
 
     let bin_src = path_scripts_bin_src(project_path);
 
@@ -74,6 +76,10 @@ pub fn build_app(project_path: &str) -> Result<(), Box<dyn Error>> {
         copy_dir_all(assets_src, assets_dst)?;
     }
 
+    let settings = load_project_settings_file([project_path, PROJECT_SETTINGS_FILE_NAME].iter().collect::<PathBuf>());
+    let app_data_dst = [project_path, "builds", APP_DATA_FILE_NAME].iter().collect::<PathBuf>();
+    store_project_settings_file(app_data_dst, &settings, false)?;
+
     Ok(())
 }
 
@@ -98,7 +104,7 @@ pub fn build_scripts_lib(project_path: &str) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    build_cargo_project(&scripts_path, &["--lib"])
+    build_cargo_project(&scripts_path, &["--lib"], &[])
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -116,7 +122,7 @@ pub fn file_stamp(path: impl AsRef<Path>) -> Option<FileStamp> {
     })
 }
 
-fn build_cargo_project(project_path: impl AsRef<Path>, extra_args: &[&str]) -> Result<(), Box<dyn Error>> {
+fn build_cargo_project(project_path: impl AsRef<Path>, extra_args: &[&str], envs: &[(&str, &str)]) -> Result<(), Box<dyn Error>> {
     let mut path = PathBuf::from(project_path.as_ref());
 
     path.push("Cargo.toml");
@@ -124,6 +130,7 @@ fn build_cargo_project(project_path: impl AsRef<Path>, extra_args: &[&str]) -> R
     let exit_status = std::process::Command::new("cargo")
         .args(["build", "--release", "--manifest-path", path.to_str().unwrap()])
         .args(extra_args)
+        .envs(envs.iter().copied())
         .stderr(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
         .status()?;

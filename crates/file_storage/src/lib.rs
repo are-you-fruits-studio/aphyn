@@ -9,12 +9,18 @@
 //! |---|---|---|
 //! | [`app_path`] | folder where the app executable lies | readonly |
 //! | [`assets_path`] | folder where assets lie (`<app_path>/assets`) | readonly |
+//! | [`default_project_dir`] | project folder in development, else [`app_path`] | readonly |
 //! | [`save_path`] | folder where progress lies, per app | writable |
 //! | [`cache_path`] | folder where cache lies, per app | writable |
 //!
 //! Access is a convention for callers, not enforced by the code. [`save_path`] and
 //! [`cache_path`] take the app name, which becomes the last path segment; create the
 //! directory yourself before writing into it.
+//!
+//! [`default_project_dir`] is the first non-empty runtime env var of `APHYN_PROJECT_DIR` (user
+//! override) and `CARGO_MANIFEST_DIR` (Cargo sets it for `cargo run`), otherwise [`app_path`].
+//! A relative `APHYN_PROJECT_DIR` resolves against the working directory. Asset loading and the
+//! dev-mode project settings (`aphyn_project_settings`) resolve their files from it.
 //!
 //! ```
 //! use aphyn_file_storage::*;
@@ -46,6 +52,16 @@ use std::path::PathBuf;
 pub fn app_path() -> PathBuf {
     let exe = std::env::current_exe().expect("failed to get the app executable path");
     exe.parent().expect("app executable has no parent directory").to_path_buf()
+}
+
+pub fn default_project_dir() -> PathBuf {
+    // cargo run sets CARGO_MANIFEST_DIR at runtime, so it points at the crate being run
+    ["APHYN_PROJECT_DIR", "CARGO_MANIFEST_DIR"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(app_path)
 }
 
 pub fn assets_path() -> PathBuf {

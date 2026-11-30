@@ -17,5 +17,7 @@ mod animation_window;
 pub use animation_window::*;
 mod profiler_window;
 pub use profiler_window::*;
+mod project_settings_window;
+pub use project_settings_window::*;
 mod background_tasks_popup;
 pub use background_tasks_popup::*;

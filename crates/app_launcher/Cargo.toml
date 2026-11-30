@@ -12,3 +12,4 @@ libloading = "0.9"
 aphyn_ecs = { path = "../ecs" }
 aphyn_modules = { path = "../modules" }
 aphyn_app = { path = "../app" }
+aphyn_project_settings = { path = "../project_settings" }

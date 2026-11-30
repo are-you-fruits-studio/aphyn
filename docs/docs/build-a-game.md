@@ -19,6 +19,7 @@ my_game/
 │   └── src/
 │       ├── lib.rs     # the game library (cdylib)
 │       └── main.rs    # the launcher binary
+├── project_settings.asset  # optional; edited in the editor's Project Settings window
 └── builds/            # created by `aphyn build`
 ```
 
@@ -102,15 +103,29 @@ or run it from a checkout of the engine:
 cargo run --release -p aphyn_editor -- build path/to/my_game
 ```
 
-`aphyn build` runs `cargo build --release` on `scripts/`, then fills `builds/`:
+`aphyn build` runs `cargo build --release` on `scripts/` with the `APHYN_APP_RELEASE=1` env var, then fills `builds/`:
 
 | File | From |
 |---|---|
 | `my_game` (`my_game.exe` on Windows) | the `launcher` binary, renamed after the project folder |
 | `aphynapp.dll` / `libaphynapp.so` | the game library |
 | `assets/` | the project's `assets/`, if present |
+| `app_data.bin` | the project's `project_settings.asset` (defaults if missing) |
 
 Run the executable from `builds/`. At run time the game loads its assets from the `assets/` folder next to the executable.
+
+## Project settings
+
+`project_settings.asset` holds project-wide settings; for now only the bootstrap scene asset key. Edit it in the editor's Project Settings window (Windows menu). Before your `setup` runs, the launcher loads the settings into `ProjectSettingsResource`. The engine does not spawn the bootstrap scene for you: read the key and spawn it from your own code.
+
+`APHYN_APP_RELEASE` is read at compile time (`option_env!`) and baked into the executable:
+
+| Mode | When | Settings read from |
+|---|---|---|
+| release | built with `APHYN_APP_RELEASE` set to `1` or `true` (what `aphyn build` does) | `app_data.bin` next to the executable |
+| dev | any other build, such as `cargo run` | `project_settings.asset` in the project dir (`APHYN_PROJECT_DIR`, otherwise `CARGO_MANIFEST_DIR`, otherwise the executable's folder) |
+
+A missing file means default settings. A file that cannot be read or parsed is reported on stderr, and the defaults are used. In the editor, the simulated world gets the project's `project_settings.asset`. Play mode still plays the opened scene.
 
 ### Requirements and errors
 
@@ -121,6 +136,6 @@ Run the executable from `builds/`. At run time the game loads its assets from th
 
 ## How the launcher finds your game
 
-`launch_app_dynamically` creates the app, registers the default modules, then loads `aphynapp` (`aphynapp.dll`, `libaphynapp.so`, `libaphynapp.dylib`) from the folder of the running executable and calls the `aphyn_entry_point` symbol with the app's `AppInitCtx`. Your `setup` registers its components, systems and resources on that world, and the launcher runs the frame loop. The library stays loaded until the window closes, because the world holds its types and function pointers.
+`launch_app_dynamically` creates the app, registers the default modules, inserts `ProjectSettingsResource`, then loads `aphynapp` (`aphynapp.dll`, `libaphynapp.so`, `libaphynapp.dylib`) from the folder of the running executable and calls the `aphyn_entry_point` symbol with the app's `AppInitCtx`. Your `setup` registers its components, systems and resources on that world, and the launcher runs the frame loop. The library stays loaded until the window closes, because the world holds its types and function pointers.
 
 Because data crosses the library boundary as raw engine structures, a launcher and a library built from different engine versions fail at run time, not at compile time. See [Architecture](./concepts/architecture.md#two-ways-to-launch) for the static alternative.

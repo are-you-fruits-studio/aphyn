@@ -163,10 +163,10 @@
 //! ([`AssetType`]), builds the key from the path, and deserializes that key *as an
 //! `AssetHandle<T>`* of the matching type; other files (`.wgsl` payloads, images, ...) are skipped. Failures are printed and the file is skipped.
 //!
-//! [`default_assets_dir`] is `<dir>/assets` for the first non-empty runtime env var of
-//! `APHYN_PROJECT_DIR` (user override) and `CARGO_MANIFEST_DIR` (Cargo sets it for `cargo run`,
-//! from any working directory), otherwise `aphyn_file_storage::assets_path()` (`<exe dir>/assets`).
-//! A relative `APHYN_PROJECT_DIR` resolves against the working directory. Caveat: without the
+//! [`default_assets_dir`] is `aphyn_file_storage::default_project_dir()` joined with `assets`:
+//! `<dir>/assets` for the first non-empty runtime env var of `APHYN_PROJECT_DIR` (user override)
+//! and `CARGO_MANIFEST_DIR` (Cargo sets it for `cargo run`, from any working directory), otherwise
+//! `<exe dir>/assets`. A relative `APHYN_PROJECT_DIR` resolves against the working directory. Caveat: without the
 //! override, `cargo run` of a dynamically launched game's `scripts` package resolves to
 //! `<project>/scripts/assets`, not `<project>/assets`.
 //!
@@ -370,13 +370,7 @@ impl Default for AssetsDirResource {
 }
 
 pub fn default_assets_dir() -> PathBuf {
-    // cargo run sets CARGO_MANIFEST_DIR at runtime, so it points at the crate being run
-    ["APHYN_PROJECT_DIR", "CARGO_MANIFEST_DIR"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|dir| !dir.is_empty())
-        .map(|dir| PathBuf::from(dir).join("assets"))
-        .unwrap_or_else(aphyn_file_storage::assets_path)
+    aphyn_file_storage::default_project_dir().join("assets")
 }
 
 // todo: bundle registration params

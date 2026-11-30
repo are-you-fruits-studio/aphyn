@@ -19,7 +19,6 @@
 12. use reflection for prefab spawning instead of serialization
 11. fbx import
 10. refactor scenes
-    - rename current Scene into MultiPrefab
     - create a separate scene that contains entities+components AND resources
     - scenes should exist for bootstrap only
     - scenes are not loadable assets - they are pre-built assets

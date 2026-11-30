@@ -179,7 +179,7 @@ fn restore_dock_node(mut world: WorldDataMut, nodes: &mut std::slice::Iter<DockN
     Some(DockNode::Leaf(ent_group))
 }
 
-fn restore_windows_layout_system(mut world: WorldDataMut) {
+pub fn restore_windows_layout_system(mut world: WorldDataMut) {
     let layout = load_layout().unwrap_or_default();
 
     let dock_root = restore_dock_node(world.as_mut(), &mut layout.dock.iter());

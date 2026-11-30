@@ -1,5 +1,6 @@
 pub mod animation_window;
 pub mod profiler_window;
+pub mod project_settings_window;
 pub mod asset_serialization;
 pub mod background_tasks;
 pub mod clipboard;

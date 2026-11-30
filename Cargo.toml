@@ -42,6 +42,7 @@ members = [
     "crates/time",
     "crates/animation",
     "crates/profiling",
+    "crates/project_settings",
 ]
 
 [workspace.package]
@@ -91,3 +92,4 @@ aphyn_window = { path = "./crates/window" }
 aphyn_noise = { path = "./crates/noise" }
 aphyn_time = { path = "./crates/time" }
 aphyn_animation = { path = "./crates/animation" }
+aphyn_project_settings = { path = "./crates/project_settings" }

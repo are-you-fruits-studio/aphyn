@@ -1,0 +1,15 @@
+[package]
+name = "aphyn_project_settings"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+aphyn_ecs = { path = "../ecs" }
+aphyn_ffi = { path = "../ffi" }
+aphyn_serialization = { path = "../serialization" }
+aphyn_file_storage = { path = "../file_storage" }
+serde_json = { version = "1", features = ["preserve_order"] }

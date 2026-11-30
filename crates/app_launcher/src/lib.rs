@@ -17,7 +17,8 @@
 //! `ctx.data` and `ctx.behavior` (and `ctx.render` for render features) and adjust the
 //! initial window through `ctx.window` (a `WindowState` starting from its default; it is
 //! turned into the window's creation attributes).
-//! Everything else (default engine modules, the window, the main loop) is set up for you.
+//! Everything else (default engine modules, the project settings resource, the window, the
+//! main loop) is set up for you.
 //!
 //! ```no_run
 //! use aphyn_app::AppInitCtx;
@@ -64,7 +65,9 @@
 //! # How to maintain
 //!
 //! Both entry points follow the same three steps: build an [`App`], register the
-//! engine's default modules with [`aphyn_modules::add_default_modules_to`], let the
+//! engine's default modules with [`aphyn_modules::add_default_modules_to`] and insert
+//! `ProjectSettingsResource` (from `aphyn_project_settings::load_project_settings`, which
+//! reads the dev project file or the release `app_data.bin`), let the
 //! game populate the world, then hand control to [`App::run`]. They differ only in
 //! *how* the game populates the world.
 //!
@@ -99,6 +102,7 @@
 use std::path::Path;
 
 use aphyn_app::{App, AppInitCtx, AppInitCtxFfi};
+use aphyn_project_settings::{ProjectSettingsResource, load_project_settings};
 use libloading::Library;
 
 pub fn launch_app_statically(f: impl FnOnce(AppInitCtx)) {
@@ -106,6 +110,7 @@ pub fn launch_app_statically(f: impl FnOnce(AppInitCtx)) {
 
     let mut ctx = app.init_ctx_mut();
     aphyn_modules::add_default_modules_to(ctx.feature_ctx());
+    insert_project_settings(&mut app);
 
     f(app.init_ctx_mut());
 
@@ -117,6 +122,7 @@ pub fn launch_app_dynamically() {
 
     let mut ctx = app.init_ctx_mut();
     aphyn_modules::add_default_modules_to(ctx.feature_ctx());
+    insert_project_settings(&mut app);
 
     let lib_path = std::env::current_exe()
         .unwrap()
@@ -126,6 +132,12 @@ pub fn launch_app_dynamically() {
     app.run();
 
     lib.close().unwrap();
+}
+
+fn insert_project_settings(app: &mut App) {
+    app.data_mut()
+        .resources_mut()
+        .insert(ProjectSettingsResource(load_project_settings()));
 }
 
 pub unsafe fn init_app_dynamically(ctx: AppInitCtx, lib_path: impl AsRef<Path>) -> Result<Library, libloading::Error> {

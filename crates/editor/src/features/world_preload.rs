@@ -266,6 +266,10 @@ fn build_simulated_world(
 
     let mut threading = ThreadingMode::default();
 
+    let settings_path = PathBuf::from(project_dir).join(PROJECT_SETTINGS_FILE_NAME);
+    data.resources_mut()
+        .insert(ProjectSettingsResource(load_project_settings_file(settings_path)));
+
     if let Some(lib) = lib
         && let Err(err) = unsafe {
             init_app_from_library(

@@ -29,3 +29,4 @@ pub use aphyn_window::*;
 pub use aphyn_noise::*;
 pub use aphyn_time::*;
 pub use aphyn_animation::*;
+pub use aphyn_project_settings::*;

@@ -137,6 +137,7 @@ fn run_editor_app(project_path: &str) {
     features::play_mode::register_feature(ctx.feature_ctx());
     features::animation_window::register_feature(ctx.feature_ctx());
     features::profiler_window::register_feature(ctx.feature_ctx());
+    features::project_settings_window::register_feature(ctx.feature_ctx());
     features::foldout::register_feature(ctx.feature_ctx());
 
     ctx.data.resources_mut().insert(OpenProjectResource {
