@@ -503,13 +503,13 @@ fn is_inspected_entity_shown(simulated_world: &SimulatedWorld, inspected_entity:
         .contains_entity(inspected_entity.selected_entity)
 }
 
-// EntityId::EMPTY for a scene, where root entities have no parent
+// EntityId::EMPTY for a multi-prefab, where root entities have no parent
 pub fn get_hierarchy_root_parent(simulated_world: &SimulatedWorld, opened_asset: &OpenedEntitiesAssetResource) -> Option<EntityId> {
     match opened_asset.asset_type {
         Some(AssetType::Prefab) => {
             Some(opened_asset.prefab_root).filter(|&e| simulated_world.data.as_ref().entities().contains_entity(e))
         }
-        Some(AssetType::Scene) => Some(EntityId::EMPTY),
+        Some(AssetType::MultiPrefab) => Some(EntityId::EMPTY),
         _ => None,
     }
 }
@@ -657,7 +657,7 @@ fn delete_simulated_entity(sim_ent: EntitiesHolderMut, target: EntityId) {
     destroy_entity_and_children(sim_ent, target);
 }
 
-// EntityId::EMPTY as the parent makes `entity` a scene root
+// EntityId::EMPTY as the parent makes `entity` a multi-prefab root
 fn attach_to_parent(sim_ent: EntitiesHolderMut, entity: EntityId, parent: EntityId) {
     if parent == EntityId::EMPTY {
         remove_parent(sim_ent, entity);
@@ -1180,9 +1180,9 @@ pub fn save_simulated_entities_to_asset_system(
             return_if_not!(Some(prefab) = record_into_prefab(sim_res.as_ref(), sim_ent.as_ref(), opened_asset.prefab_root));
             replace_registered_asset(sim_res, asset_key, prefab);
         }
-        Some(AssetType::Scene) => {
-            return_if_not!(Some(scene) = record_into_scene(sim_res.as_ref(), sim_ent.as_ref()));
-            replace_registered_asset(sim_res, asset_key, scene);
+        Some(AssetType::MultiPrefab) => {
+            return_if_not!(Some(multi_prefab) = record_into_multi_prefab(sim_res.as_ref(), sim_ent.as_ref()));
+            replace_registered_asset(sim_res, asset_key, multi_prefab);
         }
         _ => {}
     }
@@ -1296,16 +1296,16 @@ pub fn open_entities_asset(
                 return;
             }
         }
-        Some(AssetType::Scene) => {
+        Some(AssetType::MultiPrefab) => {
             return_if_not!(
-                Some(scene_handle) = res
+                Some(multi_prefab_handle) = res
                     .as_ref()
-                    .get::<AssetStorageResource<Scene>>()
+                    .get::<AssetStorageResource<MultiPrefab>>()
                     .and_then(|s| s.get_registered(asset_key))
                     .cloned()
             );
 
-            instantiate_scene(res.as_ref(), ent.as_mut(), scene_handle);
+            instantiate_multi_prefab(res.as_ref(), ent.as_mut(), multi_prefab_handle);
         }
         _ => return,
     }
@@ -1320,7 +1320,7 @@ pub fn open_entities_asset(
 }
 
 fn is_entities_asset(asset_type: AssetType) -> bool {
-    matches!(asset_type, AssetType::Prefab | AssetType::Scene)
+    matches!(asset_type, AssetType::Prefab | AssetType::MultiPrefab)
 }
 
 pub fn update_hierarchy_window_system(

@@ -619,7 +619,7 @@ pub fn apply_project_path_change(
     rekey_registered_assets::<AudioClip>(res.as_mut(), &old_key, new_key);
     rekey_registered_assets::<AnimationClip>(res.as_mut(), &old_key, new_key);
     rekey_registered_assets::<Prefab>(res.as_mut(), &old_key, new_key);
-    rekey_registered_assets::<Scene>(res.as_mut(), &old_key, new_key);
+    rekey_registered_assets::<MultiPrefab>(res.as_mut(), &old_key, new_key);
 }
 
 fn rekey_registered_assets<T: 'static + Send + Sync>(res: ResourcesHolderMut, old_key: &str, new_key: Option<&str>) {

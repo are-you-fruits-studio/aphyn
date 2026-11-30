@@ -1,5 +1,5 @@
 {
-  "asset_type": "scene",
+  "asset_type": "multi_prefab",
   "entities": {
     "1": {
       "aphyn::CameraComponent": {

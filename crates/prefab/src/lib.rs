@@ -1,9 +1,9 @@
 //! # aphyn_prefab
 //!
-//! Defines the engine's in-memory prefab and scene formats — reusable templates of entities and
+//! Defines the engine's in-memory prefab and multi-prefab formats — reusable templates of entities and
 //! their serialized components — together with the helpers that convert an entity's components
-//! to and from that format. A [`Prefab`] has a root entity (its first entity); a [`Scene`] has
-//! none and is just a set of entities. Spawned entities keep no link to the prefab or scene they
+//! to and from that format. A [`Prefab`] has a root entity (its first entity); a [`MultiPrefab`] has
+//! none and is just a set of entities. Spawned entities keep no link to the prefab or multi-prefab they
 //! came from.
 //!
 //! # How to use
@@ -46,13 +46,13 @@
 //! assert_eq!(prefab.entities.0.len(), 1);
 //! ```
 //!
-//! A [`Scene`] is built the same way (`Scene::empty()`, then fill `scene.entities`).
+//! A [`MultiPrefab`] is built the same way (`MultiPrefab::empty()`, then fill `multi_prefab.entities`).
 //!
 //! #### Recording and restoring an entity's components
 //!
 //! [`serialize_components`] captures every component of an entity as a map from component id
 //! to serialized payload, and [`deserialize_entity_components`] adds them to an entity. Both take a registry-backed
-//! [`SerializerCtx`]; loading prefab and scene files, instantiating them, and recording
+//! [`SerializerCtx`]; loading prefab and multi-prefab files, instantiating them, and recording
 //! hierarchies or whole worlds live in `aphyn_asset_loading`:
 //!
 //! ```ignore
@@ -71,14 +71,14 @@
 //!
 //! #### Data model
 //!
-//! [`Prefab`] and [`Scene`] each hold only [`SerializedEntities`] — an `FfiIndexMap` from a
+//! [`Prefab`] and [`MultiPrefab`] each hold only [`SerializedEntities`] — an `FfiIndexMap` from a
 //! local entity id (`u64`) to [`SerializedEntityComponents`], an `FfiIndexMap` from component
 //! id to the component's [`SerializedValue`] payload. All of these are `#[repr(C)]`. The ids are
-//! local to the prefab or scene: instantiation creates one real entity per id and resolves entity
+//! local to the prefab or multi-prefab: instantiation creates one real entity per id and resolves entity
 //! references inside component data through those ids. Both wrappers implement [`Serializable`]
 //! by delegating to their map, and `SerializedValue` is serializable as-is, so the component
 //! payloads pass through (de)serialization verbatim. The two types differ only in meaning: a
-//! prefab's first entity is its root, a scene has no root. Keep their layouts in sync.
+//! prefab's first entity is its root, a multi-prefab has no root. Keep their layouts in sync.
 //!
 //! Neither stores the assets its components reference. Asset handles stay in the payloads as
 //! asset keys and are resolved against the world's asset storages on instantiation (see
@@ -101,10 +101,10 @@
 //!
 //! #### Where the rest of the pipeline lives
 //!
-//! This crate only owns the format and the per-component conversion. Reading prefab and scene
+//! This crate only owns the format and the per-component conversion. Reading prefab and multi-prefab
 //! files, loading their dependencies, instantiating them into the world, and recording entities
 //! into them live in `aphyn_asset_loading`, and the `AssetStorageResource<Prefab>` and
-//! `AssetStorageResource<Scene>` are inserted there by `add_asset_module_to`.
+//! `AssetStorageResource<MultiPrefab>` are inserted there by `add_asset_module_to`.
 //! [`serialize_prefab_single_entity`] and [`deserialize_entity_components`] are marked `todo`:
 //! the former always stores the entity under id `0`.
 
@@ -169,12 +169,12 @@ impl Prefab {
 
 #[repr(C)]
 #[derive(Debug, Clone)]
-pub struct Scene {
+pub struct MultiPrefab {
     pub entities: SerializedEntities,
     // todo: precache dependencies (map<str, AssetHandle>)
 }
 
-impl Scene {
+impl MultiPrefab {
     pub fn empty() -> Self {
         Self {
             entities: Default::default(),

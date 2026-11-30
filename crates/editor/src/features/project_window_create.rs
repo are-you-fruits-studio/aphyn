@@ -70,7 +70,7 @@ enum ProjectEntryCreateKind {
     Shader,
     ComputeShader,
     Prefab,
-    Scene,
+    MultiPrefab,
     Texture,
     Mesh,
     AudioClip,
@@ -85,7 +85,7 @@ impl ProjectEntryCreateKind {
         Self::Shader,
         Self::ComputeShader,
         Self::Prefab,
-        Self::Scene,
+        Self::MultiPrefab,
         Self::Texture,
         Self::Mesh,
         Self::AudioClip,
@@ -100,7 +100,7 @@ impl ProjectEntryCreateKind {
             Self::Shader => "Shader",
             Self::ComputeShader => "Compute shader",
             Self::Prefab => "Prefab",
-            Self::Scene => "Scene",
+            Self::MultiPrefab => "Multi Prefab",
             Self::Texture => "Texture",
             Self::Mesh => "Mesh",
             Self::AudioClip => "Audio clip",
@@ -116,7 +116,7 @@ impl ProjectEntryCreateKind {
             Self::Shader => "New Shader",
             Self::ComputeShader => "New Compute Shader",
             Self::Prefab => "New Prefab",
-            Self::Scene => "New Scene",
+            Self::MultiPrefab => "New Multi Prefab",
             Self::Texture => "New Texture",
             Self::Mesh => "New Mesh",
             Self::AudioClip => "New Audio Clip",
@@ -132,7 +132,7 @@ impl ProjectEntryCreateKind {
             Self::Shader => Some(AssetType::Shader),
             Self::ComputeShader => Some(AssetType::ComputeShader),
             Self::Prefab => Some(AssetType::Prefab),
-            Self::Scene => Some(AssetType::Scene),
+            Self::MultiPrefab => Some(AssetType::MultiPrefab),
             Self::Texture => Some(AssetType::Texture),
             Self::Mesh => Some(AssetType::Mesh),
             Self::AudioClip => Some(AssetType::AudioClip),
@@ -246,8 +246,8 @@ fn create_asset(
                 save_asset_from_world_res(res.as_ref(), &key)
             })
         }
-        AssetType::Scene => {
-            register_asset(res.as_mut(), &key, Scene::empty());
+        AssetType::MultiPrefab => {
+            register_asset(res.as_mut(), &key, MultiPrefab::empty());
             save_asset_from_world_res(res.as_ref(), &key)
         }
         AssetType::Font => None,

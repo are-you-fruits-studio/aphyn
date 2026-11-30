@@ -47,7 +47,7 @@ pub fn load_asset_to_world_res(
                 AssetType::Font => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<Font>>("", value),
                 AssetType::AudioClip => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<AudioClip>>("", value),
                 AssetType::Prefab => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<Prefab>>("", value),
-                AssetType::Scene => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<Scene>>("", value),
+                AssetType::MultiPrefab => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<MultiPrefab>>("", value),
                 AssetType::Shader => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<Shader>>("", value),
                 AssetType::ComputeShader => {
                     _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<ComputeShader>>("", value)

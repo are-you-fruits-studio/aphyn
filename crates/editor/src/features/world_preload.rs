@@ -437,7 +437,7 @@ fn build_simulated_world(
                 res.insert(AssetStorageResource::<AudioClip>::new());
                 res.insert(AssetStorageResource::<AnimationClip>::new());
                 res.insert(AssetStorageResource::<Prefab>::new());
-                res.insert(AssetStorageResource::<Scene>::new());
+                res.insert(AssetStorageResource::<MultiPrefab>::new());
 
                 // asset files may reference the built-in templates, which Start would register too late
                 insert_builtin_render_assets_to(res.as_mut());
@@ -456,12 +456,12 @@ fn spawn_play_scene_system(mut world: WorldDataMut) {
     return_if_not!(Some(play_scene) = res.get::<PlaySceneResource>());
     return_if_not!(
         Some(scene) = res
-            .get::<AssetStorageResource<Scene>>()
+            .get::<AssetStorageResource<MultiPrefab>>()
             .and_then(|s| s.get_registered(play_scene.asset_key.as_str()))
             .cloned()
     );
 
-    instantiate_scene(res.as_ref(), ent, scene);
+    instantiate_multi_prefab(res.as_ref(), ent, scene);
 }
 
 // todo: make simulated world ticking panic-safe and freeze-safe.

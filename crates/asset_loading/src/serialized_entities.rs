@@ -5,7 +5,9 @@ use aphyn_asset_storage::AssetStorageResource;
 use aphyn_audio::AudioClip;
 use aphyn_ecs::*;
 use aphyn_ffi::{FfiIndexMap, FfiString};
-use aphyn_prefab::{Prefab, Scene, SerializedEntities, deserialize_component, deserialize_entity_components, serialize_components};
+use aphyn_prefab::{
+    MultiPrefab, Prefab, SerializedEntities, deserialize_component, deserialize_entity_components, serialize_components,
+};
 use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
 use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
@@ -63,7 +65,7 @@ pub fn instantiate_serialized_entities(
                 .map(AssetHandleCtx::Registered),
             res.get::<AssetStorageResource<Font>>().map(AssetHandleCtx::Registered),
             res.get::<AssetStorageResource<Prefab>>().map(AssetHandleCtx::Registered),
-            res.get::<AssetStorageResource<Scene>>().map(AssetHandleCtx::Registered),
+            res.get::<AssetStorageResource<MultiPrefab>>().map(AssetHandleCtx::Registered),
             res.get::<AssetStorageResource<AnimationClip>>()
                 .map(AssetHandleCtx::Registered),
         );
@@ -78,7 +80,7 @@ pub fn instantiate_serialized_entities(
         insert_optional::<AssetHandleCtxKey<ComputeShader>>(&mut context, &entries.6);
         insert_optional::<AssetHandleCtxKey<Font>>(&mut context, &entries.7);
         insert_optional::<AssetHandleCtxKey<Prefab>>(&mut context, &entries.8);
-        insert_optional::<AssetHandleCtxKey<Scene>>(&mut context, &entries.9);
+        insert_optional::<AssetHandleCtxKey<MultiPrefab>>(&mut context, &entries.9);
         insert_optional::<AssetHandleCtxKey<AnimationClip>>(&mut context, &entries.10);
 
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());

@@ -1,15 +1,15 @@
 //! # aphyn_asset_loading
 //!
-//! Loads engine assets — textures, materials, meshes, audio clips, fonts, prefabs, and scenes — from
+//! Loads engine assets — textures, materials, meshes, audio clips, fonts, prefabs, and multi-prefabs — from
 //! asset files on disk into the world's asset storages, registered under a key so the rest of
-//! the engine can reference them by name, and instantiates or records prefabs and scenes.
+//! the engine can reference them by name, and instantiates or records prefabs and multi-prefabs.
 //!
 //! # How to use
 //!
 //! Every asset is identified by a **key**: the `/`-separated path, relative to the `assets/`
 //! directory, of a small JSON *asset file* with the `.asset` extension. The file declares an
 //! `asset_type` (`"texture"`, `"material"`, `"material_template"`, `"shader"`, `"compute_shader"`,
-//! `"mesh"`, `"audio_clip"`, `"animation_clip"`, `"prefab"`, `"scene"`, or `"font"`) and the asset's settings, and usually points
+//! `"mesh"`, `"audio_clip"`, `"animation_clip"`, `"prefab"`, `"multi_prefab"`, or `"font"`) and the asset's settings, and usually points
 //! at a raw payload (image, `.wgsl`, `.obj`, `.wav`, `.ttf`/`.otf`) by a further `assets/`-relative path; an empty
 //! payload path loads a placeholder asset (except for shaders). The module is part of the engine's
 //! default modules (`add_default_modules_to`), which also registers the texture, material, template,
@@ -133,21 +133,21 @@
 //! let prefab = record_into_prefab(res.as_ref(), ent.as_ref(), root).unwrap();
 //! ```
 //!
-//! #### Scenes
+//! #### Multi-prefabs
 //!
-//! A scene asset file has the same shape as a prefab one, with `"asset_type": "scene"`. A
-//! [`Scene`] has no root: [`instantiate_scene`] spawns all its entities and returns nothing, and
-//! [`record_into_scene`] captures every entity in the world:
+//! A multi-prefab asset file has the same shape as a prefab one, with `"asset_type": "multi_prefab"`. A
+//! [`MultiPrefab`] has no root: [`instantiate_multi_prefab`] spawns all its entities and returns nothing, and
+//! [`record_into_multi_prefab`] captures every entity in the world:
 //!
 //! ```ignore
 //! use aphyn::*;
 //!
-//! let scene = res.get::<AssetStorageResource<Scene>>().unwrap()
-//!     .get_registered("scenes/level_1.asset").unwrap().clone();
+//! let multi_prefab = res.get::<AssetStorageResource<MultiPrefab>>().unwrap()
+//!     .get_registered("multi_prefabs/level_1.asset").unwrap().clone();
 //!
-//! instantiate_scene(res.as_ref(), ent.as_mut(), scene);
+//! instantiate_multi_prefab(res.as_ref(), ent.as_mut(), multi_prefab);
 //!
-//! let recorded = record_into_scene(res.as_ref(), ent.as_ref()).unwrap();
+//! let recorded = record_into_multi_prefab(res.as_ref(), ent.as_ref()).unwrap();
 //! ```
 //!
 //! # How to maintain
@@ -155,7 +155,7 @@
 //! #### Startup loading
 //!
 //! [`add_asset_module_to`] inserts the `AssetStorageResource<Prefab>`,
-//! `AssetStorageResource<Scene>` and [`AssetsDirResource`], and registers
+//! `AssetStorageResource<MultiPrefab>` and [`AssetsDirResource`], and registers
 //! [`load_all_assets_system`] in the `Start` schedule under [`SYSTEM_GROUP_ASSETS`]. It calls
 //! [`load_all_assets`] with the directory from [`AssetsDirResource`] (default:
 //! [`default_assets_dir`]; the editor points it at the opened project's `assets/`), which
@@ -174,7 +174,7 @@
 //!
 //! There is one serializer registry, the world's read-only `SerializersResource`, built at app start. Asset
 //! files name types only by the serialized names given at registration (component ids in prefabs and
-//! scenes, track component and value types in animation clips), never by `std::any::type_name`.
+//! multi-prefabs, track component and value types in animation clips), never by `std::any::type_name`.
 //! [`register_asset_loading_serializers`] (called by `aphyn_modules::register_common_transserializers`)
 //! registers into its builder during app init, per asset type, an [`AssetHandleSerializer`], a [`DirectAssetLoadSerializer`]
 //! and (except fonts) a [`DirectAssetSaveSerializer`], plus one [`EntityIdSerializer`]. These are
@@ -191,7 +191,7 @@
 //! - [`DirectAssetLoadCtx`] (key [`DirectAssetLoadCtxKey<T>`]) is what a
 //!   [`DirectDeserializedAsset`] deserializes through: the loader, storage and key to load under.
 //! - [`DirectSerializableAsset`] saves through the `AssetHandleCtx` entry's storage and a static
-//!   per-type extractor (the asset's metadata, or a prefab's / scene's entities); deserializing it
+//!   per-type extractor (the asset's metadata, or a prefab's / multi-prefab's entities); deserializing it
 //!   reports an error.
 //!
 //! The builders below create these entries (and the [`std::sync::Mutex`]es around the storages
@@ -210,7 +210,7 @@
 //! font storage is optional). [`load_asset_single`] loads one asset's content under a given key
 //! (`DirectAssetLoadCtx` entries) while resolving other handles only from what is already
 //! registered (`RegisteredLocked`). The font storage is optional in every builder (a world without
-//! the UI module has none, and its fonts then stay unresolved). Every builder takes the scene storage next to the prefab one,
+//! the UI module has none, and its fonts then stay unresolved). Every builder takes the multi-prefab storage next to the prefab one,
 //! so the `*_from_world` variants return `None` when either storage is missing; the loading ones
 //! fetch the resources out of [`aphyn_ecs::ResourcesHolderMut`] through raw pointers.
 //! The loading variants need `AssetStorageResource<Material>` in the world, which this module
@@ -286,26 +286,26 @@
 //! - **Prefab** — [`PrefabLoader`] deserializes the file (an `entities` list of `entity_id` +
 //!   `components`) with a pure context, then deserializes every component through the loading
 //!   context so the assets it references get loaded.
-//! - **Scene** — [`SceneLoader`] does the same for scene files.
+//! - **MultiPrefab** — [`MultiPrefabLoader`] does the same for multi-prefab files.
 //!
 //! The `*HandleLoader` types and the [`AssetLoader`] trait wrap these loaders with a
 //! cache-or-load-from-key path ([`AssetLoader::get_or_load_from_key`]) that is not used by the
 //! startup loading.
 //!
-//! #### Prefab and scene instantiation and recording
+//! #### Prefab and multi-prefab instantiation and recording
 //!
-//! The shared machinery lives in `serialized_entities.rs`; `prefab.rs` and `scene.rs` only add
+//! The shared machinery lives in `serialized_entities.rs`; `prefab.rs` and `multi_prefab.rs` only add
 //! the root handling. [`instantiate_serialized_entities`] creates one entity per local id, then
 //! deserializes every component through a context whose [`EntityIdCtx`] maps stored ids to the
 //! new entities (`0` is the empty entity) and whose `AssetHandleCtx::Registered` entry per asset
 //! type resolves an asset key to the handle already registered under it in the world's
 //! `AssetStorageResource` (textures, materials, meshes, audio clips, shaders, compute shaders, fonts,
-//! prefabs, scenes). It loads nothing: a key that isn't registered, or a missing storage (no entry), reports an error and leaves
+//! prefabs, multi-prefabs). It loads nothing: a key that isn't registered, or a missing storage (no entry), reports an error and leaves
 //! the handle empty. [`instantiate_prefab`] returns the
-//! entity of the first id (the root); [`instantiate_scene`] returns nothing.
+//! entity of the first id (the root); [`instantiate_multi_prefab`] returns nothing.
 //! [`record_serialized_entities`] serializes the given entities with entity references mapped
 //! to their ids. [`record_into_prefab`] feeds it the hierarchy walked breadth-first through
-//! `ParentComponent`; [`record_into_scene`] feeds it every entity in the world, sorted by index.
+//! `ParentComponent`; [`record_into_multi_prefab`] feeds it every entity in the world, sorted by index.
 //! Both use the id `index + 1`. [`override_entity_components`] removes all components of an
 //! entity and deserializes the given ones onto it. [`deserialize_entity_component_at_path`]
 //! writes one component at a path with the same id mapping, adding the component when the
@@ -319,8 +319,8 @@ mod audio_clip;
 mod font;
 mod material;
 mod mesh;
+mod multi_prefab;
 mod prefab;
-mod scene;
 mod serialized_entities;
 mod serializers;
 mod shader;
@@ -334,15 +334,15 @@ use std::{
 use aphyn_animation::AnimationClip;
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_audio::AudioClip;
-use aphyn_prefab::{Prefab, Scene};
+use aphyn_prefab::{Prefab, MultiPrefab};
 use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
 use aphyn_serialization::{SerializedPrimitive, SerializedValue, SerializerCtx};
 pub use audio_clip::*;
 pub use font::*;
 pub use material::*;
 pub use mesh::*;
+pub use multi_prefab::*;
 pub use prefab::*;
-pub use scene::*;
 pub use serialized_entities::*;
 pub use serializers::*;
 pub use shader::*;
@@ -383,7 +383,7 @@ pub fn default_assets_dir() -> PathBuf {
 pub fn add_asset_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     data.resources_mut().insert(AssetsDirResource::default());
     data.resources_mut().insert(AssetStorageResource::<Prefab>::new());
-    data.resources_mut().insert(AssetStorageResource::<Scene>::new());
+    data.resources_mut().insert(AssetStorageResource::<MultiPrefab>::new());
 
     behavior
         .get_mut(Schedule::Start)
@@ -410,7 +410,7 @@ pub enum AssetType {
     Font,
     AudioClip,
     Prefab,
-    Scene,
+    MultiPrefab,
     Shader,
     ComputeShader,
     MaterialTemplate,
@@ -426,7 +426,7 @@ impl AssetType {
             AssetType::Font => "font",
             AssetType::AudioClip => "audio_clip",
             AssetType::Prefab => "prefab",
-            AssetType::Scene => "scene",
+            AssetType::MultiPrefab => "multi_prefab",
             AssetType::Shader => "shader",
             AssetType::ComputeShader => "compute_shader",
             AssetType::MaterialTemplate => "material_template",
@@ -442,7 +442,7 @@ impl AssetType {
             "font" => Some(AssetType::Font),
             "audio_clip" => Some(AssetType::AudioClip),
             "prefab" => Some(AssetType::Prefab),
-            "scene" => Some(AssetType::Scene),
+            "multi_prefab" => Some(AssetType::MultiPrefab),
             "shader" => Some(AssetType::Shader),
             "compute_shader" => Some(AssetType::ComputeShader),
             "material_template" => Some(AssetType::MaterialTemplate),
@@ -572,7 +572,7 @@ pub fn load_all_assets(mut res: ResourcesHolderMut, assets_dir_path: impl AsRef<
                     AssetType::AudioClip => _ = serializer_ctx.deserialize_default::<AssetHandle<AudioClip>>("", &serialized_value),
                     AssetType::Font => _ = serializer_ctx.deserialize_default::<AssetHandle<aphyn_ui::Font>>("", &serialized_value),
                     AssetType::Prefab => _ = serializer_ctx.deserialize_default::<AssetHandle<Prefab>>("", &serialized_value),
-                    AssetType::Scene => _ = serializer_ctx.deserialize_default::<AssetHandle<Scene>>("", &serialized_value),
+                    AssetType::MultiPrefab => _ = serializer_ctx.deserialize_default::<AssetHandle<MultiPrefab>>("", &serialized_value),
                     AssetType::Shader => _ = serializer_ctx.deserialize_default::<AssetHandle<Shader>>("", &serialized_value),
                     AssetType::ComputeShader => {
                         _ = serializer_ctx.deserialize_default::<AssetHandle<ComputeShader>>("", &serialized_value)

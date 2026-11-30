@@ -5,7 +5,7 @@ use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_audio::{AudioClip, AudioClipAssetMetadata};
 use aphyn_ecs::{EntityId, TypesRegistryCache};
 use aphyn_ffi::FfiString;
-use aphyn_prefab::{Prefab, Scene};
+use aphyn_prefab::{MultiPrefab, Prefab};
 use aphyn_render::{
     ComputeShader, CoordinateSpaceType, Material, MaterialTemplate, Shader, StandardMesh, StandardMeshAssetMetadata, StandardTexture,
 };
@@ -96,7 +96,7 @@ pub fn register_asset_loading_serializers(types: &TypesRegistryCache, registry: 
     register_asset_serializers::<ComputeShader>(types, "aphyn::ComputeShader", registry);
     register_asset_serializers::<Font>(types, "aphyn::Font", registry);
     register_asset_serializers::<Prefab>(types, "aphyn::Prefab", registry);
-    register_asset_serializers::<Scene>(types, "aphyn::Scene", registry);
+    register_asset_serializers::<MultiPrefab>(types, "aphyn::MultiPrefab", registry);
     register_asset_serializers::<AnimationClip>(types, "aphyn::AnimationClip", registry);
 
     registry.register(
@@ -161,8 +161,8 @@ pub fn register_asset_loading_serializers(types: &TypesRegistryCache, registry: 
     );
     registry.register(
         types,
-        "aphyn::DirectSerializableAsset<aphyn::Scene>",
-        DirectAssetSaveSerializer::<Scene, _>::new(|ctx, s| {
+        "aphyn::DirectSerializableAsset<aphyn::MultiPrefab>",
+        DirectAssetSaveSerializer::<MultiPrefab, _>::new(|ctx, s| {
             serialize_entities_no_deps(ctx.map_state(|_| PureSerializerCtxState), &s.entities)
         }),
     );

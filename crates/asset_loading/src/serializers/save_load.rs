@@ -2,7 +2,7 @@ use aphyn_animation::AnimationClip;
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_audio::AudioClip;
 use aphyn_ecs::{ResourcesHolderRef, TypesRegistryCache};
-use aphyn_prefab::{Prefab, Scene};
+use aphyn_prefab::{MultiPrefab, Prefab};
 use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
 use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
@@ -19,7 +19,7 @@ pub fn save_load_with_asset_serializers_from_world<R>(
         &*res.get::<SerializersResource>()?,
         res.types(),
         &*res.get::<AssetStorageResource<Prefab>>()?,
-        &*res.get::<AssetStorageResource<Scene>>()?,
+        &*res.get::<AssetStorageResource<MultiPrefab>>()?,
         &*res.get::<AssetStorageResource<StandardTexture>>()?,
         &*res.get::<AssetStorageResource<Material>>()?,
         &*res.get::<AssetStorageResource<MaterialTemplate>>()?,
@@ -38,7 +38,7 @@ pub fn save_load_with_asset_serializers<R>(
     serializers: &TransSerializerRegistry,
     local_types: &TypesRegistryCache,
     prefabs: &AssetStorageResource<Prefab>,
-    scenes: &AssetStorageResource<Scene>,
+    multi_prefabs: &AssetStorageResource<MultiPrefab>,
     textures: &AssetStorageResource<StandardTexture>,
     materials: &AssetStorageResource<Material>,
     templates: &AssetStorageResource<MaterialTemplate>,
@@ -53,7 +53,7 @@ pub fn save_load_with_asset_serializers<R>(
 ) -> R {
     let entries = (
         AssetHandleCtx::Registered(prefabs),
-        AssetHandleCtx::Registered(scenes),
+        AssetHandleCtx::Registered(multi_prefabs),
         AssetHandleCtx::Registered(textures),
         AssetHandleCtx::Registered(materials),
         AssetHandleCtx::Registered(templates),
@@ -68,7 +68,7 @@ pub fn save_load_with_asset_serializers<R>(
     let mut context = ContextData::new()
         .with::<EntityIdCtxKey>(&entity_ids)
         .with::<AssetHandleCtxKey<Prefab>>(&entries.0)
-        .with::<AssetHandleCtxKey<Scene>>(&entries.1)
+        .with::<AssetHandleCtxKey<MultiPrefab>>(&entries.1)
         .with::<AssetHandleCtxKey<StandardTexture>>(&entries.2)
         .with::<AssetHandleCtxKey<Material>>(&entries.3)
         .with::<AssetHandleCtxKey<MaterialTemplate>>(&entries.4)

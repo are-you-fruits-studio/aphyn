@@ -184,7 +184,7 @@ fn update_project_title_system(
 }
 
 fn can_play(opened_asset: &OpenedEntitiesAssetResource) -> bool {
-    opened_asset.asset_type == Some(AssetType::Scene)
+    opened_asset.asset_type == Some(AssetType::MultiPrefab)
 }
 
 fn open_game_window_on_play_system(mut world: WorldDataMut) {
