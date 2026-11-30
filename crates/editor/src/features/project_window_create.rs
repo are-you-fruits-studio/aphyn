@@ -71,6 +71,7 @@ enum ProjectEntryCreateKind {
     ComputeShader,
     Prefab,
     MultiPrefab,
+    Scene,
     Texture,
     Mesh,
     AudioClip,
@@ -78,7 +79,7 @@ enum ProjectEntryCreateKind {
 }
 
 impl ProjectEntryCreateKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Folder,
         Self::Material,
         Self::MaterialTemplate,
@@ -86,6 +87,7 @@ impl ProjectEntryCreateKind {
         Self::ComputeShader,
         Self::Prefab,
         Self::MultiPrefab,
+        Self::Scene,
         Self::Texture,
         Self::Mesh,
         Self::AudioClip,
@@ -101,6 +103,7 @@ impl ProjectEntryCreateKind {
             Self::ComputeShader => "Compute shader",
             Self::Prefab => "Prefab",
             Self::MultiPrefab => "Multi Prefab",
+            Self::Scene => "Scene",
             Self::Texture => "Texture",
             Self::Mesh => "Mesh",
             Self::AudioClip => "Audio clip",
@@ -117,6 +120,7 @@ impl ProjectEntryCreateKind {
             Self::ComputeShader => "New Compute Shader",
             Self::Prefab => "New Prefab",
             Self::MultiPrefab => "New Multi Prefab",
+            Self::Scene => "New Scene",
             Self::Texture => "New Texture",
             Self::Mesh => "New Mesh",
             Self::AudioClip => "New Audio Clip",
@@ -133,6 +137,7 @@ impl ProjectEntryCreateKind {
             Self::ComputeShader => Some(AssetType::ComputeShader),
             Self::Prefab => Some(AssetType::Prefab),
             Self::MultiPrefab => Some(AssetType::MultiPrefab),
+            Self::Scene => Some(AssetType::Scene),
             Self::Texture => Some(AssetType::Texture),
             Self::Mesh => Some(AssetType::Mesh),
             Self::AudioClip => Some(AssetType::AudioClip),
@@ -248,6 +253,10 @@ fn create_asset(
         }
         AssetType::MultiPrefab => {
             register_asset(res.as_mut(), &key, MultiPrefab::empty());
+            save_asset_from_world_res(res.as_ref(), &key)
+        }
+        AssetType::Scene => {
+            register_asset(res.as_mut(), &key, Scene::empty());
             save_asset_from_world_res(res.as_ref(), &key)
         }
         AssetType::Font => None,

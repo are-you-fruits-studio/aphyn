@@ -95,7 +95,7 @@ mod tests {
     use aphyn_audio::AudioClip;
     use aphyn_ffi::FfiString;
     use aphyn_math::Vec4;
-    use aphyn_prefab::{MultiPrefab, Prefab};
+    use aphyn_prefab::{MultiPrefab, Prefab, Scene};
     use aphyn_render::{
         ComputeShader, Material, MaterialData, MaterialDataEntry, MaterialDataValue, MaterialInput, MaterialTemplate,
         MaterialTextureFallback, Shader, StandardMesh, StandardTexture,
@@ -169,6 +169,7 @@ mod tests {
             &local,
             &AssetStorageResource::<Prefab>::new(),
             &AssetStorageResource::<MultiPrefab>::new(),
+            &AssetStorageResource::<Scene>::new(),
             textures,
             materials,
             templates,

@@ -4,7 +4,8 @@
 //! their serialized components — together with the helpers that convert an entity's components
 //! to and from that format. A [`Prefab`] has a root entity (its first entity); a [`MultiPrefab`] has
 //! none and is just a set of entities. Spawned entities keep no link to the prefab or multi-prefab they
-//! came from.
+//! came from. A [`Scene`] is a multi-prefab plus serialized resources; the engine spawns only the
+//! bootstrap scene, at startup (see `aphyn_asset_loading`).
 //!
 //! # How to use
 //!
@@ -47,6 +48,38 @@
 //! ```
 //!
 //! A [`MultiPrefab`] is built the same way (`MultiPrefab::empty()`, then fill `multi_prefab.entities`).
+//! A [`Scene`] also maps resource names to payloads in `scene.resources`:
+//!
+//! ```
+//! use aphyn_prefab::Scene;
+//! use aphyn_serialization::SerializedValue;
+//!
+//! let mut scene = Scene::empty();
+//! scene.resources.0.insert("my_crate::Score".into(), SerializedValue::Null);
+//!
+//! assert!(scene.entities.0.is_empty());
+//! assert_eq!(scene.resources.0.len(), 1);
+//! ```
+//!
+//! #### Recording and restoring a resource
+//!
+//! Resources go through the same registry as components: a resource type needs a registered
+//! serializer to be stored in a scene. [`serialize_resource`] returns the resource's serialized name
+//! and payload. [`deserialize_resource`] fills a resource from a payload: in place when it is given the
+//! resource's current value, otherwise from the serializer's default. It takes and returns the value
+//! instead of a resources holder, so the caller can take the resource out of the world while the
+//! context borrows other resources (asset storages) from it. [`find_resource_type_info`] finds a
+//! resource's type info by its `AnyTypeId`, which is what `get_any` / `remove_any` take:
+//!
+//! ```ignore
+//! use aphyn::*;
+//!
+//! let id = serializers.type_id_of_name("my_game::Score").unwrap();
+//! let current = find_resource_type_info(res.as_ref(), id).and_then(|info| res.remove_any(info));
+//! // build `ctx` from the world's serializers (borrowing `res` immutably), then:
+//! let score = deserialize_resource(current, id, ctx.as_mut(), "", &payload).unwrap();
+//! res.insert_any(score);
+//! ```
 //!
 //! #### Recording and restoring an entity's components
 //!
@@ -80,6 +113,10 @@
 //! payloads pass through (de)serialization verbatim. The two types differ only in meaning: a
 //! prefab's first entity is its root, a multi-prefab has no root. Keep their layouts in sync.
 //!
+//! [`Scene`] adds [`SerializedResources`] (an `FfiIndexMap` from a resource's serialized name to its
+//! payload) next to its entities. Entity references inside resource payloads use the scene's local
+//! entity ids, like component payloads do.
+//!
 //! Neither stores the assets its components reference. Asset handles stay in the payloads as
 //! asset keys and are resolved against the world's asset storages on instantiation (see
 //! `aphyn_asset_loading`); precaching them is a `todo`.
@@ -103,13 +140,13 @@
 //!
 //! This crate only owns the format and the per-component conversion. Reading prefab and multi-prefab
 //! files, loading their dependencies, instantiating them into the world, and recording entities
-//! into them live in `aphyn_asset_loading`, and the `AssetStorageResource<Prefab>` and
-//! `AssetStorageResource<MultiPrefab>` are inserted there by `add_asset_module_to`.
+//! into them live in `aphyn_asset_loading`, and the `AssetStorageResource<Prefab>`,
+//! `AssetStorageResource<MultiPrefab>` and `AssetStorageResource<Scene>` are inserted there by `add_asset_module_to`.
 //! [`serialize_prefab_single_entity`] and [`deserialize_entity_components`] are marked `todo`:
 //! the former always stores the entity under id `0`.
 
 use aphyn_ecs::*;
-use aphyn_ffi::{FfiIndexMap, FfiString};
+use aphyn_ffi::{FfiExtendedTypeInfo, FfiIndexMap, FfiString};
 use aphyn_serialization::*;
 
 #[repr(C)]
@@ -178,6 +215,43 @@ impl MultiPrefab {
     pub fn empty() -> Self {
         Self {
             entities: Default::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Debug, Clone)]
+pub struct SerializedResources(pub FfiIndexMap<FfiString, SerializedValue>);
+
+impl<S: Copy + SerializerCtxState<FfiString> + SerializerCtxState<SerializedValue>> Serializable<S> for SerializedResources {
+    fn serialize(&self, ctx: SerializerCtx<S>, path: &str) -> SerializedValue {
+        self.0.serialize(ctx, path)
+    }
+
+    fn deserialize(&mut self, ctx: SerializerCtx<S>, path: &str, serialized: &SerializedValue) {
+        self.0.deserialize(ctx, path, serialized)
+    }
+}
+
+impl From<FfiIndexMap<FfiString, SerializedValue>> for SerializedResources {
+    fn from(value: FfiIndexMap<FfiString, SerializedValue>) -> Self {
+        Self(value)
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct Scene {
+    pub entities: SerializedEntities,
+    pub resources: SerializedResources,
+    // todo: precache dependencies (map<str, AssetHandle>)
+}
+
+impl Scene {
+    pub fn empty() -> Self {
+        Self {
+            entities: Default::default(),
+            resources: Default::default(),
         }
     }
 }
@@ -272,4 +346,46 @@ pub fn deserialize_component(
     };
 
     entities.add_component_any(entity, component).is_ok()
+}
+
+pub fn serialize_resource(
+    resource: AnyRef,
+    mut serializer_ctx: SerializerCtx<TransSerializerCtxState>,
+) -> Option<(FfiString, SerializedValue)> {
+    let Some(name) = serializer_ctx.registry().name_of(resource.type_id()).map(FfiString::from) else {
+        serializer_ctx.report_err(SerializationError::MissingSerializer {
+            type_name: resource.type_info().short().name().into(),
+        });
+        return None;
+    };
+
+    let value = serializer_ctx.serialize_any(resource, "");
+    Some((name, value))
+}
+
+pub fn find_resource_type_info(resources: ResourcesHolderRef, id: AnyTypeId) -> Option<&'static FfiExtendedTypeInfo> {
+    let mut found = None;
+    resources.get_all(|resource| {
+        if found.is_none() && resource.type_id() == id {
+            found = Some(resource.type_info());
+        }
+    });
+    found
+}
+
+// deserializes into `existing` in place when given, otherwise into the serializer's default
+pub fn deserialize_resource(
+    existing: Option<AnyBox>,
+    id: AnyTypeId,
+    mut serializer_ctx: SerializerCtx<TransSerializerCtxState>,
+    path: &str,
+    serialized: &SerializedValue,
+) -> Option<AnyBox> {
+    match existing {
+        Some(mut resource) => {
+            serializer_ctx.deserialize_any(resource.as_any_mut(), path, serialized);
+            Some(resource)
+        }
+        None => serializer_ctx.deserialize_default_any_by_id(id, path, serialized),
+    }
 }

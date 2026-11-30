@@ -17,7 +17,7 @@ pub fn clone_asset_for_inspection(res: ResourcesHolderRef, key: &str) -> Option<
         AssetType::AudioClip => AnyRef::new(stored::<AudioClip>(res, key)?.meta()?, res.types().type_id_of()),
         AssetType::Material => AnyRef::new(stored::<Material>(res, key)?, res.types().type_id_of()),
         AssetType::MaterialTemplate => AnyRef::new(stored::<MaterialTemplate>(res, key)?, res.types().type_id_of()),
-        AssetType::Font | AssetType::Prefab | AssetType::MultiPrefab | AssetType::AnimationClip => return None,
+        AssetType::Font | AssetType::Prefab | AssetType::MultiPrefab | AssetType::Scene | AssetType::AnimationClip => return None,
     };
 
     reflect_clone(registry, value)
@@ -148,6 +148,6 @@ fn reload_asset(mut res: ResourcesHolderMut, key: &str, asset_type: AssetType, c
             Some(template) => replace_registered(res, key, template),
             None => false,
         },
-        AssetType::Font | AssetType::Prefab | AssetType::MultiPrefab | AssetType::AnimationClip => false,
+        AssetType::Font | AssetType::Prefab | AssetType::MultiPrefab | AssetType::Scene | AssetType::AnimationClip => false,
     }
 }

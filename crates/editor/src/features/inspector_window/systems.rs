@@ -27,7 +27,11 @@ use crate::{
         },
         number_drag::NumberInputFieldDraggedEvent,
         project_window_selection::{FileOpenedEvent, FileSelectedEvent, SelectedFileResource},
-        world_preload::{SimulatedWorld, SimulatedWorldResource},
+        scene_editing::{
+            add_inspected_scene_resource, open_scene_in_edit_world, refresh_inspected_scene_resources,
+            remove_inspected_scene_resource, restore_edit_world_resources, write_inspected_scene_resource,
+        },
+        world_preload::{SimulatedWorld, SimulatedWorldResource, SimulationMode},
     },
     prefabs::WindowComponent,
     theme::{self, PAL},
@@ -140,6 +144,17 @@ pub fn open_component_context_menu_system(
     return_if_not!(Some(component_id) = get_inspected_component_id(ent, ent_component));
     return_if_not!(Some(simulated_world) = &simulated_world.0);
 
+    let position = Vec2::from_array(input_res.mouse.position.map(|v| v as f32));
+
+    if is_inspected_scene_shown(simulated_world, &inspected_entity) {
+        let actions = vec![ComponentContextAction::RemoveResource];
+        context_menu_res.request_id =
+            generic_dropdown_res.request(actions.iter().map(|a| FfiString::from(a.label())).collect(), position);
+        context_menu_res.component_id = component_id;
+        context_menu_res.actions = actions;
+        return;
+    }
+
     let mut actions = vec![ComponentContextAction::Copy];
 
     if let Some(clipboard_component_id) = clipboard
@@ -164,7 +179,6 @@ pub fn open_component_context_menu_system(
 
     actions.push(ComponentContextAction::Remove);
 
-    let position = Vec2::from_array(input_res.mouse.position.map(|v| v as f32));
     context_menu_res.request_id =
         generic_dropdown_res.request(actions.iter().map(|a| FfiString::from(a.label())).collect(), position);
     context_menu_res.component_id = component_id;
@@ -183,6 +197,16 @@ pub fn apply_component_context_menu_system(
 
     return_if_not!(Some(idx) = generic_dropdown_res.take_selected(&mut context_menu.request_id));
     return_if_not!(Some(simulated_world) = &mut simulated_world.0);
+
+    if let ComponentContextAction::RemoveResource = context_menu.actions[idx as usize] {
+        if is_inspected_scene_shown(simulated_world, &inspected_entity)
+            && remove_inspected_scene_resource(simulated_world, context_menu.component_id)
+        {
+            asset_edited_evt.push(AssetEditedEvent::InspectedAsset);
+        }
+        return;
+    }
+
     return_if!(!is_inspected_entity_shown(simulated_world, &inspected_entity));
 
     let is_edited = match context_menu.actions[idx as usize] {
@@ -213,6 +237,7 @@ pub fn apply_component_context_menu_system(
             paste_component(sim_res.as_ref(), sim_ent, inspected_entity.selected_entity, &clipboard)
         }
         ComponentContextAction::Remove => remove_inspected_component(simulated_world, &inspected_entity, context_menu.component_id),
+        ComponentContextAction::RemoveResource => false,
     };
 
     if is_edited {
@@ -350,6 +375,17 @@ pub fn add_component_system(
 ) {
     return_if_not!(Some(simulated_world) = &mut simulated_world.0);
 
+    if is_inspected_scene_shown(simulated_world, &inspected_entity) {
+        for button_click_evt in button_click_evt.iter() {
+            continue_if_not!(Some(variant_c) = ent.get_component::<AddComponentVariantComponent>(button_click_evt.entity));
+
+            if add_inspected_scene_resource(simulated_world, variant_c.component_id) {
+                asset_edited_evt.push(AssetEditedEvent::InspectedAsset);
+            }
+        }
+        return;
+    }
+
     return_if!(!is_inspected_entity_shown(simulated_world, &inspected_entity));
 
     for button_click_evt in button_click_evt.iter() {
@@ -389,7 +425,9 @@ pub fn update_add_component_variants_system(
         return;
     };
 
-    if !is_inspected_entity_shown(simulated_world, &inspected_entity) {
+    if !is_inspected_entity_shown(simulated_world, &inspected_entity)
+        && !is_inspected_scene_shown(simulated_world, &inspected_entity)
+    {
         return;
     }
 
@@ -455,10 +493,20 @@ pub fn update_add_component_input_visibility_system(
     simulated_world: Res<SimulatedWorldResource>,
     mut input_field_selection_changed_evt: EvtMut<InputFieldSelectionChangedEvent>,
 ) {
-    let is_shown = simulated_world
+    let is_entity_shown = simulated_world
         .0
         .as_ref()
         .is_some_and(|w| is_inspected_entity_shown(w, &inspected_entity));
+    let is_scene_shown = simulated_world
+        .0
+        .as_ref()
+        .is_some_and(|w| is_inspected_scene_shown(w, &inspected_entity));
+    let is_shown = is_entity_shown || is_scene_shown;
+    let placeholder = if is_scene_shown {
+        "+ Add resource…"
+    } else {
+        "+ Add component…"
+    };
 
     let inputs = ent
         .query::<(EntityId, &AddComponentInputComponent, &InputFieldComponent)>()
@@ -473,6 +521,9 @@ pub fn update_add_component_input_visibility_system(
             ent_placeholder,
             !is_empty || selected_input.selected == ent_input,
         );
+        if let Some(text_c) = ent.get_component_mut::<TextComponent>(ent_placeholder) {
+            set_text_if_changed(text_c, placeholder);
+        }
 
         set_locally_disabled(ent.as_mut(), ent_input, !is_shown);
 
@@ -503,13 +554,17 @@ fn is_inspected_entity_shown(simulated_world: &SimulatedWorld, inspected_entity:
         .contains_entity(inspected_entity.selected_entity)
 }
 
-// EntityId::EMPTY for a multi-prefab, where root entities have no parent
+// EntityId::EMPTY for a multi-prefab, a scene or a playing world, where root entities have no parent
 pub fn get_hierarchy_root_parent(simulated_world: &SimulatedWorld, opened_asset: &OpenedEntitiesAssetResource) -> Option<EntityId> {
+    if simulated_world.mode == SimulationMode::Play {
+        return Some(EntityId::EMPTY);
+    }
+
     match opened_asset.asset_type {
         Some(AssetType::Prefab) => {
             Some(opened_asset.prefab_root).filter(|&e| simulated_world.data.as_ref().entities().contains_entity(e))
         }
-        Some(AssetType::MultiPrefab) => Some(EntityId::EMPTY),
+        Some(AssetType::MultiPrefab | AssetType::Scene) => Some(EntityId::EMPTY),
         _ => None,
     }
 }
@@ -975,15 +1030,20 @@ pub fn toggle_inspector_checkbox_system(
 enum InspectedTarget {
     Asset(AssetType),
     PrefabComponent { component_id: AnyTypeId },
+    SceneResource { resource_id: AnyTypeId },
 }
 
 impl InspectedTarget {
     fn edited_event(&self) -> AssetEditedEvent {
         match self {
-            InspectedTarget::Asset(_) => AssetEditedEvent::InspectedAsset,
+            InspectedTarget::Asset(_) | InspectedTarget::SceneResource { .. } => AssetEditedEvent::InspectedAsset,
             InspectedTarget::PrefabComponent { .. } => AssetEditedEvent::OpenedEntitiesAsset,
         }
     }
+}
+
+fn is_inspected_scene_shown(simulated_world: &SimulatedWorld, inspected_entity: &InspectedEntityResource) -> bool {
+    !is_inspected_entity_shown(simulated_world, inspected_entity) && simulated_world.scene.inspected.is_some()
 }
 
 fn get_inspected_target(
@@ -1004,6 +1064,16 @@ fn get_inspected_target(
     }
 
     let asset_type = get_asset_type(simulated_world.data.as_ref().resources(), inspected_asset.asset_key.as_str())?;
+
+    if asset_type == AssetType::Scene {
+        let resource_c = find_in_parents(ent.query::<&ChildComponent>(), ent_value, |e| {
+            ent.get_component::<InspectorComponentComponent>(e)
+        })?;
+
+        return Some(InspectedTarget::SceneResource {
+            resource_id: resource_c.component_type,
+        });
+    }
 
     if is_entities_asset(asset_type) {
         return None;
@@ -1047,6 +1117,23 @@ fn with_inspected_value<R>(
             })
             .flatten()
         }
+        InspectedTarget::SceneResource { resource_id } => {
+            let SimulatedWorld { data, scene, .. } = simulated_world;
+            let res = data.as_ref().resources();
+            let ent = data.as_ref().entities();
+            let registry = res.get::<ReflectionRegistryResource>()?;
+            let inspected = scene.inspected.as_mut()?;
+            let (_, _, copy) = inspected.resources.iter_mut().find(|(r, ..)| r == resource_id)?;
+
+            let (decoder, encoder) = match inspected.is_opened {
+                true => (EntityIdDecoder::World(ent), EntityIdEncoder::World(ent)),
+                false => (EntityIdDecoder::Empty, EntityIdEncoder::Empty),
+            };
+
+            save_load_with_asset_serializers_from_world(res, EntityIdCtx::new(decoder, encoder), |state| {
+                f(registry, state, copy.0.as_any_mut())
+            })
+        }
     }
 }
 
@@ -1081,6 +1168,12 @@ fn edit_inspected_target(
         );
     }
 
+    if let InspectedTarget::SceneResource { resource_id } = target
+        && is_edited
+    {
+        return write_inspected_scene_resource(simulated_world, *resource_id);
+    }
+
     is_edited
 }
 
@@ -1112,7 +1205,7 @@ fn apply_inspector_edit_to_simulated_world(
             component: *component_id,
             path: value_c.path.clone(),
         }),
-        InspectedTarget::Asset(_) => None,
+        InspectedTarget::Asset(_) | InspectedTarget::SceneResource { .. } => None,
     };
 
     is_edited.then(|| (target.edited_event(), field_edited))
@@ -1183,6 +1276,15 @@ pub fn save_simulated_entities_to_asset_system(
         Some(AssetType::MultiPrefab) => {
             return_if_not!(Some(multi_prefab) = record_into_multi_prefab(sim_res.as_ref(), sim_ent.as_ref()));
             replace_registered_asset(sim_res, asset_key, multi_prefab);
+        }
+        Some(AssetType::Scene) => {
+            return_if_not!(Some(multi_prefab) = record_into_multi_prefab(sim_res.as_ref(), sim_ent.as_ref()));
+            return_if_not!(Some(storage) = sim_res.into_get_mut::<AssetStorageResource<Scene>>());
+            return_if_not!(Some(handle) = storage.get_registered(asset_key).cloned());
+            // resources are written through the inspector, so only the entities are re-recorded
+            if let Some(scene) = storage.get_mut(&handle) {
+                scene.entities = multi_prefab.entities;
+            }
         }
         _ => {}
     }
@@ -1262,11 +1364,14 @@ pub fn open_entities_asset(
     asset_key: &str,
     path: &OsStr,
 ) {
-    let (res, mut ent, _evt) = world.data.as_mut().into_tuple_mut();
-
-    let asset_type = get_asset_type(res.as_ref(), asset_key);
+    let asset_type = get_asset_type(world.data.as_ref().resources(), asset_key);
 
     return_if!(!asset_type.is_some_and(is_entities_asset));
+
+    // the previously opened scene's resources leave the edit world with it
+    restore_edit_world_resources(world);
+
+    let (res, mut ent, _evt) = world.data.as_mut().into_tuple_mut();
 
     *inspected_entity = InspectedEntityResource::default();
     *opened_asset = OpenedEntitiesAssetResource::default();
@@ -1307,6 +1412,7 @@ pub fn open_entities_asset(
 
             instantiate_multi_prefab(res.as_ref(), ent.as_mut(), multi_prefab_handle);
         }
+        Some(AssetType::Scene) => open_scene_in_edit_world(world, asset_key),
         _ => return,
     }
 
@@ -1320,7 +1426,7 @@ pub fn open_entities_asset(
 }
 
 fn is_entities_asset(asset_type: AssetType) -> bool {
-    matches!(asset_type, AssetType::Prefab | AssetType::MultiPrefab)
+    matches!(asset_type, AssetType::Prefab | AssetType::MultiPrefab | AssetType::Scene)
 }
 
 pub fn update_hierarchy_window_system(
@@ -1543,13 +1649,20 @@ fn spawn_hierarchy_window_entries_recursively(
 
 pub fn change_inspected_asset_system(
     selected_file: Res<SelectedFileResource>,
-    simulated_world: Res<SimulatedWorldResource>,
+    mut simulated_world: ResMut<SimulatedWorldResource>,
+    opened_asset: Res<OpenedEntitiesAssetResource>,
     mut inspected_asset: ResMut<InspectedAssetResource>,
 ) {
     if inspected_asset.asset_key.as_str() != selected_file.potential_asset_key.as_str() {
         inspected_asset.asset_key = selected_file.potential_asset_key.clone();
         inspected_asset.path = selected_file.path.clone();
         inspected_asset.edited = None;
+    }
+
+    if !simulated_world.is_playing()
+        && let Some(world) = &mut simulated_world.0
+    {
+        refresh_inspected_scene_resources(world, inspected_asset.asset_key.as_str(), opened_asset.asset_key.as_str());
     }
 
     return_if!(inspected_asset.edited.is_some() || inspected_asset.asset_key.is_empty());
@@ -1590,11 +1703,37 @@ fn record_inspected_components(simulated_world: &SimulatedWorld, entity: EntityI
     .unwrap_or_default()
 }
 
+fn record_inspected_scene_resources(simulated_world: &SimulatedWorld) -> Option<Vec<(AnyTypeId, FfiString, InspectorValue)>> {
+    let inspected = simulated_world.scene.inspected.as_ref()?;
+    let res = simulated_world.data.as_ref().resources();
+    let ent = simulated_world.data.as_ref().entities();
+    let registry = res.get::<ReflectionRegistryResource>().cloned().unwrap_or_default();
+
+    let encoder = match inspected.is_opened {
+        true => EntityIdEncoder::World(ent),
+        false => EntityIdEncoder::Empty,
+    };
+
+    save_load_with_asset_serializers_from_world(res, EntityIdCtx::new(EntityIdDecoder::Empty, encoder), |state| {
+        inspected
+            .resources
+            .iter()
+            .map(|(id, name, copy)| {
+                (
+                    *id,
+                    name.clone(),
+                    build_inspector_value(&registry, state, copy.0.as_any_ref()),
+                )
+            })
+            .collect()
+    })
+}
+
 pub fn update_inspector_window_system(
     mut ent: EntitiesHolderMut,
     selected_input_field: Res<SelectedInputFieldResource>,
     mut inspected_entity: ResMut<InspectedEntityResource>,
-    inspected_asset: Res<InspectedAssetResource>,
+    mut inspected_asset: ResMut<InspectedAssetResource>,
     simulated_world: Res<SimulatedWorldResource>,
     assets: Res<StandardAssetsResource>,
     file_selected_evt: Evt<FileSelectedEvent>,
@@ -1613,7 +1752,9 @@ pub fn update_inspector_window_system(
     inspected_entity.shown_components = shown_components;
 
     // a world rebuild resets the selection without an event, leaving the old entity's components on screen
+    let is_scene_shown = is_inspected_scene_shown(simulated_world, &inspected_entity);
     let is_showing_stale_entity = inspected_entity.shown_components.is_none()
+        && !is_scene_shown
         && ent.query::<&InspectorWindowContentComponent>().iter().any(|c| {
             ent.get_component::<ParentComponent>(c.content_container).is_some_and(|p| {
                 p.children()
@@ -1621,6 +1762,9 @@ pub fn update_inspector_window_system(
                     .any(|&e| get_inspected_component_id(ent.as_ref(), e).is_some())
             })
         });
+
+    let is_scene_changed = inspected_asset.shown_scene_revision != simulated_world.scene.revision;
+    inspected_asset.shown_scene_revision = simulated_world.scene.revision;
 
     // todo
     return_if!(
@@ -1631,7 +1775,12 @@ pub fn update_inspector_window_system(
             && foldout_toggled_evt.is_empty()
             && !is_entity_changed
             && !is_showing_stale_entity
+            && !is_scene_changed
     );
+
+    let scene_resources = is_scene_shown
+        .then(|| record_inspected_scene_resources(simulated_world))
+        .flatten();
 
     let ent_selected_input = selected_input_field.selected;
 
@@ -1648,6 +1797,22 @@ pub fn update_inspector_window_system(
                 window_c.content_container,
                 ent_selected_input,
                 inspected_components,
+                &foldout_res,
+                &assets,
+                assets.material_panel.clone(),
+                assets.material_text.clone(),
+                assets.font.clone(),
+            );
+
+            continue;
+        }
+
+        if let Some(scene_resources) = &scene_resources {
+            update_prefab_components_ent(
+                ent.as_mut(),
+                window_c.content_container,
+                ent_selected_input,
+                scene_resources,
                 &foldout_res,
                 &assets,
                 assets.material_panel.clone(),

@@ -1,4 +1,3 @@
-use core::str;
 use std::{fmt::{Debug, Display}, hash::Hash, ops::{Deref, DerefMut}};
 
 const MAX_BYTES: usize = 23;

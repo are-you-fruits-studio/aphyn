@@ -137,6 +137,15 @@ pub fn register_feature(ctx: FeatureInitCtx) {
         .before_system(update_inspector_window_system);
 
     update
+        .order_system(open_entities_asset_system)
+        .before_system(change_inspected_asset_system);
+
+    update
+        .order_system(change_inspected_asset_system)
+        .before_system(update_add_component_input_visibility_system)
+        .before_system(update_inspector_window_system);
+
+    update
         .order_system(select_input_field_system)
         .before_system(update_inspector_window_system);
 

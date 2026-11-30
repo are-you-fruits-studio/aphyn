@@ -20,6 +20,7 @@ aphyn_asset_storage = { path = "../asset_storage" }
 aphyn_audio = { path = "../audio" }
 aphyn_animation = { path = "../animation" }
 aphyn_prefab = { path = "../prefab" }
+aphyn_project_settings = { path = "../project_settings" }
 aphyn_serialization = { path = "../serialization" }
 aphyn_serialization_ecs = { path = "../serialization_ecs" }
 aphyn_ui = { path = "../ui" }

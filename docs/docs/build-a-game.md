@@ -116,7 +116,11 @@ Run the executable from `builds/`. At run time the game loads its assets from th
 
 ## Project settings
 
-`project_settings.asset` holds project-wide settings; for now only the bootstrap scene asset key. Edit it in the editor's Project Settings window (Windows menu). Before your `setup` runs, the launcher loads the settings into `ProjectSettingsResource`. The engine does not spawn the bootstrap scene for you: read the key and spawn it from your own code.
+`project_settings.asset` holds project-wide settings; for now only the bootstrap scene asset key. Edit it in the editor's Project Settings window (Windows menu). Before your `setup` runs, the launcher loads the settings into `ProjectSettingsResource`.
+
+The bootstrap scene is a scene asset (`"asset_type": "scene"`): entities with their components, plus resources. The engine spawns it once, in the `Start` pass, right after all assets are loaded. Systems ordered after `SYSTEM_GROUP_ASSETS` see its entities and resources. With no key set, or a key that isn't a loaded scene, nothing is spawned. Scenes are for startup only; the engine offers no call to spawn one later. Resource types stored in a scene need a registered serializer, just like components.
+
+In the editor, create a scene from the Project window's create menu and open it with a double-click. Select the scene file to edit its resources in the inspector ("+ Add resource…"; right-click a resource header to remove it). The editor opens the bootstrap scene on start. Play runs the last opened scene, or spawns nothing if no scene was opened.
 
 `APHYN_APP_RELEASE` is read at compile time (`option_env!`) and baked into the executable:
 
@@ -125,7 +129,7 @@ Run the executable from `builds/`. At run time the game loads its assets from th
 | release | built with `APHYN_APP_RELEASE` set to `1` or `true` (what `aphyn build` does) | `app_data.bin` next to the executable |
 | dev | any other build, such as `cargo run` | `project_settings.asset` in the project dir (`APHYN_PROJECT_DIR`, otherwise `CARGO_MANIFEST_DIR`, otherwise the executable's folder) |
 
-A missing file means default settings. A file that cannot be read or parsed is reported on stderr, and the defaults are used. In the editor, the simulated world gets the project's `project_settings.asset`. Play mode still plays the opened scene.
+A missing file means default settings. A file that cannot be read or parsed is reported on stderr, and the defaults are used. In the editor, the simulated world gets the project's `project_settings.asset`, with the bootstrap key replaced by the selected scene in play mode.
 
 ### Requirements and errors
 

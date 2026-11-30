@@ -17,6 +17,7 @@ impl InspectedAsset {
             AssetType::Font => ctx.serialize(&DirectSerializableAsset::<Font>::Key(self.asset_key.clone()), ""),
             AssetType::Prefab => ctx.serialize(&DirectSerializableAsset::<Prefab>::Key(self.asset_key.clone()), ""),
             AssetType::MultiPrefab => ctx.serialize(&DirectSerializableAsset::<MultiPrefab>::Key(self.asset_key.clone()), ""),
+            AssetType::Scene => ctx.serialize(&DirectSerializableAsset::<Scene>::Key(self.asset_key.clone()), ""),
             AssetType::Shader => ctx.serialize(&DirectSerializableAsset::<Shader>::Key(self.asset_key.clone()), ""),
             AssetType::ComputeShader => ctx.serialize(&DirectSerializableAsset::<ComputeShader>::Key(self.asset_key.clone()), ""),
             AssetType::MaterialTemplate => {
@@ -126,6 +127,11 @@ pub fn get_asset_type(res: ResourcesHolderRef, key: &str) -> Option<AssetType> {
         && storage.get_registered(key).is_some()
     {
         return Some(AssetType::MultiPrefab);
+    }
+    if let Some(storage) = res.get::<AssetStorageResource<Scene>>()
+        && storage.get_registered(key).is_some()
+    {
+        return Some(AssetType::Scene);
     }
 
     None

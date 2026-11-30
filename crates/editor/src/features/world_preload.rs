@@ -14,6 +14,7 @@ use crate::{
     features::{
         inspector_window::data::{EntityPath, InspectedEntityResource, OpenProjectResource},
         project_reload::ProjectReloadResource,
+        scene_editing::SceneEditState,
         transform_gizmo::{TRANSFORM_GIZMO_RENDER_FEATURE, TransformGizmoRenderFeature},
     },
 };
@@ -56,6 +57,7 @@ pub struct SimulatedWorld {
     // the delta of the frame the pause started at, reused by steps and the first frame after resuming
     pub paused_delta_time: Option<f32>,
     pub profiler: Option<ProfileRecorder>,
+    pub scene: SceneEditState,
 }
 impl SimulatedWorld {
     pub fn new(
@@ -78,6 +80,7 @@ impl SimulatedWorld {
             last_tick: None,
             paused_delta_time: None,
             profiler: None,
+            scene: SceneEditState::default(),
         }
     }
 
@@ -122,11 +125,6 @@ impl SimulatedWorldResource {
 pub struct SimulationPauseResource {
     pub is_paused: bool,
     pub step_requested: bool,
-}
-
-#[derive(Resource)]
-struct PlaySceneResource {
-    asset_key: FfiString,
 }
 
 pub fn preload_assets_into_simulated_world_system(
@@ -267,8 +265,15 @@ fn build_simulated_world(
     let mut threading = ThreadingMode::default();
 
     let settings_path = PathBuf::from(project_dir).join(PROJECT_SETTINGS_FILE_NAME);
-    data.resources_mut()
-        .insert(ProjectSettingsResource(load_project_settings_file(settings_path)));
+    let mut settings = load_project_settings_file(settings_path);
+    // play mode runs the scene selected in the editor instead of the bootstrap one
+    if mode == SimulationMode::Play {
+        settings.bootstrap_scene = match play_scene_key.is_empty() {
+            true => FfiOption::None,
+            false => FfiOption::Some(play_scene_key.into()),
+        };
+    }
+    data.resources_mut().insert(ProjectSettingsResource(settings));
 
     if let Some(lib) = lib
         && let Err(err) = unsafe {
@@ -311,17 +316,6 @@ fn build_simulated_world(
         }
         SimulationMode::Play => {
             data.resources_mut().insert(AssetsDirResource(assets_dir.as_str().into()));
-            data.resources_mut().insert(PlaySceneResource {
-                asset_key: play_scene_key.into(),
-            });
-
-            let mut behavior = behavior.as_mut();
-            let mut start = behavior.get_mut(Schedule::Start);
-
-            start.group(SYSTEM_GROUP_ASSETS).insert_child_system(spawn_play_scene_system);
-            start
-                .order_system(load_all_assets_system)
-                .before_system(spawn_play_scene_system);
         }
     }
 
@@ -442,6 +436,7 @@ fn build_simulated_world(
                 res.insert(AssetStorageResource::<AnimationClip>::new());
                 res.insert(AssetStorageResource::<Prefab>::new());
                 res.insert(AssetStorageResource::<MultiPrefab>::new());
+                res.insert(AssetStorageResource::<Scene>::new());
 
                 // asset files may reference the built-in templates, which Start would register too late
                 insert_builtin_render_assets_to(res.as_mut());
@@ -452,20 +447,6 @@ fn build_simulated_world(
     }
 
     (data, behavior, render, threading)
-}
-
-fn spawn_play_scene_system(mut world: WorldDataMut) {
-    let (res, ent, _) = world.as_tuple_mut();
-
-    return_if_not!(Some(play_scene) = res.get::<PlaySceneResource>());
-    return_if_not!(
-        Some(scene) = res
-            .get::<AssetStorageResource<MultiPrefab>>()
-            .and_then(|s| s.get_registered(play_scene.asset_key.as_str()))
-            .cloned()
-    );
-
-    instantiate_multi_prefab(res.as_ref(), ent, scene);
 }
 
 // todo: make simulated world ticking panic-safe and freeze-safe.

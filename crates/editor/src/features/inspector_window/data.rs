@@ -16,6 +16,8 @@ pub struct InspectedAssetResource {
     pub asset_key: String,
     pub path: OsString,
     pub edited: Option<EditorValue>,
+    // the scene resources revision the inspector last drew
+    pub shown_scene_revision: u64,
 }
 
 #[derive(Resource, Default)]
@@ -67,6 +69,7 @@ pub enum ComponentContextAction {
     PasteValues,
     PasteAsNew,
     Remove,
+    RemoveResource,
 }
 
 impl ComponentContextAction {
@@ -76,6 +79,7 @@ impl ComponentContextAction {
             Self::PasteValues => "Paste component values",
             Self::PasteAsNew => "Paste component as new",
             Self::Remove => "Remove component",
+            Self::RemoveResource => "Remove resource",
         }
     }
 }

@@ -120,6 +120,7 @@ fn run_editor_app(project_path: &str) {
     features::project_window_rename::register_feature(ctx.feature_ctx());
     features::project_window_create::register_feature(ctx.feature_ctx());
     features::inspector_window::register_feature(ctx.feature_ctx());
+    features::scene_editing::register_feature(ctx.feature_ctx());
     features::hierarchy_drag::register_feature(ctx.feature_ctx());
     features::input_field::register_feature(ctx.feature_ctx());
     features::number_drag::register_feature(ctx.feature_ctx());

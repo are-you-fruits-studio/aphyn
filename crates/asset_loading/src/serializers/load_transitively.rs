@@ -4,7 +4,7 @@ use aphyn_animation::{AnimationClip, AnimationClipAssetMetadata};
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_audio::{AudioClip, AudioStateResource};
 use aphyn_ecs::{ResourcesHolderMut, TypesRegistryCache};
-use aphyn_prefab::{MultiPrefab, Prefab};
+use aphyn_prefab::{MultiPrefab, Prefab, Scene};
 use aphyn_render::{
     ComputeShader, ComputeShaderAssetMetadata, Material, MaterialTemplate, MeshBatchingMode, MeshBatchingResource,
     RenderApiResource, Shader, ShaderAssetMetadata, StandardMesh, StandardTexture, StandardTextureAssetMetadata,
@@ -15,7 +15,8 @@ use aphyn_ui::{Font, FontAssetMetadata};
 
 use crate::{
     AssetHandleCtx, AssetHandleCtxKey, AudioClipLoader, ComputeShaderLoader, EntityIdCtx, EntityIdCtxKey, FontLoader,
-    MaterialLoader, MeshLoader, MultiPrefabLoader, PrefabLoader, ShaderLoader, TextureLoader, asset_loader, deserialize_material,
+    MaterialLoader, MeshLoader, MultiPrefabLoader, PrefabLoader, SceneLoader, ShaderLoader, TextureLoader, asset_loader,
+    deserialize_material,
 };
 
 pub fn load_asset_transitively_from_world<R>(
@@ -36,6 +37,7 @@ pub fn load_asset_transitively_from_world<R>(
             res.types(),
             &mut *res.get_ptr::<AssetStorageResource<Prefab>>()?,
             &mut *res.get_ptr::<AssetStorageResource<MultiPrefab>>()?,
+            &mut *res.get_ptr::<AssetStorageResource<Scene>>()?,
             &mut *res.get_ptr::<AssetStorageResource<StandardTexture>>()?,
             &mut *res.get_ptr::<AssetStorageResource<Material>>()?,
             &mut *res.get_ptr::<AssetStorageResource<StandardMesh>>()?,
@@ -62,6 +64,7 @@ pub fn load_asset_transitively<R>(
     local_types: &TypesRegistryCache,
     prefabs: &mut AssetStorageResource<Prefab>,
     multi_prefabs: &mut AssetStorageResource<MultiPrefab>,
+    scenes: &mut AssetStorageResource<Scene>,
     textures: &mut AssetStorageResource<StandardTexture>,
     materials: &mut AssetStorageResource<Material>,
     meshes: &mut AssetStorageResource<StandardMesh>,
@@ -80,6 +83,7 @@ pub fn load_asset_transitively<R>(
     let audio_state = Mutex::new(audio_state);
     let prefabs = Mutex::new(&mut *prefabs);
     let multi_prefabs = Mutex::new(&mut *multi_prefabs);
+    let scenes = Mutex::new(&mut *scenes);
     let textures = Mutex::new(&mut *textures);
     let materials = Mutex::new(&mut *materials);
     let meshes = Mutex::new(&mut *meshes);
@@ -142,6 +146,7 @@ pub fn load_asset_transitively<R>(
     });
     let prefab_loader = asset_loader(|ctx, value, _assets_dir_path| PrefabLoader.load_from_serialized(ctx, value));
     let multi_prefab_loader = asset_loader(|ctx, value, _assets_dir_path| MultiPrefabLoader.load_from_serialized(ctx, value));
+    let scene_loader = asset_loader(|ctx, value, _assets_dir_path| SceneLoader.load_from_serialized(ctx, value));
 
     let entries = (
         AssetHandleCtx::LoadTransitively {
@@ -196,6 +201,12 @@ pub fn load_asset_transitively<R>(
         },
     );
 
+    let scene_entry = AssetHandleCtx::LoadTransitively {
+        assets: &scenes,
+        assets_dir_path,
+        loader: &scene_loader,
+    };
+
     let context = ContextData::new()
         .with::<EntityIdCtxKey>(&entity_ids)
         .with::<AssetHandleCtxKey<StandardTexture>>(&entries.0)
@@ -207,7 +218,8 @@ pub fn load_asset_transitively<R>(
         .with::<AssetHandleCtxKey<MaterialTemplate>>(&entries.6)
         .with::<AssetHandleCtxKey<Prefab>>(&entries.7)
         .with::<AssetHandleCtxKey<MultiPrefab>>(&entries.8)
-        .with::<AssetHandleCtxKey<AnimationClip>>(&entries.9);
+        .with::<AssetHandleCtxKey<AnimationClip>>(&entries.9)
+        .with::<AssetHandleCtxKey<Scene>>(&scene_entry);
 
     let font_entry = fonts.as_ref().map(|fonts| AssetHandleCtx::LoadTransitively {
         assets: fonts,

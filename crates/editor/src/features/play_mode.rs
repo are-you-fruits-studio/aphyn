@@ -9,6 +9,7 @@ use crate::{
             systems::{open_entities_asset, update_hierarchy_window_system},
         },
         project_reload::ProjectReloadResource,
+        scene_editing::SelectedSceneResource,
         test_window::{WINDOW_KIND_GAME, focus_window_by_kind, open_window_by_kind},
         ui_interaction::{ButtonComponent, check_ui_interaction_system},
         windows_layout::save_windows_layout_system,
@@ -95,6 +96,7 @@ pub fn toggle_play_mode_system(
     mut focus_res: ResMut<GameViewFocusResource>,
     mut play_mode: ResMut<PlayModeResource>,
     mut project_reload: ResMut<ProjectReloadResource>,
+    selected_scene: Res<SelectedSceneResource>,
 ) {
     return_if!(!button_q.iter().any(|b| b.was_clicked_this_frame));
     return_if!(simulated_world.0.is_none());
@@ -127,15 +129,13 @@ pub fn toggle_play_mode_system(
 
         focus_res.is_focused = false;
     } else {
-        return_if!(!can_play(&opened_asset));
-
         rebuild_simulated_world(
             &mut simulated_world,
             &mut inspected_entity,
             &open_project.dir_path,
             &render_api,
             SimulationMode::Play,
-            &opened_asset.asset_key,
+            &selected_scene.asset_key,
             false,
         );
 
@@ -164,16 +164,20 @@ fn handle_pause_buttons_system(
 fn update_project_title_system(
     open_project: Res<OpenProjectResource>,
     opened_asset: Res<OpenedEntitiesAssetResource>,
+    selected_scene: Res<SelectedSceneResource>,
     mut text_q: WorldQuery<&mut TextComponent, WithFilter<ProjectTitleTextComponent>>,
 ) {
     let project = std::path::Path::new(&open_project.dir_path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let title = match opened_asset.asset_key.is_empty() {
+    let mut title = match opened_asset.asset_key.is_empty() {
         true => project,
         false => format!("{project} · {}", opened_asset.asset_key),
     };
+    if !selected_scene.asset_key.is_empty() && selected_scene.asset_key != opened_asset.asset_key {
+        title += &format!(" · plays {}", selected_scene.asset_key);
+    }
 
     for text_c in text_q.iter_mut() {
         if text_c.text.as_str() != title {
@@ -181,10 +185,6 @@ fn update_project_title_system(
             text_c.text.push_str(&title);
         }
     }
-}
-
-fn can_play(opened_asset: &OpenedEntitiesAssetResource) -> bool {
-    opened_asset.asset_type == Some(AssetType::MultiPrefab)
 }
 
 fn open_game_window_on_play_system(mut world: WorldDataMut) {
@@ -199,11 +199,10 @@ fn open_game_window_on_play_system(mut world: WorldDataMut) {
 fn update_play_button_system(
     mut ent: EntitiesHolderMut,
     simulated_world: Res<SimulatedWorldResource>,
-    opened_asset: Res<OpenedEntitiesAssetResource>,
     pause: Res<SimulationPauseResource>,
 ) {
     let is_playing = simulated_world.is_playing();
-    let is_enabled = is_playing || can_play(&opened_asset);
+    let is_enabled = simulated_world.0.is_some();
 
     let play_text_color = match (is_playing, is_enabled) {
         (true, _) => PAL.text_1,

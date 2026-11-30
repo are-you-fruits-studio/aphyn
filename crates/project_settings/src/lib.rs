@@ -7,7 +7,8 @@
 //!
 //! The launcher (`aphyn_app_launcher`) loads the settings with [`load_project_settings`] and inserts them as
 //! [`ProjectSettingsResource`] after the default modules and before the game's init, so the init and every system
-//! can read them. The engine does not act on the settings itself: spawning the bootstrap scene is up to the game.
+//! can read them. The asset module (`aphyn_asset_loading`) spawns the bootstrap scene in `Start`, right after it
+//! loads all assets. In the editor's play mode the key is replaced with the scene selected in the editor.
 //!
 //! ```ignore
 //! use aphyn::*;

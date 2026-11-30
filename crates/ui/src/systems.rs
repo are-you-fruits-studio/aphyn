@@ -1,4 +1,3 @@
-use core::f32;
 use std::collections::HashMap;
 
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
@@ -199,7 +198,7 @@ pub fn update_image_batched_mesh(mut q: WorldQuery<(&ImageComponent, &mut Batche
 
                 for i in 0..slices {
                     if i + 1 == slices {
-                        let (x, y) = (fill_amt * 2.0 * f32::consts::PI).sin_cos();
+                        let (x, y) = (fill_amt * 2.0 * core::f32::consts::PI).sin_cos();
 
                         let t = Vec2::new(x, -y) / f32::max(x.abs(), y.abs());
 
