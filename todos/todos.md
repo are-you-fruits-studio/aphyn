@@ -1,7 +1,6 @@
 # Prioritized
 
-12. increase scene camera far plane
-11. resources viewer window?
+11. increase scene camera far plane
 10. build window
 9. implement animator and state (infrastructure and window). Also, add events to animation, not only keyframes (events just write the data as the keyframes do, but they don't interpolate and don't hold (repeatedly update) the value).
 8. use reflection for prefab spawning instead of serialization
@@ -28,7 +27,7 @@
     - color picker
     - collections?
     - curve?
-- consider deffered rendering to optimize draw-calls overload (on igpu)
+- consider deferred rendering to optimize draw-calls overload (on igpu)
 - implement visibility buffer and checks (occlusion culling)
 - optimize draw calls
     - optional vertex batching controlled with a checkbox (? mesh-based or material-based)

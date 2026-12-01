@@ -298,12 +298,20 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     // field types
     register_transserializer::<bool>(types, "bool", serializer);
     register_transserializer::<u8>(types, "u8", serializer);
+    register_transserializer::<i8>(types, "i8", serializer);
     register_transserializer::<u16>(types, "u16", serializer);
+    register_transserializer::<i16>(types, "i16", serializer);
+    register_transserializer::<u32>(types, "u32", serializer);
+    register_transserializer::<i32>(types, "i32", serializer);
     register_transserializer::<u64>(types, "u64", serializer);
+    register_transserializer::<i64>(types, "i64", serializer);
+    register_transserializer::<u128>(types, "u128", serializer);
+    register_transserializer::<i128>(types, "i128", serializer);
     register_transserializer::<usize>(types, "usize", serializer);
-    register_transserializer::<FfiOption<usize>>(types, "aphyn::FfiOption<usize>", serializer);
+    register_transserializer::<isize>(types, "isize", serializer);
     register_transserializer::<f32>(types, "f32", serializer);
     register_transserializer::<f64>(types, "f64", serializer);
+    register_transserializer::<FfiOption<usize>>(types, "aphyn::FfiOption<usize>", serializer);
     register_transserializer::<FfiString>(types, "aphyn::FfiString", serializer);
     register_transserializer::<FfiSmallString>(types, "aphyn::FfiSmallString", serializer);
     register_transserializer::<FfiOption<f32>>(types, "aphyn::FfiOption<f32>", serializer);
