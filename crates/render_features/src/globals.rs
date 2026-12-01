@@ -1,4 +1,4 @@
-use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
+use aphyn_ecs::{ImmutableResourcesHolderRef, ThreadPoolAccess, WorldDataMut};
 use aphyn_ffi::FfiVec;
 use aphyn_math::{Mat4x4, Vec3, Vec4};
 use aphyn_render::{
@@ -25,7 +25,13 @@ pub struct GlobalsRenderFeature {
 }
 
 impl RenderFeature for GlobalsRenderFeature {
-    fn add_passes(&mut self, world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+    fn add_passes(
+        &mut self,
+        world: WorldDataMut,
+        _imm: ImmutableResourcesHolderRef,
+        _thread_pool: ThreadPoolAccess,
+        passes: &mut RenderPassWriter<Self>,
+    ) {
         let (mut res, entities, _) = world.into_tuple_mut();
 
         let Some(render_api) = res.get::<RenderApiResource>().map(RenderApiResource::clone) else {

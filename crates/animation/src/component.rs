@@ -1,5 +1,5 @@
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
-use aphyn_ecs::{Component, EntitiesHolderMut, EntityId, Res};
+use aphyn_ecs::{Component, EntitiesHolderMut, EntityId, ImmRes, Res};
 use aphyn_reflection::*;
 use aphyn_reflection_ecs::ReflectionRegistryResource;
 use aphyn_serialization::*;
@@ -143,7 +143,7 @@ pub fn animation_system(
     mut ent: EntitiesHolderMut,
     time: Option<Res<TimeResource>>,
     clips: Option<Res<AssetStorageResource<AnimationClip>>>,
-    registry: Option<Res<ReflectionRegistryResource>>,
+    registry: Option<ImmRes<ReflectionRegistryResource>>,
     types: Option<Res<AnimationTypes>>,
 ) {
     let (Some(clips), Some(registry), Some(types)) = (clips, registry, types) else {

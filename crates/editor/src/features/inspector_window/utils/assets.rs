@@ -6,8 +6,8 @@ fn stored<'r, T: 'static + Send + Sync>(res: ResourcesHolderRef<'r>, key: &str) 
 }
 
 // what the inspector shows of an asset: its metadata, or the material / template itself
-pub fn clone_asset_for_inspection(res: ResourcesHolderRef, key: &str) -> Option<AnyBox> {
-    let registry = res.get::<ReflectionRegistryResource>()?;
+pub fn clone_asset_for_inspection(res: ResourcesHolderRef, imm: ImmutableResourcesHolderRef, key: &str) -> Option<AnyBox> {
+    let registry = imm.get::<ReflectionRegistryResource>()?;
 
     let value = match get_asset_type(res, key)? {
         AssetType::Texture => AnyRef::new(stored::<StandardTexture>(res, key)?.meta()?, res.types().type_id_of()),
@@ -47,15 +47,16 @@ fn replace_registered<T: 'static + Send + Sync>(res: ResourcesHolderMut, key: &s
 // rebuilds the asset under the same handle from (a clone of) the inspected copy
 pub fn reload_asset_from_inspected_copy(
     mut res: ResourcesHolderMut,
+    imm: ImmutableResourcesHolderRef,
     key: &str,
     asset_type: AssetType,
     copy: AnyRef,
     assets_dir_path: &str,
 ) -> bool {
-    let Some(registry) = res.as_ref().get::<ReflectionRegistryResource>().cloned() else {
+    let Some(registry) = imm.get::<ReflectionRegistryResource>() else {
         return false;
     };
-    let Some(copy) = reflect_clone(&registry, copy) else {
+    let Some(copy) = reflect_clone(registry, copy) else {
         return false;
     };
 

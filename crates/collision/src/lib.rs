@@ -200,13 +200,13 @@ pub use shapes_overlap::*;
 pub use systems::*;
 pub use utils::*;
 
-use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_render_features::RenderFeatureRegistry;
 
 pub const SYSTEM_GROUP_COLLISION: &'static str = "aphyn_collision";
 
 // todo: bundle registration params
-pub fn add_collision_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_collision_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     data.resources_mut().insert(CollisionWorldResource::default());
 
     behavior

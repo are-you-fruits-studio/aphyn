@@ -207,12 +207,12 @@ mod sampling;
 pub use self::{binding::*, clip::*, component::*, meta::*, record::*, sampling::*};
 
 use aphyn_asset_storage::AssetStorageResource;
-use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_render_features::RenderFeatureRegistry;
 
 pub const SYSTEM_GROUP_ANIMATION: &str = "aphyn_animation";
 
-pub fn add_animation_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_animation_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     data.resources_mut().insert(AssetStorageResource::<AnimationClip>::new());
     let types = AnimationTypes::new(data.types());
     data.resources_mut().insert(types);

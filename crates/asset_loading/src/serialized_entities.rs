@@ -38,10 +38,11 @@ pub fn serialize_entities_no_deps(mut ctx: SerializerCtx<PureSerializerCtxState>
 
 pub fn instantiate_serialized_entities(
     res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
     mut ent: EntitiesHolderMut,
     serialized_entities: &SerializedEntities,
 ) -> HashMap<u64, EntityId> {
-    let serializers = res.get::<SerializersResource>().unwrap();
+    let serializers = imm.get::<SerializersResource>().unwrap();
 
     let mut id_to_ent = HashMap::new();
 
@@ -119,6 +120,7 @@ fn insert_optional<'a, K: ContextDataKey>(context: &mut ContextData<'a>, value: 
 
 pub fn record_serialized_entities(
     res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
     ent: EntitiesHolderRef,
     entities_ordered: &[EntityId],
     can_serialize_any_entity: bool,
@@ -138,7 +140,7 @@ pub fn record_serialized_entities(
 
     let entity_ids = EntityIdCtx::new(EntityIdDecoder::Empty, ent_to_id);
 
-    save_load_with_asset_serializers_from_world(res, entity_ids, |serializer_ctx_state| {
+    save_load_with_asset_serializers_from_world(res, imm, entity_ids, |serializer_ctx_state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let mut serializer_ctx = serializer_ctx_state.into_ctx(&mut err_handler);
 
@@ -159,13 +161,14 @@ pub fn record_serialized_entities(
 // todo: not full
 pub fn record_entity_components(
     res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
     ent: EntitiesHolderRef,
     entity: EntityId,
     ent_to_id: EntityIdEncoder,
 ) -> FfiIndexMap<FfiString, SerializedValue> {
     let entity_ids = EntityIdCtx::new(EntityIdDecoder::Empty, ent_to_id);
 
-    save_load_with_asset_serializers_from_world(res, entity_ids, |serializer_ctx_state| {
+    save_load_with_asset_serializers_from_world(res, imm, entity_ids, |serializer_ctx_state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let serializer_ctx = serializer_ctx_state.into_ctx(&mut err_handler);
 
@@ -178,6 +181,7 @@ pub fn record_entity_components(
 // todo
 pub fn override_entity_components(
     res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
     mut ent: EntitiesHolderMut,
     entity: EntityId,
     components: &FfiIndexMap<FfiString, SerializedValue>,
@@ -189,7 +193,7 @@ pub fn override_entity_components(
         ent.remove_component_any(entity, component_id);
     }
 
-    let serializers = res.get::<SerializersResource>().unwrap();
+    let serializers = imm.get::<SerializersResource>().unwrap();
 
     let entity_ids = EntityIdCtx::new(id_to_ent, EntityIdEncoder::Empty);
     let context = ContextData::new().with::<EntityIdCtxKey>(&entity_ids);
@@ -202,6 +206,7 @@ pub fn override_entity_components(
 
 pub fn deserialize_entity_component_at_path(
     res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
     ent: EntitiesHolderMut,
     entity: EntityId,
     component_id: &str,
@@ -217,7 +222,7 @@ pub fn deserialize_entity_component_at_path(
 
     let entity_ids = EntityIdCtx::new(EntityIdDecoder::Restricted(&id_to_ent), EntityIdEncoder::Empty);
 
-    save_load_with_asset_serializers_from_world(res, entity_ids, |serializer_ctx_state| {
+    save_load_with_asset_serializers_from_world(res, imm, entity_ids, |serializer_ctx_state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let serializer_ctx = serializer_ctx_state.into_ctx(&mut err_handler);
 

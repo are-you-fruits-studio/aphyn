@@ -3,7 +3,7 @@ use std::{path::Path, sync::Mutex};
 use aphyn_animation::{AnimationClip, AnimationClipAssetMetadata};
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_audio::{AudioClip, AudioStateResource};
-use aphyn_ecs::{ResourcesHolderMut, TypesRegistryCache};
+use aphyn_ecs::{ImmutableResourcesHolderRef, ResourcesHolderMut, TypesRegistryCache};
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
 use aphyn_render::{
     ComputeShader, ComputeShaderAssetMetadata, Material, MaterialTemplate, MeshBatchingMode, MeshBatchingResource,
@@ -21,6 +21,7 @@ use crate::{
 
 pub fn load_asset_single_from_world<R>(
     res: ResourcesHolderMut,
+    imm: ImmutableResourcesHolderRef,
     assets_dir_path: impl AsRef<Path>,
     asset_key: &str,
     entity_ids: EntityIdCtx,
@@ -34,7 +35,7 @@ pub fn load_asset_single_from_world<R>(
             material_loader,
             crate::mesh::batching_mode(res.get::<MeshBatchingResource>()),
             &mut *res.get_ptr::<AudioStateResource>()?,
-            &*res.get_ptr::<SerializersResource>()?,
+            imm.get::<SerializersResource>()?,
             res.types(),
             &mut *res.get_ptr::<AssetStorageResource<Prefab>>()?,
             &mut *res.get_ptr::<AssetStorageResource<MultiPrefab>>()?,

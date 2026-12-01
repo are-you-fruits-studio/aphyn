@@ -166,7 +166,13 @@ mod tests {
     }
 
     impl RenderFeature for FixedOrders {
-        fn add_passes(&mut self, mut world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+        fn add_passes(
+            &mut self,
+            mut world: WorldDataMut,
+            _imm: ImmutableResourcesHolderRef,
+            _thread_pool: ThreadPoolAccess,
+            passes: &mut RenderPassWriter<Self>,
+        ) {
             let mut resources = world.resources_mut();
             if let Some(log) = resources.get_mut::<CallLog>() {
                 log.0.push(self.name);

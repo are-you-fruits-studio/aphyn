@@ -1,4 +1,4 @@
-use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
+use aphyn_ecs::{ImmutableResourcesHolderRef, ThreadPoolAccess, WorldDataMut};
 use aphyn_ffi::FfiOption;
 use aphyn_render::{CLUSTERS_COUNT, RenderApiResource};
 use aphyn_render_core::{GpuBinding, GpuComputePass, GpuComputeShader, RenderApi};
@@ -42,7 +42,13 @@ impl ClusterShaders {
 }
 
 impl RenderFeature for ClusteringRenderFeature {
-    fn add_passes(&mut self, world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+    fn add_passes(
+        &mut self,
+        world: WorldDataMut,
+        _imm: ImmutableResourcesHolderRef,
+        _thread_pool: ThreadPoolAccess,
+        passes: &mut RenderPassWriter<Self>,
+    ) {
         let Some(render_api) = world.resources().get::<RenderApiResource>().map(RenderApiResource::clone) else {
             return;
         };

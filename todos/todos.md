@@ -1,5 +1,8 @@
 # Prioritized
 
+12. increase scene camera far plane
+11. resources viewer window?
+10. build window
 9. implement animator and state (infrastructure and window). Also, add events to animation, not only keyframes (events just write the data as the keyframes do, but they don't interpolate and don't hold (repeatedly update) the value).
 8. use reflection for prefab spawning instead of serialization
 7. fbx import

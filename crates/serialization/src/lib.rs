@@ -16,9 +16,9 @@
 //! runtime in a [`TransSerializerRegistry`] and carries a [`ContextData`] with per-operation data
 //! for those serializers. Serializers are registered in a [`TransSerializerRegistryBuilder`],
 //! which [`build`](TransSerializerRegistryBuilder::build)s the read-only registry. Inside the
-//! engine the app's init context holds the builder (the default-modules setup fills it with the
-//! common types), and the app inserts the built registry into the world as `SerializersResource`
-//! (crate `aphyn_serialization_ecs`, which keeps this crate independent of the ECS).
+//! engine the world data builder's immutable resources hold the builder (the default-modules setup
+//! fills it with the common types), and building the world data builds it into the immutable
+//! `SerializersResource` (crate `aphyn_serialization_ecs`, which keeps this crate independent of the ECS).
 //!
 //! #### Round-trip a value without a registry
 //!

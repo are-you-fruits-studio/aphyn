@@ -227,37 +227,39 @@ fn create_asset(
         return None;
     };
 
-    let mut res = simulated_world.data.as_mut().into_resources_mut();
+    let data = simulated_world.data.as_mut();
+    let imm = data.immutable_resources();
+    let mut res = data.into_resources_mut();
 
     let serialized = match asset_type {
-        AssetType::Texture => serialize_default_metadata::<StandardTextureAssetMetadata>(res.as_ref(), asset_type),
+        AssetType::Texture => serialize_default_metadata::<StandardTextureAssetMetadata>(res.as_ref(), imm, asset_type),
         AssetType::Material => {
             let template = res
                 .get::<AssetStorageResource<MaterialTemplate>>()
                 .and_then(|templates| templates.get_registered(BUILTIN_TEMPLATE_OPAQUE_LIT).cloned())
                 .unwrap_or_default();
-            serialize_metadata(res.as_ref(), asset_type, &Material::new(template, MaterialData::new()))
+            serialize_metadata(res.as_ref(), imm, asset_type, &Material::new(template, MaterialData::new()))
         }
-        AssetType::Shader => serialize_default_metadata::<ShaderAssetMetadata>(res.as_ref(), asset_type),
-        AssetType::ComputeShader => serialize_default_metadata::<ComputeShaderAssetMetadata>(res.as_ref(), asset_type),
-        AssetType::MaterialTemplate => serialize_default_metadata::<MaterialTemplate>(res.as_ref(), asset_type),
-        AssetType::Mesh => serialize_default_metadata::<StandardMeshAssetMetadata>(res.as_ref(), asset_type),
-        AssetType::AudioClip => serialize_default_metadata::<AudioClipAssetMetadata>(res.as_ref(), asset_type),
-        AssetType::AnimationClip => serialize_default_metadata::<AnimationClipAssetMetadata>(res.as_ref(), asset_type),
+        AssetType::Shader => serialize_default_metadata::<ShaderAssetMetadata>(res.as_ref(), imm, asset_type),
+        AssetType::ComputeShader => serialize_default_metadata::<ComputeShaderAssetMetadata>(res.as_ref(), imm, asset_type),
+        AssetType::MaterialTemplate => serialize_default_metadata::<MaterialTemplate>(res.as_ref(), imm, asset_type),
+        AssetType::Mesh => serialize_default_metadata::<StandardMeshAssetMetadata>(res.as_ref(), imm, asset_type),
+        AssetType::AudioClip => serialize_default_metadata::<AudioClipAssetMetadata>(res.as_ref(), imm, asset_type),
+        AssetType::AnimationClip => serialize_default_metadata::<AnimationClipAssetMetadata>(res.as_ref(), imm, asset_type),
         AssetType::Prefab => {
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or(stem);
-            create_named_root_prefab(res.as_ref(), name).and_then(|prefab| {
+            create_named_root_prefab(res.as_ref(), imm, name).and_then(|prefab| {
                 register_asset(res.as_mut(), &key, prefab);
-                save_asset_from_world_res(res.as_ref(), &key)
+                save_asset_from_world_res(res.as_ref(), imm, &key)
             })
         }
         AssetType::MultiPrefab => {
             register_asset(res.as_mut(), &key, MultiPrefab::empty());
-            save_asset_from_world_res(res.as_ref(), &key)
+            save_asset_from_world_res(res.as_ref(), imm, &key)
         }
         AssetType::Scene => {
             register_asset(res.as_mut(), &key, Scene::empty());
-            save_asset_from_world_res(res.as_ref(), &key)
+            save_asset_from_world_res(res.as_ref(), imm, &key)
         }
         AssetType::Font => None,
     };
@@ -286,7 +288,7 @@ fn create_asset(
             | AssetType::AnimationClip
     ) {
         let assets_dir_path = open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH;
-        load_asset_to_world_res(res.as_mut(), &key, &serialized, asset_type, &assets_dir_path);
+        load_asset_to_world_res(res.as_mut(), imm, &key, &serialized, asset_type, &assets_dir_path);
     }
 
     if get_asset_type(res.as_ref(), &key) != Some(asset_type) {
@@ -296,19 +298,28 @@ fn create_asset(
     Some(path)
 }
 
-fn serialize_default_metadata<T: 'static + Default>(res: ResourcesHolderRef, asset_type: AssetType) -> Option<SerializedValue> {
-    serialize_metadata(res, asset_type, &T::default())
+fn serialize_default_metadata<T: 'static + Default>(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    asset_type: AssetType,
+) -> Option<SerializedValue> {
+    serialize_metadata(res, imm, asset_type, &T::default())
 }
 
-fn serialize_metadata<T: 'static>(res: ResourcesHolderRef, asset_type: AssetType, value: &T) -> Option<SerializedValue> {
-    let mut serialized = serialize_with_world_serializers(res, value)?;
+fn serialize_metadata<T: 'static>(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    asset_type: AssetType,
+    value: &T,
+) -> Option<SerializedValue> {
+    let mut serialized = serialize_with_world_serializers(res, imm, value)?;
     enrich_serialized_with_asset_type(&mut serialized, asset_type);
     Some(serialized)
 }
 
-fn create_named_root_prefab(res: ResourcesHolderRef, name: &str) -> Option<Prefab> {
+fn create_named_root_prefab(res: ResourcesHolderRef, imm: ImmutableResourcesHolderRef, name: &str) -> Option<Prefab> {
     let component_name = FfiString::from(FfiExtendedTypeInfo::of::<NameComponent>().short().name());
-    let component = serialize_with_world_serializers(res, &NameComponent(name.into()))?;
+    let component = serialize_with_world_serializers(res, imm, &NameComponent(name.into()))?;
 
     let components = SerializedEntityComponents([(component_name, component)].into_iter().collect());
 
@@ -317,10 +328,14 @@ fn create_named_root_prefab(res: ResourcesHolderRef, name: &str) -> Option<Prefa
     })
 }
 
-fn serialize_with_world_serializers<T: 'static>(res: ResourcesHolderRef, value: &T) -> Option<SerializedValue> {
+fn serialize_with_world_serializers<T: 'static>(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    value: &T,
+) -> Option<SerializedValue> {
     let mut err_handler = |err| eprintln!("[{}:{}] {err}", file!(), line!());
 
-    save_load_with_asset_serializers_from_world(res, EntityIdCtx::default(), |serializer_ctx_state| {
+    save_load_with_asset_serializers_from_world(res, imm, EntityIdCtx::default(), |serializer_ctx_state| {
         let mut serializer_ctx = serializer_ctx_state.into_ctx(&mut err_handler);
 
         serializer_ctx.serialize(value, "")

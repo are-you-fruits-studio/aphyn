@@ -23,7 +23,13 @@ pub struct TransformGizmoRenderFeature {
 }
 
 impl RenderFeature for TransformGizmoRenderFeature {
-    fn add_passes(&mut self, world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+    fn add_passes(
+        &mut self,
+        world: WorldDataMut,
+        _imm: ImmutableResourcesHolderRef,
+        _thread_pool: ThreadPoolAccess,
+        passes: &mut RenderPassWriter<Self>,
+    ) {
         let has_mesh = world
             .resources()
             .get::<TransformGizmoMeshResource>()

@@ -53,8 +53,6 @@ pub struct SceneEditState {
     // resources the opened scene wrote into the edit world and what to restore when another asset opens
     replaced_resources: Vec<(AnyTypeId, ReplacedResource)>,
     pub inspected: Option<InspectedSceneResources>,
-    // bumped whenever the inspected resources change, so the inspector knows to redraw
-    pub revision: u64,
 }
 
 enum ReplacedResource {
@@ -64,10 +62,9 @@ enum ReplacedResource {
     Kept,
 }
 
-// reflected copies of the inspected scene's resources; the asset is rewritten from them after every edit
+// reflected copies of the opened scene's resources; the asset is rewritten from them after every edit
 pub struct InspectedSceneResources {
     pub asset_key: String,
-    pub is_opened: bool,
     pub resources: Vec<(AnyTypeId, FfiString, EditorValue)>,
 }
 
@@ -119,12 +116,12 @@ fn stored_scene_mut<'r>(res: ResourcesHolderMut<'r>, key: &str) -> Option<&'r mu
     storage.get_mut(&handle)
 }
 
-fn resource_id_of_name(res: ResourcesHolderRef, name: &str) -> Option<AnyTypeId> {
-    res.get::<SerializersResource>()?.type_id_of_name(name)
+fn resource_id_of_name(imm: ImmutableResourcesHolderRef, name: &str) -> Option<AnyTypeId> {
+    imm.get::<SerializersResource>()?.type_id_of_name(name)
 }
 
-fn resource_name_of_id(res: ResourcesHolderRef, id: AnyTypeId) -> Option<FfiString> {
-    res.get::<SerializersResource>()?.name_of(id).map(FfiString::from)
+fn resource_name_of_id(imm: ImmutableResourcesHolderRef, id: AnyTypeId) -> Option<FfiString> {
+    imm.get::<SerializersResource>()?.name_of(id).map(FfiString::from)
 }
 
 fn track_replaced_resource(world: &mut SimulatedWorld, id: AnyTypeId) {
@@ -133,7 +130,12 @@ fn track_replaced_resource(world: &mut SimulatedWorld, id: AnyTypeId) {
     let res = world.data.as_ref().resources();
     let previous = match find_resource_type_info(res, id).and_then(|info| res.get_any(info)) {
         None => ReplacedResource::Added,
-        Some(value) => match res.get::<ReflectionRegistryResource>().and_then(|r| reflect_clone(r, value)) {
+        Some(value) => match world
+            .data
+            .immutable_resources()
+            .get::<ReflectionRegistryResource>()
+            .and_then(|r| reflect_clone(r, value))
+        {
             Some(value) => ReplacedResource::Replaced(value),
             None => ReplacedResource::Kept,
         },
@@ -165,6 +167,7 @@ pub fn restore_edit_world_resources(world: &mut SimulatedWorld) {
     for id in ids {
         restore_replaced_resource(world, id);
     }
+    world.scene.inspected = None;
 }
 
 // the stored resources are re-recorded so their entity references match the ids the entities are recorded with
@@ -172,17 +175,21 @@ pub fn open_scene_in_edit_world(world: &mut SimulatedWorld, key: &str) {
     return_if_not!(Some(scene) = stored_scene(world.data.as_ref().resources(), key).cloned());
 
     let id_to_ent = {
-        let (res, ent, _) = world.data.as_mut().into_tuple_mut();
-        instantiate_serialized_entities(res.as_ref(), ent, &scene.entities)
+        let data = world.data.as_mut();
+        let imm = data.immutable_resources();
+        let (res, ent, _) = data.into_tuple_mut();
+        instantiate_serialized_entities(res.as_ref(), imm, ent, &scene.entities)
     };
 
     for name in scene.resources.0.keys() {
-        if let Some(id) = resource_id_of_name(world.data.as_ref().resources(), name.as_str()) {
+        if let Some(id) = resource_id_of_name(world.data.immutable_resources(), name.as_str()) {
             track_replaced_resource(world, id);
         }
     }
 
-    deserialize_resources_into_world(world.data.as_mut().resources_mut(), &scene.resources, &id_to_ent);
+    let data = world.data.as_mut();
+    let imm = data.immutable_resources();
+    deserialize_resources_into_world(data.into_resources_mut(), imm, &scene.resources, &id_to_ent);
 
     let names = scene.resources.0.keys().cloned().collect::<Vec<_>>();
     let recorded = record_world_resources(world, &names);
@@ -193,21 +200,22 @@ pub fn open_scene_in_edit_world(world: &mut SimulatedWorld, key: &str) {
         }
     }
 
-    world.scene.inspected = None;
+    load_opened_scene_resources(world, key);
 }
 
 fn record_world_resources(world: &SimulatedWorld, names: &[FfiString]) -> SerializedResources {
     let res = world.data.as_ref().resources();
+    let imm = world.data.immutable_resources();
     let ent = world.data.as_ref().entities();
     let entity_ids = EntityIdCtx::new(EntityIdDecoder::Empty, EntityIdEncoder::World(ent));
 
-    save_load_with_asset_serializers_from_world(res, entity_ids, |state| {
+    save_load_with_asset_serializers_from_world(res, imm, entity_ids, |state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let mut ctx = state.into_ctx(&mut err_handler);
         let mut recorded = SerializedResources::default();
 
         for name in names {
-            let value = resource_id_of_name(res, name.as_str())
+            let value = resource_id_of_name(imm, name.as_str())
                 .and_then(|id| find_resource_type_info(res, id))
                 .and_then(|info| res.get_any(info))
                 .and_then(|value| serialize_resource(value, ctx.as_mut()));
@@ -222,45 +230,21 @@ fn record_world_resources(world: &SimulatedWorld, names: &[FfiString]) -> Serial
     .unwrap_or_default()
 }
 
-fn with_scene_entity_ids<R>(world: &SimulatedWorld, is_opened: bool, f: impl FnOnce(TransSerializerCtxState) -> R) -> Option<R> {
+pub fn with_world_entity_ids<R>(world: &SimulatedWorld, f: impl FnOnce(TransSerializerCtxState) -> R) -> Option<R> {
     let res = world.data.as_ref().resources();
     let ent = world.data.as_ref().entities();
+    let entity_ids = EntityIdCtx::new(EntityIdDecoder::World(ent), EntityIdEncoder::World(ent));
 
-    // todo: entity references of a scene that isn't opened can't be resolved, so editing its resources drops them
-    let (decoder, encoder) = match is_opened {
-        true => (EntityIdDecoder::World(ent), EntityIdEncoder::World(ent)),
-        false => (EntityIdDecoder::Empty, EntityIdEncoder::Empty),
-    };
-
-    save_load_with_asset_serializers_from_world(res, EntityIdCtx::new(decoder, encoder), f)
+    save_load_with_asset_serializers_from_world(res, world.data.immutable_resources(), entity_ids, f)
 }
 
-pub fn refresh_inspected_scene_resources(world: &mut SimulatedWorld, key: &str, opened_key: &str) {
-    let is_opened = key == opened_key;
-
-    if world
-        .scene
-        .inspected
-        .as_ref()
-        .is_some_and(|i| i.asset_key == key && i.is_opened == is_opened)
-    {
-        return;
-    }
-
+fn load_opened_scene_resources(world: &mut SimulatedWorld, key: &str) {
     let res = world.data.as_ref().resources();
-
-    if get_asset_type(res, key) != Some(AssetType::Scene) {
-        if world.scene.inspected.take().is_some() {
-            world.scene.revision += 1;
-        }
-        return;
-    }
-
     let resources = stored_scene(res, key)
         .map(|scene| scene.resources.clone())
         .unwrap_or_default();
 
-    let copies = with_scene_entity_ids(world, is_opened, |state| {
+    let copies = with_world_entity_ids(world, |state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let mut ctx = state.into_ctx(&mut err_handler);
 
@@ -268,7 +252,7 @@ pub fn refresh_inspected_scene_resources(world: &mut SimulatedWorld, key: &str, 
             .0
             .iter()
             .filter_map(|(name, value)| {
-                let Some(id) = resource_id_of_name(res, name.as_str()) else {
+                let Some(id) = resource_id_of_name(world.data.immutable_resources(), name.as_str()) else {
                     println!("scene resource {name} has no serializer");
                     return None;
                 };
@@ -281,10 +265,8 @@ pub fn refresh_inspected_scene_resources(world: &mut SimulatedWorld, key: &str, 
 
     world.scene.inspected = Some(InspectedSceneResources {
         asset_key: key.to_string(),
-        is_opened,
         resources: copies,
     });
-    world.scene.revision += 1;
 }
 
 pub fn write_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId) -> bool {
@@ -296,9 +278,8 @@ pub fn write_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId)
     };
 
     let key = inspected.asset_key.clone();
-    let is_opened = inspected.is_opened;
 
-    let serialized = with_scene_entity_ids(world, is_opened, |state| {
+    let serialized = with_world_entity_ids(world, |state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         serialize_resource(copy.0.as_any_ref(), state.into_ctx(&mut err_handler))
     })
@@ -315,11 +296,7 @@ pub fn write_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId)
         stored.resources.0.insert(name.clone(), value.clone());
     }
 
-    if is_opened {
-        apply_resource_to_edit_world(world, id, name, value);
-    }
-
-    world.scene.revision += 1;
+    apply_resource_to_edit_world(world, id, name, value);
     true
 }
 
@@ -329,7 +306,9 @@ fn apply_resource_to_edit_world(world: &mut SimulatedWorld, id: AnyTypeId, name:
     let (id_to_ent, _) = entity_ids_of(world.data.as_ref().entities());
     let single = SerializedResources([(name, value)].into_iter().collect());
 
-    deserialize_resources_into_world(world.data.as_mut().resources_mut(), &single, &id_to_ent);
+    let data = world.data.as_mut();
+    let imm = data.immutable_resources();
+    deserialize_resources_into_world(data.into_resources_mut(), imm, &single, &id_to_ent);
 }
 
 pub fn add_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId) -> bool {
@@ -340,11 +319,11 @@ pub fn add_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId) -
         return false;
     }
 
-    let res = world.data.as_ref().resources();
-    let Some(name) = resource_name_of_id(res, id) else {
+    let imm = world.data.immutable_resources();
+    let Some(name) = resource_name_of_id(imm, id) else {
         return false;
     };
-    let Some(registry) = res.get::<ReflectionRegistryResource>() else {
+    let Some(registry) = imm.get::<ReflectionRegistryResource>() else {
         return false;
     };
     let Some(value) = reflect_default(registry, id) else {
@@ -372,16 +351,11 @@ pub fn remove_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId
 
     let (_, name, _) = inspected.resources.remove(idx);
     let key = inspected.asset_key.clone();
-    let is_opened = inspected.is_opened;
 
     if let Some(stored) = stored_scene_mut(world.data.as_mut().resources_mut(), &key) {
         stored.resources.0.remove_shift(&name);
     }
 
-    if is_opened {
-        restore_replaced_resource(world, id);
-    }
-
-    world.scene.revision += 1;
+    restore_replaced_resource(world, id);
     true
 }

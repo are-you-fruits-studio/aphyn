@@ -1,4 +1,4 @@
-use aphyn_ecs::{ThreadPoolAccess, WorldDataMut};
+use aphyn_ecs::{ImmutableResourcesHolderRef, ThreadPoolAccess, WorldDataMut};
 use aphyn_math::{Mat4x4, Vec2, Vec4};
 use aphyn_render::{CurrentRenderingResource, RenderApiResource, write_buffer_elements_with};
 use aphyn_render_core::{
@@ -96,7 +96,13 @@ pub struct SsaoRenderFeature {
 }
 
 impl RenderFeature for SsaoRenderFeature {
-    fn add_passes(&mut self, world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+    fn add_passes(
+        &mut self,
+        world: WorldDataMut,
+        _imm: ImmutableResourcesHolderRef,
+        _thread_pool: ThreadPoolAccess,
+        passes: &mut RenderPassWriter<Self>,
+    ) {
         let mut res = world.into_tuple_mut().0;
 
         let Some(render_api) = res.get::<RenderApiResource>().map(RenderApiResource::clone) else {

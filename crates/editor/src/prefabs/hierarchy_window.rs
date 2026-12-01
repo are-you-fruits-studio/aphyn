@@ -57,7 +57,7 @@ pub fn init_window_as_hierarchy(mut world: WorldDataMut, ent_window: EntityId) {
 }
 
 // a row above the entries: the opened asset on the left, its kind (or "play") on the right
-fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResource, ent_parent: EntityId) -> (EntityId, EntityId) {
+pub fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResource, ent_parent: EntityId) -> (EntityId, EntityId) {
     let ent_row = ent.create_entity();
     let ent_separator = ent.create_entity();
     let ent_source = ent.create_entity();

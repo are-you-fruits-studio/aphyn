@@ -1,6 +1,6 @@
 use std::{ffi::c_void, marker::PhantomData};
 
-use aphyn_ecs::{ThreadPoolAccess, TypesRegistryAccessFfi, WorldDataMut, WorldDataUnsafeFfi};
+use aphyn_ecs::{ImmutableResourcesHolderRef, ThreadPoolAccess, TypesRegistryAccessFfi, WorldDataMut, WorldDataUnsafeFfi};
 use aphyn_ffi::{FfiFnOnceVec, FfiVec};
 use aphyn_render::RenderApiResource;
 
@@ -45,9 +45,11 @@ impl<'a, T: 'static> RenderPassWriter<'a, T> {
     pub fn add<P: FnOnce(&mut T, &mut RenderPassCtx) + Send + 'static>(&mut self, order: u64, pass: P) {
         self.push(order, move |input: RenderPassInput| unsafe {
             let SlotState { value, types } = &mut *(input.this as *mut SlotState<T>);
+            let world = slot_world(types, input.world, input.types);
             let mut ctx = RenderPassCtx {
                 render_api: &*input.render_api,
-                world: slot_world(types, input.world, input.types),
+                imm: world.immutable_resources(),
+                world,
                 thread_pool: input.thread_pool,
             };
 
@@ -72,5 +74,6 @@ impl<'a, T: ?Sized> RenderPassWriter<'a, T> {
 pub struct RenderPassCtx<'a> {
     pub render_api: &'a RenderApiResource,
     pub world: WorldDataMut<'a>,
+    pub imm: ImmutableResourcesHolderRef<'a>,
     pub thread_pool: ThreadPoolAccess<'a>,
 }

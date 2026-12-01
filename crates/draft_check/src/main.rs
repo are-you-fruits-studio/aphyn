@@ -10,7 +10,8 @@ fn main() {
 
 fn check_all_assets_deserialization() {
     fn load_all_assets_system(mut world: WorldDataMut) {
-        load_all_assets(world.resources_mut(), "D:/Projects/Hobby/how_many_slices/assets");
+        let imm = world.immutable_resources();
+        load_all_assets(world.resources_mut(), imm, "D:/Projects/Hobby/how_many_slices/assets");
     }
 
     fn init_app(mut ctx: AppInitCtx) {

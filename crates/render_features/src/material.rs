@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
 
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
-use aphyn_ecs::{EntitiesHolderMut, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter, WithoutFilter, WorldDataMut};
+use aphyn_ecs::{
+    EntitiesHolderMut, ImmutableResourcesHolderRef, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter, WithoutFilter,
+    WorldDataMut,
+};
 use aphyn_ffi::{FfiIndexSet, FfiOption, FfiVec};
 use aphyn_math::{Aabb, Frustum, Mat4x3, Vec3};
 use aphyn_render::{
@@ -1143,7 +1146,13 @@ fn layout_vertex_batches<'a>(
 }
 
 impl RenderFeature for MaterialRenderFeature {
-    fn add_passes(&mut self, world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+    fn add_passes(
+        &mut self,
+        world: WorldDataMut,
+        _imm: ImmutableResourcesHolderRef,
+        _thread_pool: ThreadPoolAccess,
+        passes: &mut RenderPassWriter<Self>,
+    ) {
         self.items.clear();
 
         let (mut res, entities, _) = world.into_tuple_mut();

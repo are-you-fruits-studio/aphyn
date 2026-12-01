@@ -201,7 +201,8 @@
 //!
 //! #### Loading is driven by the serializers
 //!
-//! There is one serializer registry, the world's read-only `SerializersResource`, built at app start. Asset
+//! There is one serializer registry, the world's immutable `SerializersResource`, built with the world data at app start; the
+//! `*_from_world` helpers take it as a separate `ImmutableResourcesHolderRef` next to the resources they mutate. Asset
 //! files name types only by the serialized names given at registration (component ids in prefabs and
 //! multi-prefabs, track component and value types in animation clips), never by `std::any::type_name`.
 //! [`register_asset_loading_serializers`] (called by `aphyn_modules::register_common_transserializers`)
@@ -393,7 +394,7 @@ pub use serializers::*;
 pub use shader::*;
 pub use texture::*;
 
-use aphyn_ecs::{Resource, ResourcesHolderMut, Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{ImmutableResourcesHolderRef, Resource, ResourcesHolderMut, Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_ffi::FfiString;
 use aphyn_render_features::RenderFeatureRegistry;
 
@@ -419,7 +420,7 @@ pub fn default_assets_dir() -> PathBuf {
 }
 
 // todo: bundle registration params
-pub fn add_asset_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_asset_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     data.resources_mut().insert(AssetsDirResource::default());
     data.resources_mut().insert(AssetStorageResource::<Prefab>::new());
     data.resources_mut().insert(AssetStorageResource::<MultiPrefab>::new());
@@ -436,14 +437,14 @@ pub fn add_asset_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBu
         .before_system(spawn_bootstrap_scene_system);
 }
 
-pub fn load_all_assets_system(res: ResourcesHolderMut) {
+pub fn load_all_assets_system(res: ResourcesHolderMut, imm: ImmutableResourcesHolderRef) {
     let assets_dir_path = res
         .as_ref()
         .get::<AssetsDirResource>()
         .map(|d| PathBuf::from(d.0.as_str()))
         .unwrap_or_else(default_assets_dir);
 
-    load_all_assets(res, assets_dir_path);
+    load_all_assets(res, imm, assets_dir_path);
 }
 
 #[repr(C)]
@@ -552,9 +553,10 @@ pub trait AssetLoader<S: Copy> {
     }
 }
 
-pub fn load_all_assets(mut res: ResourcesHolderMut, assets_dir_path: impl AsRef<Path>) {
+pub fn load_all_assets(mut res: ResourcesHolderMut, imm: ImmutableResourcesHolderRef, assets_dir_path: impl AsRef<Path>) {
     load_asset_transitively_from_world(
         res.as_mut(),
+        imm,
         assets_dir_path.as_ref(),
         EntityIdCtx::default(),
         |serializer_ctx_state| {

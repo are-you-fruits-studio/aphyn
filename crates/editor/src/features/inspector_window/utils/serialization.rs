@@ -3,7 +3,11 @@ use crate::{
     *,
 };
 
-pub fn save_asset_from_world_res(res: ResourcesHolderRef, asset_key: &str) -> Option<SerializedValue> {
+pub fn save_asset_from_world_res(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    asset_key: &str,
+) -> Option<SerializedValue> {
     let asset_type = get_asset_type(res, asset_key)?;
 
     // todo
@@ -15,7 +19,7 @@ pub fn save_asset_from_world_res(res: ResourcesHolderRef, asset_key: &str) -> Op
         asset_type,
     };
 
-    let mut serialized = save_load_with_asset_serializers_from_world(res, EntityIdCtx::default(), |serializer_ctx_state| {
+    let mut serialized = save_load_with_asset_serializers_from_world(res, imm, EntityIdCtx::default(), |serializer_ctx_state| {
         inspected_asset.to_serialized(serializer_ctx_state.into_ctx(&mut err_handler))
     })?;
 
@@ -26,6 +30,7 @@ pub fn save_asset_from_world_res(res: ResourcesHolderRef, asset_key: &str) -> Op
 
 pub fn load_asset_to_world_res(
     res: ResourcesHolderMut,
+    imm: ImmutableResourcesHolderRef,
     asset_key: &str,
     value: &SerializedValue,
     asset_type: AssetType,
@@ -33,6 +38,7 @@ pub fn load_asset_to_world_res(
 ) -> bool {
     load_asset_single_from_world(
         res,
+        imm,
         assets_dir_path,
         asset_key,
         EntityIdCtx::default(),

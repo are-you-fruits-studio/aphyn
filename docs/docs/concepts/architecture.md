@@ -54,7 +54,7 @@ A subsystem crate exposes an `add_<name>_module_to` function that inserts its re
 | `aphyn_audio` | `add_audio_module_to` |
 | `aphyn_asset_loading` | `add_asset_module_to` |
 
-`add_defult_modules_to(data, behavior, render)` calls all of them, inserts a `SerializersResource` with the engine's common serializers, and orders the groups that depend on each other:
+`add_defult_modules_to(data, behavior, render)` calls all of them, fills the serializer and reflection builders in the world data builder's immutable resources (built into the immutable `SerializersResource` and `ReflectionRegistryResource` when the app runs) with the engine's common types, and orders the groups that depend on each other:
 
 - in `Update`: collision, then transform, then render;
 - in `Start`: render before asset loading, because asset files may reference the built-in shaders and material templates.

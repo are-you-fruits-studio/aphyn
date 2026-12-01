@@ -1,5 +1,5 @@
 use aphyn_asset_storage::AssetStorageResource;
-use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_render_features::SYSTEM_GROUP_RENDER;
 use aphyn_render_features::RenderFeatureRegistry;
 use aphyn_transform::SYSTEM_GROUP_TRANSFORM;
@@ -14,7 +14,7 @@ pub use {assets::*, components::*, resources::*, systems::*};
 pub const SYSTEM_GROUP_UI: &'static str = "aphyn_ui";
 
 // todo: bundle registration params
-pub fn add_ui_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_ui_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     let mut res = data.as_mut().into_resources_mut();
 
     res.insert(AssetStorageResource::<Font>::new());

@@ -32,8 +32,8 @@ Logic that does not need a window, such as layout math, text measuring or tree o
 | Step | Check |
 | --- | --- |
 | Start | the editor window appears and the process stays alive |
-| Project window | a folder expands, double-clicking `scenes/main.asset` fills the hierarchy |
-| Hierarchy | selecting an animated entity updates the inspector and the Animation window |
+| Project window | a folder expands, double-clicking `scenes/main.asset` fills the ECS Hierarchy |
+| ECS Hierarchy | selecting an animated entity updates the inspector and the Animation window |
 | Play | the toolbar switches to play mode, the inspector keeps the selection |
 | Stop | the toolbar returns to edit mode, the inspector matches the one before Play (no duplicated components, same selection) |
 | Tabs | a quick click on the Profiler tab switches the tab without changing the dock layout |
@@ -67,10 +67,10 @@ Run these with the fixture project (copy `.github/scripts/editor-smoke/project/`
 - [ ] Shrinking and enlarging the main window keeps floating windows inside the dock area.
 - [ ] The window layout is restored after restarting the editor.
 
-### Project and hierarchy
+### Project and ECS Hierarchy
 
 - [ ] Folders expand and collapse with the arrow; double-clicking a scene opens it and marks it `open`.
-- [ ] The hierarchy shows the opened asset in its source row and entity ids on the right; foldout arrows expand children.
+- [ ] The ECS Hierarchy shows the opened asset in its source row and entity ids on the right; foldout arrows expand children.
 - [ ] Context menus open on right click and close on an outside click.
 
 ### Inspector
@@ -80,9 +80,17 @@ Run these with the fixture project (copy `.github/scripts/editor-smoke/project/`
 - [ ] `+ Add component…` filters suggestions as you type and adds the chosen component.
 - [ ] Text fields accept Cyrillic; clicking places the caret between the right characters; dragging selects text.
 
+### ECS Resources
+
+- [ ] With a scene opened, the window shows the scene in its source row and lists the scene's resources; with a prefab or nothing opened it is empty.
+- [ ] Editing a resource value saves it to the scene asset and applies it to the edit world.
+- [ ] `+ Add resource…` adds a resource to the scene; right-clicking a resource header offers `Remove resource`.
+- [ ] Selecting a scene file in the Project window shows only its header in the inspector, no resources.
+
 ### Play mode
 
-- [ ] Play switches to the Game view, tints the top bar and shows the inspector banner about unsaved edits.
+- [ ] Play switches to the Game view, tints the top bar and shows the inspector and ECS Resources banners about unsaved edits.
+- [ ] The ECS Resources window lists every resource of the running game; editing a value (e.g. `TimeResource` time scale) changes the game, and adding or removing a resource works.
 - [ ] Stop returns to edit mode with the same entity selected and no duplicated components. Repeat after opening another scene.
 
 ### Animation

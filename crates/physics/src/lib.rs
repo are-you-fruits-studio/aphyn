@@ -300,7 +300,7 @@ pub use components::*;
 pub use resources::*;
 pub use step::*;
 
-use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_render_features::RenderFeatureRegistry;
 
 pub const SYSTEM_GROUP_PHYSICS: &'static str = "aphyn_physics";
@@ -308,7 +308,7 @@ pub const SYSTEM_GROUP_PHYSICS_INTERPOLATION: &'static str = "aphyn_physics_inte
 pub const SYSTEM_GROUP_PHYSICS_RESTORE: &'static str = "aphyn_physics_restore";
 
 // todo: bundle registration params
-pub fn add_physics_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_physics_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     data.resources_mut().insert(PhysicsResource::default());
     data.resources_mut().insert(PhysicsWorldResource::default());
 

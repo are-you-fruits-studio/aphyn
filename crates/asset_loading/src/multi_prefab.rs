@@ -60,7 +60,12 @@ impl MultiPrefabLoader {
 //
 
 // todo: accept an optional parameter to store the spawned entities in
-pub fn instantiate_multi_prefab(res: ResourcesHolderRef, ent: EntitiesHolderMut, multi_prefab: AssetHandle<MultiPrefab>) {
+pub fn instantiate_multi_prefab(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    ent: EntitiesHolderMut,
+    multi_prefab: AssetHandle<MultiPrefab>,
+) {
     let Some(multi_prefab) = res
         .get::<AssetStorageResource<MultiPrefab>>()
         .and_then(|s| s.get(&multi_prefab))
@@ -68,15 +73,19 @@ pub fn instantiate_multi_prefab(res: ResourcesHolderRef, ent: EntitiesHolderMut,
         return;
     };
 
-    instantiate_serialized_entities(res, ent, &multi_prefab.entities);
+    instantiate_serialized_entities(res, imm, ent, &multi_prefab.entities);
 }
 
-pub fn record_into_multi_prefab(res: ResourcesHolderRef, ent: EntitiesHolderRef) -> Option<MultiPrefab> {
+pub fn record_into_multi_prefab(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    ent: EntitiesHolderRef,
+) -> Option<MultiPrefab> {
     let mut entities_ordered = ent.query::<EntityId>().iter().collect::<Vec<_>>();
 
     entities_ordered.sort_by_key(|e| e.version_index().index + 1);
 
     Some(MultiPrefab {
-        entities: record_serialized_entities(res, ent, &entities_ordered, true)?,
+        entities: record_serialized_entities(res, imm, ent, &entities_ordered, true)?,
     })
 }

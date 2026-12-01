@@ -64,6 +64,7 @@ pub fn spawn_bootstrap_scene_system(mut world: WorldDataMut) {
 }
 
 fn spawn_scene(mut world: WorldDataMut, scene: AssetHandle<Scene>) {
+    let imm = world.immutable_resources();
     let (res, ent, _) = world.as_tuple_mut();
 
     let Some(scene) = res
@@ -75,17 +76,18 @@ fn spawn_scene(mut world: WorldDataMut, scene: AssetHandle<Scene>) {
         return;
     };
 
-    let id_to_ent = instantiate_serialized_entities(res.as_ref(), ent, &scene.entities);
-    deserialize_resources_into_world(res, &scene.resources, &id_to_ent);
+    let id_to_ent = instantiate_serialized_entities(res.as_ref(), imm, ent, &scene.entities);
+    deserialize_resources_into_world(res, imm, &scene.resources, &id_to_ent);
 }
 
 // resources are taken out first so the written ones stay apart from the asset storages the context borrows
 pub fn deserialize_resources_into_world(
     mut res: ResourcesHolderMut,
+    imm: ImmutableResourcesHolderRef,
     resources: &SerializedResources,
     id_to_ent: &HashMap<u64, EntityId>,
 ) {
-    let Some(ids) = res.as_ref().get::<SerializersResource>().map(|serializers| {
+    let Some(ids) = imm.get::<SerializersResource>().map(|serializers| {
         resources
             .0
             .iter()
@@ -108,7 +110,7 @@ pub fn deserialize_resources_into_world(
 
     let entity_ids = EntityIdCtx::new(EntityIdDecoder::Restricted(id_to_ent), EntityIdEncoder::Empty);
 
-    let deserialized = save_load_with_asset_serializers_from_world(res.as_ref(), entity_ids, |state| {
+    let deserialized = save_load_with_asset_serializers_from_world(res.as_ref(), imm, entity_ids, |state| {
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let mut ctx = state.into_ctx(&mut err_handler);
 

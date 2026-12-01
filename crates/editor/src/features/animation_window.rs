@@ -315,7 +315,9 @@ fn edit_clip<R>(
 
 fn save_clip(world: &SimulatedWorld, root: EntityId, open_project: &OpenProjectResource) {
     return_if_not!(Some(key) = clip_key(world, root));
-    return_if_not!(Some(serialized) = save_asset_from_world_res(world.data.as_ref().resources(), &key));
+    return_if_not!(
+        Some(serialized) = save_asset_from_world_res(world.data.as_ref().resources(), world.data.immutable_resources(), &key)
+    );
 
     let path = open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH + &key;
     let json_str = serde_json::to_string_pretty(&serialized.to_json()).unwrap();
@@ -667,8 +669,12 @@ fn track_component_label(world: Option<&SimulatedWorld>, component: AnyTypeId) -
     let Some(world) = world else {
         return String::new();
     };
-    let res = world.data.as_ref().resources();
-    if let Some(name) = res.get::<SerializersResource>().and_then(|s| s.name_of(component)) {
+    if let Some(name) = world
+        .data
+        .immutable_resources()
+        .get::<SerializersResource>()
+        .and_then(|s| s.name_of(component))
+    {
         return name.to_string();
     }
     world
@@ -692,7 +698,7 @@ fn parse_key_value(world: &SimulatedWorld, root: EntityId, track: usize, key: us
     let current = track.keys.get(key as u64)?;
     let res = world.data.as_ref().resources();
 
-    save_load_with_asset_serializers_from_world(res, EntityIdCtx::default(), |state| {
+    save_load_with_asset_serializers_from_world(res, world.data.immutable_resources(), EntityIdCtx::default(), |state| {
         let (_, kind) = leaf_text(state, current.value.as_any_ref());
         let primitive = parse_leaf_text(kind, text)?;
         state
@@ -707,8 +713,10 @@ fn key_value_text(world: &SimulatedWorld, value: AnyRef) -> String {
         return format_number(v);
     }
     let res = world.data.as_ref().resources();
-    save_load_with_asset_serializers_from_world(res, EntityIdCtx::default(), |state| leaf_text(state, value).0.to_string())
-        .unwrap_or_default()
+    save_load_with_asset_serializers_from_world(res, world.data.immutable_resources(), EntityIdCtx::default(), |state| {
+        leaf_text(state, value).0.to_string()
+    })
+    .unwrap_or_default()
 }
 
 fn format_number(v: f64) -> String {
@@ -1165,7 +1173,7 @@ pub fn record_animation_keys_system(
     {
         let data = world.data.as_ref();
         let ent = data.entities();
-        return_if_not!(Some(registry) = data.resources().get::<ReflectionRegistryResource>());
+        return_if_not!(Some(registry) = data.immutable_resources().get::<ReflectionRegistryResource>());
 
         for evt in field_edited_evt.iter() {
             continue_if!(evt.component == world.data.types().type_id_of::<AnimationComponent>().any_type_id());
@@ -1211,10 +1219,12 @@ pub fn preview_animation_system(mut window: ResMut<AnimationWindowResource>, mut
     window.last_tick = Some(now);
 
     let anim_ids = anim_types(world);
-    let (res, mut ent, _) = world.data.as_mut().into_tuple_mut();
+    let data = world.data.as_mut();
+    let imm = data.immutable_resources();
+    let (res, mut ent, _) = data.into_tuple_mut();
     let res = res.as_ref();
     let (Some(registry), Some(clips)) = (
-        res.get::<ReflectionRegistryResource>(),
+        imm.get::<ReflectionRegistryResource>(),
         res.get::<AssetStorageResource<AnimationClip>>(),
     ) else {
         return;
@@ -1647,7 +1657,7 @@ pub fn copy_paste_animation_keys_system(
 
     if is_copy {
         return_if_not!(Some(clip) = clip_of(world, root));
-        return_if_not!(Some(registry) = world.data.as_ref().resources().get::<ReflectionRegistryResource>());
+        return_if_not!(Some(registry) = world.data.immutable_resources().get::<ReflectionRegistryResource>());
 
         let selected = window
             .selected_keys
@@ -1685,7 +1695,7 @@ pub fn copy_paste_animation_keys_system(
     return_if_not!(Some(copied) = clipboard.animation_keys());
 
     let values = {
-        return_if_not!(Some(registry) = world.data.as_ref().resources().get::<ReflectionRegistryResource>());
+        return_if_not!(Some(registry) = world.data.immutable_resources().get::<ReflectionRegistryResource>());
         copied
             .iter()
             .filter_map(|c| Some((c, reflect_clone(registry, c.value.0.as_any_ref())?)))

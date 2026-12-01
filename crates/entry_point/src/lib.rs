@@ -43,7 +43,7 @@
 //! with the caller's setup function. That method dereferences the five raw pointers
 //! (`types_ref`, `data_mut`, `behavior_mut`, `window_mut`, `render_mut`) back into
 //! references, wraps the type registry in a `TypesRegistryCache`, rebuilds a safe `AppInitCtx` (a
-//! `WorldDataMut`, a `WorldBehaviorBuilderMut`, `&mut WindowState` and the `&mut RenderFeatureRegistry` of
+//! `WorldDataBuilderMut`, a `WorldBehaviorBuilderMut`, `&mut WindowState` and the `&mut RenderFeatureRegistry` of
 //! the launcher's app), and invokes the setup function with it inside an inner scope, so the
 //! borrows end before the function returns.
 //! `AppInitCtxFfi` is resolved through `::aphyn` in the expanded code, so a game crate must

@@ -4,6 +4,9 @@ pub use inspector_window::*;
 mod hierarchy_window;
 pub use hierarchy_window::*;
 
+mod resources_window;
+pub use resources_window::*;
+
 mod window;
 pub use window::*;
 

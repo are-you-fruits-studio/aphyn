@@ -38,9 +38,9 @@
 //!
 //! #### Making the common types serializable
 //!
-//! The default modules fill the init context's `TransSerializerRegistryBuilder` with the engine's
-//! components and the types they contain (see below); the app builds it into the world's
-//! read-only `SerializersResource` when it starts running. To serialize your own type through it,
+//! The default modules fill the `SerializersResourceBuilder` in the world data builder's immutable
+//! resources with the engine's components and the types they contain (see below); building the world
+//! data builds it into the immutable `SerializersResource` when the app starts running. To serialize your own type through it,
 //! register it and every field type not registered yet during init with [`register_transserializer`];
 //! [`register_self_and_related_common_transserializers`] also registers the type's vector,
 //! matrix, array, `Vec`/`FfiVec`, and `Option`/`FfiOption` wrappers:
@@ -51,23 +51,24 @@
 //! #[derive(Component, Serializable, Default)]
 //! struct Health(f32);
 //!
-//! fn setup(ctx: AppInitCtx) {
-//!     register_self_and_related_common_transserializers::<Health>(ctx.types, "my_game::Health", ctx.serializers);
+//! fn setup(mut ctx: AppInitCtx) {
+//!     let mut imm = ctx.data.immutable_resources();
+//!     let serializers = imm.get_mut::<SerializersResourceBuilder>().unwrap();
+//!     register_self_and_related_common_transserializers::<Health>(ctx.types, "my_game::Health", serializers);
 //! }
 //! ```
 //!
 //! #### Reflecting the common types
 //!
-//! The default modules also fill the init context's `ReflectionRegistryBuilder` through
-//! [`register_common_reflectors`] with the same types; the app builds it into the world's read-only
-//! `ReflectionRegistryResource`. Use it to resolve fields once and keep them:
+//! The default modules also fill the `ReflectionRegistryResourceBuilder` through
+//! [`register_common_reflectors`] with the same types; building the world data builds it into the
+//! immutable `ReflectionRegistryResource`. Use it to resolve fields once and keep them:
 //!
 //! ```ignore
 //! use aphyn::*;
 //!
 //! fn position_field(data: WorldDataMut) -> Option<FfiArc<ReflectField>> {
-//!     let res = data.resources();
-//!     let registry = res.get::<ReflectionRegistryResource>()?;
+//!     let registry = data.immutable_resources().get::<ReflectionRegistryResource>()?;
 //!     registry.get_of::<LocalTransform>(data.types())?.as_struct()?.field("position").cloned()
 //! }
 //! ```
@@ -80,8 +81,8 @@
 //! (whose step runs alone in the `FixedUpdate` schedule, so it needs no ordering here),
 //! transform, UI, render (`aphyn_render_features`), audio, animation, and asset
 //! subsystems through their own `add_*_module_to`
-//! helpers, fills the init context's serializer builder through [`register_common_transserializers`]
-//! and its reflection builder through [`register_common_reflectors`],
+//! helpers, fills the serializer builder in the data builder's immutable resources through
+//! [`register_common_transserializers`] and the reflection builder through [`register_common_reflectors`],
 //! then constrains the [`Update`](aphyn_ecs::Schedule::Update) schedule so the
 //! [`SYSTEM_GROUP_COLLISION`](aphyn_collision::SYSTEM_GROUP_COLLISION) group runs before
 //! [`SYSTEM_GROUP_TRANSFORM`](aphyn_transform::SYSTEM_GROUP_TRANSFORM), which runs before
@@ -99,8 +100,8 @@
 //! #### Shared serializer registry
 //!
 //! `SerializersResource` (defined in `aphyn_serialization_ecs`) is a newtype over the
-//! [`TransSerializerRegistry`] that the app builds from the init context's
-//! [`TransSerializerRegistryBuilder`] when it starts running. The builder is filled here because
+//! [`TransSerializerRegistry`], built with the world data from the `SerializersResourceBuilder` (a newtype
+//! over [`TransSerializerRegistryBuilder`]) in the data builder's immutable resources. The builder is filled here because
 //! this crate is the one that depends on every subsystem whose types it registers.
 //! [`register_common_transserializers`] registers a [`StandardSerializer`] for exactly the
 //! types the engine needs: every engine component (transform, render, UI, audio, animation, collision, physics,
@@ -127,8 +128,8 @@
 //! #### Shared reflection registry
 //!
 //! [`register_common_reflectors`] mirrors [`register_common_transserializers`]: every type listed
-//! there is registered in the init context's `ReflectionRegistryBuilder`, which the app builds into
-//! the `ReflectionRegistryResource` (defined in `aphyn_reflection_ecs`). Each type implements
+//! there is registered in the `ReflectionRegistryResourceBuilder` of the data builder's immutable
+//! resources, which building the world data builds into the `ReflectionRegistryResource` (defined in `aphyn_reflection_ecs`). Each type implements
 //! `Reflectable` in its own crate, mostly by derive; `Material` hides its GPU state.
 //! `MaterialData` is a map of `MaterialDataEntry`s whose `value` accessor bumps the entry's change
 //! snapshot when borrowed mutably; `CollisionLayer`, `LineBoundType`, `MeshCollider`, `EntityId` and
@@ -168,6 +169,7 @@ use aphyn_physics::{
     RigidbodyInterpolationState, RigidbodyType,
 };
 use aphyn_reflection::*;
+use aphyn_reflection_ecs::ReflectionRegistryResourceBuilder;
 use aphyn_render::{
     Camera, CameraProjection, ComputeShaderAssetMetadata, CoordinateSpaceType, Material, MaterialData, MaterialDataEntry,
     MaterialDataValue, MaterialInput, MaterialPassTarget, MaterialTemplate, MaterialTemplatePass, MaterialTextureBinding,
@@ -182,6 +184,7 @@ use aphyn_render_features::{
     BatchedMeshComponent, CameraComponent, MaterialComponent, MeshComponent, StandardLightComponent,
 };
 use aphyn_serialization::*;
+use aphyn_serialization_ecs::SerializersResourceBuilder;
 use aphyn_transform::{
     ChildComponent, GlobalDisabledComponent, GlobalRectComponent, GlobalTransform, LocalDisabledComponent, LocalRectComponent,
     LocalTransform, NameComponent, ParentComponent, RectChildAlignComponent, StaticComponent, UiDirection, UiSpacing, UiUnit, UiVal,
@@ -198,8 +201,6 @@ pub fn add_default_modules_to(ctx: FeatureInitCtx) {
         types,
         mut behavior,
         render,
-        serializers,
-        reflection,
     } = ctx;
 
     aphyn_collision::add_collision_module_to(data.as_mut(), behavior.as_mut(), render);
@@ -211,7 +212,10 @@ pub fn add_default_modules_to(ctx: FeatureInitCtx) {
     aphyn_animation::add_animation_module_to(data.as_mut(), behavior.as_mut(), render);
     aphyn_asset_loading::add_asset_module_to(data.as_mut(), behavior.as_mut(), render);
 
+    let mut imm = data.immutable_resources();
+    let serializers = imm.get_mut::<SerializersResourceBuilder>().expect("SerializersResourceBuilder is missing");
     register_common_transserializers(types, serializers);
+    let reflection = imm.get_mut::<ReflectionRegistryResourceBuilder>().expect("ReflectionRegistryResourceBuilder is missing");
     register_common_reflectors(types, reflection);
 
     behavior

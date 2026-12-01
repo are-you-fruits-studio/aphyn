@@ -225,11 +225,12 @@
 //! #### Writing and registering a feature
 //!
 //! A [`RenderFeature`] implements [`add_passes`](RenderFeature::add_passes), which runs once per
-//! rendered view with mutable world access and the view's `ThreadPoolAccess`, and adds passes
+//! rendered view with mutable world access, the world's immutable resources (`ImmutableResourcesHolderRef`,
+//! readable next to the mutable world) and the view's `ThreadPoolAccess`, and adds passes
 //! through a [`RenderPassWriter`]. A pass is a `Send + 'static` closure
 //! `FnOnce(&mut Self, &mut RenderPassCtx)`. Each added pass runs once, in sorted order, and gets the
-//! feature back as `&mut Self` plus a [`RenderPassCtx`] holding the render API, the world and the
-//! same `ThreadPoolAccess`. Passes run one after another on the calling thread; the pool is there
+//! feature back as `&mut Self` plus a [`RenderPassCtx`] holding the render API, the world, its immutable
+//! resources (`imm`) and the same `ThreadPoolAccess`. Passes run one after another on the calling thread; the pool is there
 //! to split CPU work inside `add_passes` or a pass (e.g. `execute_work_stealing_parallel`). GPU
 //! buffers and gathered lists live in the feature and are reused across frames; the closure only
 //! captures small per-pass values.
@@ -248,7 +249,13 @@
 //! }
 //!
 //! impl RenderFeature for VignetteFeature {
-//!     fn add_passes(&mut self, _world: WorldDataMut, _thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>) {
+//!     fn add_passes(
+//!         &mut self,
+//!         _world: WorldDataMut,
+//!         _imm: ImmutableResourcesHolderRef,
+//!         _thread_pool: ThreadPoolAccess,
+//!         passes: &mut RenderPassWriter<Self>,
+//!     ) {
 //!         passes.add(RENDER_ORDER_POST_PROCESSING, |this, ctx| this.draw(ctx));
 //!     }
 //! }
@@ -546,7 +553,8 @@
 //! registry owns one `FfiFnOnceVec<RenderPassInput, ()>` of pass closures; a [`RenderPassEntry`] is
 //! `(order, slot, index)`. `RenderPassWriter::add` wraps the user closure in one taking a by-value
 //! `RenderPassInput`, monomorphized in the registering binary, that casts the state pointer back to
-//! `SlotState<T>` and rebuilds the `WorldDataMut` from the slot's types cache. A slot builds that
+//! `SlotState<T>` and rebuilds the `WorldDataMut` from the slot's types cache; the immutable resources are
+//! read from that world, so the vtable carries no extra pointer for them. A slot builds that
 //! cache from the first world it sees, so a registry is paired with one world for its whole life.
 //! `ThreadPoolAccess` is `#[repr(C)]` and crosses the vtable by value; `RenderPassInput` stores it
 //! lifetime-extended to `'static`, which holds because every pass runs before `render_view` returns.
@@ -602,7 +610,7 @@ pub use ssr::SsrRenderFeature;
 pub use utils::*;
 
 use aphyn_asset_storage::AssetStorageResource;
-use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_render::{ComputeShader, Material, MaterialTemplate, MeshBatchingResource, Shader, StandardMesh, StandardTexture};
 
 pub const SYSTEM_GROUP_RENDER: &str = "aphyn_render";
@@ -620,7 +628,7 @@ pub const RENDER_FEATURE_GIZMOS: &str = "gizmos";
 
 // todo: bundle registration params
 pub fn add_render_features_module_to(
-    mut data: WorldDataMut,
+    mut data: WorldDataBuilderMut,
     mut behavior: WorldBehaviorBuilderMut,
     render: &mut RenderFeatureRegistry,
 ) {

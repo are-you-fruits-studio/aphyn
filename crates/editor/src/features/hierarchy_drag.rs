@@ -140,7 +140,9 @@ pub fn update_hierarchy_drag_system(
         return_if_not!(Some(simulated_world) = &mut simulated_world.0);
         return_if_not!(Some(root_parent) = get_hierarchy_root_parent(simulated_world, &opened_asset));
 
-        let (sim_res, mut sim_ent, _) = simulated_world.data.as_mut().into_tuple_mut();
+        let sim_data = simulated_world.data.as_mut();
+        let sim_imm = sim_data.immutable_resources();
+        let (sim_res, mut sim_ent, _) = sim_data.into_tuple_mut();
         return_if!(!is_valid_drop(sim_ent.as_ref(), root_parent, &source, drop));
 
         let selected = match &source {
@@ -150,7 +152,15 @@ pub fn update_hierarchy_drag_system(
             }
             DragSource::Asset { asset_key, asset_type } => {
                 return_if_not!(
-                    Some(spawned) = apply_spawn_drop(sim_res.as_ref(), sim_ent.as_mut(), root_parent, asset_key, *asset_type, drop)
+                    Some(spawned) = apply_spawn_drop(
+                        sim_res.as_ref(),
+                        sim_imm,
+                        sim_ent.as_mut(),
+                        root_parent,
+                        asset_key,
+                        *asset_type,
+                        drop
+                    )
                 );
                 *selected_file = SelectedFileResource::default();
                 spawned
@@ -352,6 +362,7 @@ fn apply_move_drop(mut sim_ent: EntitiesHolderMut, root_parent: EntityId, dragge
 // returns the first spawned root
 fn apply_spawn_drop(
     sim_res: ResourcesHolderRef,
+    sim_imm: ImmutableResourcesHolderRef,
     mut sim_ent: EntitiesHolderMut,
     root_parent: EntityId,
     asset_key: &str,
@@ -370,7 +381,7 @@ fn apply_spawn_drop(
         _ => return None,
     };
 
-    let id_to_ent = instantiate_serialized_entities(sim_res, sim_ent.as_mut(), entities);
+    let id_to_ent = instantiate_serialized_entities(sim_res, sim_imm, sim_ent.as_mut(), entities);
     let roots = entities
         .0
         .keys()

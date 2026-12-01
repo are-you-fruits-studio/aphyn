@@ -1,12 +1,20 @@
 use std::ffi::c_void;
 
-use aphyn_ecs::{ThreadPoolAccess, TypesRegistryAccessFfi, TypesRegistryCache, WorldDataMut, WorldDataUnsafeFfi};
+use aphyn_ecs::{
+    ImmutableResourcesHolderRef, ThreadPoolAccess, TypesRegistryAccessFfi, TypesRegistryCache, WorldDataMut, WorldDataUnsafeFfi,
+};
 use aphyn_ffi::{FfiDroppable, FfiVec};
 
 use crate::{RenderPassEntry, RenderPassWriter, RenderPasses};
 
 pub trait RenderFeature: Send + Sync + 'static {
-    fn add_passes(&mut self, world: WorldDataMut, thread_pool: ThreadPoolAccess, passes: &mut RenderPassWriter<Self>);
+    fn add_passes(
+        &mut self,
+        world: WorldDataMut,
+        imm: ImmutableResourcesHolderRef,
+        thread_pool: ThreadPoolAccess,
+        passes: &mut RenderPassWriter<Self>,
+    );
 }
 
 #[repr(C)]
@@ -70,7 +78,8 @@ impl RenderFeatureFfi {
                 let world = slot_world(cache, world, types);
                 let mut writer = RenderPassWriter::new(slot, &mut *passes, &mut *entries);
 
-                value.add_passes(world, thread_pool, &mut writer);
+                let imm = world.immutable_resources();
+                value.add_passes(world, imm, thread_pool, &mut writer);
             }
         }
 

@@ -233,27 +233,29 @@ fn build_simulated_world(
 ) -> (WorldData, WorldBehavior, RenderFeatureRegistry, ThreadingMode) {
     let assets_dir = project_dir.to_string() + PROJECT_ASSETS_SUBPATH;
 
-    let mut data = WorldData::default();
+    let mut data = WorldDataBuilder::default();
     let types = data.types().clone();
     let mut behavior = WorldBehaviorBuilder::new(data.types().clone());
     let mut render = RenderFeatureRegistry::default();
-    let mut serializers = TransSerializerRegistryBuilder::new();
-    let mut reflection = ReflectionRegistryBuilder::new();
 
-    match mode {
-        SimulationMode::Edit => {
-            register_common_transserializers(&types, &mut serializers);
-            // the inspector edits through it; the scripts lib extends it with its own types
-            register_common_reflectors(&types, &mut reflection);
-        }
-        SimulationMode::Play => add_default_modules_to(FeatureInitCtx {
+    let mut serializers = SerializersResourceBuilder::default();
+    let mut reflection = ReflectionRegistryResourceBuilder::default();
+    if mode == SimulationMode::Edit {
+        register_common_transserializers(&types, &mut serializers);
+        // the inspector edits through it; the scripts lib extends it with its own types
+        register_common_reflectors(&types, &mut reflection);
+    }
+    let mut imm = data.immutable_resources();
+    imm.insert(serializers);
+    imm.insert(reflection);
+
+    if mode == SimulationMode::Play {
+        add_default_modules_to(FeatureInitCtx {
             data: data.as_mut(),
             types: &types,
             behavior: behavior.as_mut(),
             render: &mut render,
-            serializers: &mut serializers,
-            reflection: &mut reflection,
-        }),
+        });
     }
 
     let mut window_state = WindowState {
@@ -285,8 +287,6 @@ fn build_simulated_world(
                     window: &mut window_state,
                     render: &mut render,
                     threading: &mut threading,
-                    serializers: &mut serializers,
-                    reflection: &mut reflection,
                 },
                 lib,
             )
@@ -324,7 +324,8 @@ fn build_simulated_world(
     let behavior = behavior.build();
 
     {
-        let serializer = &mut serializers;
+        let mut imm = data.immutable_resources();
+        let serializer = imm.get_mut::<SerializersResourceBuilder>().unwrap();
 
         serializer.register(
             &types,
@@ -417,11 +418,13 @@ fn build_simulated_world(
         );
     }
 
-    {
-        let mut res = data.resources_mut();
+    let mut data = data.build();
 
-        res.insert(SerializersResource(serializers.build()));
-        res.insert(ReflectionRegistryResource(reflection.build()));
+    {
+        let world = data.as_mut();
+        let imm = world.immutable_resources();
+        let mut res = world.into_resources_mut();
+
         res.insert(render_api.clone());
         res.insert(WindowResource::new(window_state));
         res.insert(TimeResource::default());
@@ -440,7 +443,7 @@ fn build_simulated_world(
 
                 // asset files may reference the built-in templates, which Start would register too late
                 insert_builtin_render_assets_to(res.as_mut());
-                load_all_assets(res.as_mut(), &assets_dir);
+                load_all_assets(res.as_mut(), imm, &assets_dir);
             }
             SimulationMode::Play => _ = res.insert(InputResource::default()),
         }

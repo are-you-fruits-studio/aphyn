@@ -16,8 +16,6 @@ pub struct InspectedAssetResource {
     pub asset_key: String,
     pub path: OsString,
     pub edited: Option<EditorValue>,
-    // the scene resources revision the inspector last drew
-    pub shown_scene_revision: u64,
 }
 
 #[derive(Resource, Default)]
@@ -163,11 +161,14 @@ pub struct InspectorComponentComponent {
 pub struct AddComponentInputComponent {
     pub variants_container: EntityId,
     pub placeholder: EntityId,
+    // the ECS Resources window's input, which adds resources instead of components
+    pub is_resource: bool,
 }
 
 #[derive(Component, Default, Clone)]
 pub struct AddComponentVariantComponent {
     pub component_id: AnyTypeId,
+    pub is_resource: bool,
 }
 
 #[derive(Event, Copy, Clone, PartialEq, Eq)]

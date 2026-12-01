@@ -1,12 +1,12 @@
 use std::{collections::VecDeque, time::Instant};
 
-use aphyn_ecs::{ResMut, Resource, Schedule, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{ResMut, Resource, Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 use aphyn_render_features::RenderFeatureRegistry;
 
 // todo: ffi?
 
 // todo: bundle registration params
-pub fn add_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     data.resources_mut().insert(FpsResource::default());
 
     behavior.get_mut(Schedule::Update).insert_system(count_fps_system);

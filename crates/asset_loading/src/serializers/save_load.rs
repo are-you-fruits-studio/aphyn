@@ -1,7 +1,7 @@
 use aphyn_animation::AnimationClip;
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_audio::AudioClip;
-use aphyn_ecs::{ResourcesHolderRef, TypesRegistryCache};
+use aphyn_ecs::{ImmutableResourcesHolderRef, ResourcesHolderRef, TypesRegistryCache};
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
 use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
 use aphyn_serialization::*;
@@ -12,11 +12,12 @@ use crate::{AssetHandleCtx, AssetHandleCtxKey, EntityIdCtx, EntityIdCtxKey};
 
 pub fn save_load_with_asset_serializers_from_world<R>(
     res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
     entity_ids: EntityIdCtx,
     f: impl FnOnce(TransSerializerCtxState) -> R,
 ) -> Option<R> {
     Some(save_load_with_asset_serializers::<R>(
-        &*res.get::<SerializersResource>()?,
+        imm.get::<SerializersResource>()?,
         res.types(),
         &*res.get::<AssetStorageResource<Prefab>>()?,
         &*res.get::<AssetStorageResource<MultiPrefab>>()?,

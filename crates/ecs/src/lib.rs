@@ -171,6 +171,63 @@
 //! behavior.as_mut().get_mut(Schedule::Update).insert_system(announce);
 //! ```
 //!
+//! #### Immutable resources and building the world data
+//!
+//! An [`ImmutableResource`](trait@ImmutableResource) is world-global data that never changes once the
+//! world is built (the serializer and reflection registries). It lives in a separate holder of the
+//! world, so it can be read for the world's whole lifetime next to mutable access to everything else.
+//! It is filled only while building: a [`WorldDataBuilder`] gives the resource, entity and event
+//! holders as they are plus an [`ImmutableResourcesHolderBuilder`] that stores one
+//! [`ImmutableResourceBuilder`] per built type (`insert_value` stores an already-built value).
+//! [`build`](WorldDataBuilder::build) builds every builder and seals the holder. Systems read an
+//! immutable resource with [`ImmRes`] (or `Option<ImmRes<_>>`), which never conflicts with any
+//! other access; other code reads the [`ImmutableResourcesHolderRef`] from `immutable_resources()` of
+//! [`WorldData`], [`WorldDataMut`] or [`WorldDataRef`], which stays valid while the resources are
+//! borrowed mutably. `WorldData::new` / `default` build a world without immutable resources.
+//!
+//! ```
+//! use aphyn_ecs::*;
+//!
+//! #[derive(ImmutableResource)]
+//! struct Names(Vec<&'static str>);
+//!
+//! #[derive(Default)]
+//! struct NamesBuilder(Vec<&'static str>);
+//!
+//! impl ImmutableResourceBuilder for NamesBuilder {
+//!     type Output = Names;
+//!
+//!     fn build(self) -> Names {
+//!         Names(self.0)
+//!     }
+//! }
+//!
+//! #[derive(Resource, Default)]
+//! struct Greeted(usize);
+//!
+//! fn greet(names: ImmRes<Names>, mut res: ResourcesHolderMut) {
+//!     res.get_mut::<Greeted>().unwrap().0 += names.0.len();
+//! }
+//!
+//! let mut builder = WorldDataBuilder::default();
+//! builder.resources_mut().insert(Greeted::default());
+//! builder.immutable_resources().insert(NamesBuilder::default());
+//! builder.immutable_resources().get_mut::<NamesBuilder>().unwrap().0.push("aphyn");
+//! let mut data = builder.build();
+//!
+//! let mut world = data.as_mut();
+//! let imm = world.immutable_resources();
+//! let mut res = world.resources_mut();
+//! res.get_mut::<Greeted>().unwrap().0 += imm.get::<Names>().unwrap().0.len();
+//!
+//! let mut behavior = WorldBehaviorBuilder::new(data.types().clone());
+//! behavior.as_mut().get_mut(Schedule::Update).insert_system(greet);
+//! let mut behavior = behavior.build();
+//! behavior.execute_iteration(Schedule::Update, data.as_mut(), ThreadPoolAccess::single_threaded(), None);
+//!
+//! assert_eq!(data.resources().get::<Greeted>().unwrap().0, 2);
+//! ```
+//!
 //! #### Reading and writing events
 //!
 //! An [`Event`](trait@Event) is a transient message. Append events with [`EvtMut`] and read the
@@ -312,7 +369,14 @@
 //! exposes only pointer-based, `unsafe` operations; a borrow-checked wrapper (`*Mut` / `*Ref`) pairs
 //! that storage with a [`TypesRegistryCache`] and presents the safe, generic API the rest of the
 //! crate uses. [`WorldDataUnsafeFfi`] bundles the three stores — resources, events, and entities —
-//! and [`WorldBehaviorBuilderFfi`] / [`WorldBehaviorFfi`] hold the per-schedule systems as a separate
+//! plus the sealed [`ImmutableResourcesHolderUnsafeFfi`]; [`WorldDataBuilderUnsafeFfi`] has the same
+//! stores and an [`ImmutableResourcesHolderBuilderUnsafeFfi`] instead, and `build` moves the stores
+//! over. The immutable holder has no mutating API after that, which is what makes handing out
+//! [`ImmutableResourcesHolderRef`]s with the full world lifetime (also from [`WorldDataMut`]) sound.
+//! Builder entries are keyed by the built type's id and carry an `extern "C-unwind"` build function
+//! monomorphized in the binary that inserted them, so builders from a game library build on the host.
+//! Init contexts (`aphyn_app`) and the game-library entry point pass the builder, not the built world.
+//! [`WorldBehaviorBuilderFfi`] / [`WorldBehaviorFfi`] hold the per-schedule systems as a separate
 //! sibling. Nothing owns both: a schedule runs by handing the data pointer to
 //! [`WorldBehavior::execute_iteration`], the same way `aphyn_render_features` hands it to render
 //! features. The two must share one [`TypesRegistryAccessFfi`] (ids are per registry), which is why
@@ -363,7 +427,9 @@
 //! read of [`EntitiesInfo`]), a private system resource ([`Local`]), or a whole part at once
 //! (`add_global`, used by the holder parameters such as [`ResourcesHolderMut`] and by
 //! [`WorldDataMut`] / [`WorldDataRef`] for all three parts). Each part builds into a
-//! [`WorldPartDataUsage`] that is either `ByType` or `Global { is_mut }`. The resulting
+//! [`WorldPartDataUsage`] that is either `ByType` or `Global { is_mut }`. [`ImmRes`] records a read
+//! in a fourth, by-type-only `immutable_resources` part that is never compared for conflicts (an
+//! [`ImmutableResourcesHolderRef`] parameter records nothing), since nothing writes it while systems run. The resulting
 //! [`DataUsage`] is analyzed when a schedule is built: `create_ordering_graph` walks the parts
 //! one by one and adds an edge between two systems whenever their accesses conflict
 //! (write-after-read, read-after-write, write-after-write, or any access against a

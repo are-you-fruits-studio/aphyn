@@ -175,7 +175,7 @@ pub const AUDIO_CHANNELS_COUNT: usize = 2;
 pub const SYSTEM_GROUP_AUDIO: &'static str = "aphyn_audio";
 
 // todo: bundle registration params
-pub fn add_audio_module_to(mut data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
+pub fn add_audio_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut, _render: &mut RenderFeatureRegistry) {
     let audio_state = Arc::new(Mutex::new(AudioState::new()));
     let stream = start_playback(Arc::clone(&audio_state));
 

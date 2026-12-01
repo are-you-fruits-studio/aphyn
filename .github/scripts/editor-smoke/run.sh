@@ -51,7 +51,7 @@ import json, sys
 def split(axis, ratio): return {"is_split": True, "tabs": [], "active": 0, "axis": axis, "ratio": ratio}
 def leaf(tabs): return {"is_split": False, "tabs": tabs, "active": 0, "axis": 0, "ratio": 0.5}
 dock = [
-    split(0, 0.2), split(1, 0.5), leaf(["Hierarchy Window"]), leaf(["Project Window"]),
+    split(0, 0.2), split(1, 0.5), leaf(["ECS Hierarchy Window"]), leaf(["Project Window"]),
     split(0, 0.75), split(1, 0.62), leaf(["Scene Window", "Game Window"]),
     leaf(["Animation Window", "Profiler Window"]), leaf(["Inspector Window"]),
 ]

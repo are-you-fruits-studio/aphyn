@@ -65,17 +65,27 @@ impl PrefabLoader {
 
 //
 
-pub fn instantiate_prefab(res: ResourcesHolderRef, ent: EntitiesHolderMut, prefab: AssetHandle<Prefab>) -> Option<EntityId> {
+pub fn instantiate_prefab(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    ent: EntitiesHolderMut,
+    prefab: AssetHandle<Prefab>,
+) -> Option<EntityId> {
     let prefab = res.get::<AssetStorageResource<Prefab>>()?.get(&prefab)?;
 
     let root_entity_id = *prefab.entities.0.keys().next()?;
 
-    instantiate_serialized_entities(res, ent, &prefab.entities)
+    instantiate_serialized_entities(res, imm, ent, &prefab.entities)
         .get(&root_entity_id)
         .copied()
 }
 
-pub fn record_into_prefab(res: ResourcesHolderRef, ent: EntitiesHolderRef, entity: EntityId) -> Option<Prefab> {
+pub fn record_into_prefab(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    ent: EntitiesHolderRef,
+    entity: EntityId,
+) -> Option<Prefab> {
     if !ent.contains_entity(entity) {
         return None;
     }
@@ -99,7 +109,7 @@ pub fn record_into_prefab(res: ResourcesHolderRef, ent: EntitiesHolderRef, entit
     }
 
     Some(Prefab {
-        entities: record_serialized_entities(res, ent, &entities_ordered, false)?,
+        entities: record_serialized_entities(res, imm, ent, &entities_ordered, false)?,
     })
 }
 

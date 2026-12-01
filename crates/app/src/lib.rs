@@ -7,8 +7,8 @@
 //!
 //! #### Creating and running an app
 //!
-//! [`App`] holds the engine's world as sibling parts: the world data
-//! ([`data_mut`](App::data_mut)), the systems builder ([`behavior_mut`](App::behavior_mut)), and the
+//! [`App`] holds the engine's world as sibling parts: the world data builder
+//! ([`data_mut`](App::data_mut), built into the world data when the app runs), the systems builder ([`behavior_mut`](App::behavior_mut)), and the
 //! render feature registry ([`render_mut`](App::render_mut)). Seed entities and register systems on them,
 //! then call [`run`](App::run) to open the window and start the frame loop. `run` blocks until the
 //! window closes. When several parts are needed at once (module registration functions take all
@@ -97,14 +97,14 @@
 //!
 //! #### Registering serializers and reflectors
 //!
-//! Serializers and reflectors are registered only during init, in the builders
-//! [`AppInitCtx::serializers`] and [`AppInitCtx::reflection`]. Every registration passes
-//! [`AppInitCtx::types`], the world's types cache, so ids are resolved right away. When
-//! [`run`](App::run) starts, it builds both into immutable registries and inserts them as `SerializersResource` and
-//! `ReflectionRegistryResource`, which systems and render features read. A [`FeatureInitCtx`]
-//! (from [`AppInitCtx::feature_ctx`]) bundles the world data, its types cache, the systems builder,
-//! the render feature registry and both builders for feature registration functions such as
-//! `add_default_modules_to`:
+//! Serializers and reflectors are registered only during init, in the `SerializersResourceBuilder` and
+//! `ReflectionRegistryResourceBuilder` that [`App::new`] inserts into the immutable resources of the
+//! world data builder ([`AppInitCtx::data`]). Every registration passes [`AppInitCtx::types`], the
+//! world's types cache, so ids are resolved right away. When [`run`](App::run) starts, it builds the
+//! world data, which builds both into the immutable `SerializersResource` and `ReflectionRegistryResource`
+//! that systems (`ImmRes`) and render features read. A [`FeatureInitCtx`] (from
+//! [`AppInitCtx::feature_ctx`]) bundles the world data builder, its types cache, the systems builder
+//! and the render feature registry for feature registration functions such as `add_default_modules_to`:
 //!
 //! ```ignore
 //! use aphyn::*;
@@ -113,9 +113,11 @@
 //!     add_health_feature(ctx.feature_ctx());
 //! }
 //!
-//! fn add_health_feature(ctx: FeatureInitCtx) {
-//!     ctx.serializers.register(ctx.types, "my_game::Health", StandardSerializer::<Health>::default());
-//!     ctx.reflection.register::<Health>(ctx.types);
+//! fn add_health_feature(mut ctx: FeatureInitCtx) {
+//!     let mut imm = ctx.data.immutable_resources();
+//!     let serializers = imm.get_mut::<SerializersResourceBuilder>().unwrap();
+//!     serializers.register(ctx.types, "my_game::Health", StandardSerializer::<Health>::default());
+//!     imm.get_mut::<ReflectionRegistryResourceBuilder>().unwrap().register::<Health>(ctx.types);
 //! }
 //! ```
 //!
@@ -353,15 +355,15 @@
 //! [`AppInitCtx`] lives here rather than in `aphyn_ecs` because it carries a
 //! `aphyn_window::WindowState`, and `aphyn_window` depends on `aphyn_ecs`. [`AppInitCtxFfi`] is
 //! its `#[repr(C)]` form for the dynamic-library boundary: raw pointers to the type registry, the
-//! world data (`data_mut`), the systems builder (`behavior_mut`), the window state, the render
-//! registry (`render_mut`), the `#[repr(C)]` [`ThreadingMode`] (`threading_mut`), and the
-//! `#[repr(C)]` serializer and reflection builders (`serializers_mut`, `reflection_mut`). [`App`] only
-//! stores that mode during init and creates the pool (or none) in `run`, so a single-threaded app
-//! never spawns worker threads. [`App`] owns both builders and, at the start of `run`, builds them
-//! and inserts the registries as resources; this is the only point where they freeze (the editor
-//! does the same for its simulated worlds). Engine subsystem crates cannot take an `AppInitCtx` or
-//! a [`FeatureInitCtx`] (this crate depends on them), so their registration functions take the
-//! data, behavior and render feature registry as separate parameters; `aphyn_modules` and the editor
+//! world data builder (`data_mut`, a `WorldDataBuilderUnsafeFfi`), the systems builder (`behavior_mut`),
+//! the window state, the render registry (`render_mut`) and the `#[repr(C)]` [`ThreadingMode`]
+//! (`threading_mut`). [`App`] only stores that mode during init and creates the pool (or none) in
+//! `run`, so a single-threaded app never spawns worker threads. [`App`] owns the world data builder
+//! (with both registry builders in its immutable resources) and builds it at the start of `run`; this
+//! is the only point where the immutable resources freeze (the editor does the same for its simulated
+//! worlds). Engine subsystem crates cannot take an `AppInitCtx` or a [`FeatureInitCtx`] (this crate
+//! depends on them), so their registration functions take the data builder, behavior and render
+//! feature registry as separate parameters; `aphyn_modules` and the editor
 //! sit above this crate and take a [`FeatureInitCtx`].
 //! `AppInitCtx::into_ffi` packs them on the host side and `AppInitCtxFfi::init_app` unpacks them
 //! inside the game library (called by the `aphyn_entry_point!` expansion). `AppInitCtx::types` does not cross

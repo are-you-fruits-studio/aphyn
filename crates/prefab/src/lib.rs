@@ -12,7 +12,7 @@
 //! #### Opting a component into prefabs
 //!
 //! Prefab components are (de)serialized by their serialized name through the world's
-//! `SerializersResource` (`aphyn_serialization_ecs`), so a component type only round-trips once a serializer for it is
+//! immutable `SerializersResource` (`aphyn_serialization_ecs`), so a component type only round-trips once a serializer for it is
 //! registered there during app init. Without one, the component is recorded with a `Null` payload
 //! (and a `MissingSerializer` error is reported) and skipped when the prefab is instantiated:
 //!
@@ -22,8 +22,10 @@
 //! #[derive(Component, Serializable, Default)]
 //! struct Health(f32);
 //!
-//! fn setup(ctx: AppInitCtx) {
-//!     ctx.serializers.register(ctx.types, "my_game::Health", StandardSerializer::<Health>::default());
+//! fn setup(mut ctx: AppInitCtx) {
+//!     let mut imm = ctx.data.immutable_resources();
+//!     let serializers = imm.get_mut::<SerializersResourceBuilder>().unwrap();
+//!     serializers.register(ctx.types, "my_game::Health", StandardSerializer::<Health>::default());
 //! }
 //! ```
 //!
@@ -91,7 +93,7 @@
 //! ```ignore
 //! use aphyn::*;
 //!
-//! let serializers = res.get::<SerializersResource>().unwrap();
+//! let serializers = imm.get::<SerializersResource>().unwrap();
 //! let mut on_err = |err| println!("{err}");
 //! let context = ContextData::new();
 //! let mut ctx = serializers.to_ctx(&context, res.types(), &mut on_err);

@@ -9,6 +9,7 @@ use crate::{
         inspector_window::data::InspectorWindowComponent,
         profiler_window::ProfilerWindowComponent,
         project_settings_window::ProjectSettingsWindowComponent,
+        resources_window::ResourcesWindowComponent,
         ui_interaction::ButtonComponent,
         ui_window::{attach_panel, find_group_of_panel, set_active_panel},
     },
@@ -49,18 +50,20 @@ pub struct WindowsDropdownResource {
 }
 
 pub const WINDOW_KIND_PROJECT: &str = "Project Window";
-pub const WINDOW_KIND_HIERARCHY: &str = "Hierarchy Window";
+pub const WINDOW_KIND_HIERARCHY: &str = "ECS Hierarchy Window";
 pub const WINDOW_KIND_INSPECTOR: &str = "Inspector Window";
+pub const WINDOW_KIND_RESOURCES: &str = "ECS Resources Window";
 pub const WINDOW_KIND_SCENE: &str = "Scene Window";
 pub const WINDOW_KIND_GAME: &str = "Game Window";
 pub const WINDOW_KIND_ANIMATION: &str = "Animation Window";
 pub const WINDOW_KIND_PROFILER: &str = "Profiler Window";
 pub const WINDOW_KIND_PROJECT_SETTINGS: &str = "Project Settings Window";
 
-const WINDOW_KINDS: [&str; 8] = [
+const WINDOW_KINDS: [&str; 9] = [
     WINDOW_KIND_PROJECT,
     WINDOW_KIND_HIERARCHY,
     WINDOW_KIND_INSPECTOR,
+    WINDOW_KIND_RESOURCES,
     WINDOW_KIND_SCENE,
     WINDOW_KIND_GAME,
     WINDOW_KIND_ANIMATION,
@@ -148,6 +151,7 @@ pub fn open_panel_by_kind(world: WorldDataMut, kind: &str) -> Option<EntityId> {
             InspectorWindowComponent::default(),
             prefabs::init_window_as_inspector,
         ),
+        WINDOW_KIND_RESOURCES => open_specific_window(world, kind, ResourcesWindowComponent, prefabs::init_window_as_resources),
         WINDOW_KIND_SCENE => open_specific_window(world, kind, SceneWindowComponent, prefabs::init_window_as_scene),
         WINDOW_KIND_GAME => open_specific_window(world, kind, GameWindowComponent, prefabs::init_window_as_game),
         WINDOW_KIND_ANIMATION => open_specific_window(world, kind, AnimationWindowComponent, prefabs::init_window_as_animation),

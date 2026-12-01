@@ -323,12 +323,12 @@ mod utils;
 
 pub use self::{components::*, systems::*, utils::*};
 
-use aphyn_ecs::{Schedule, SystemsHolderBuilderMut, WorldBehaviorBuilderMut, WorldDataMut};
+use aphyn_ecs::{Schedule, SystemsHolderBuilderMut, WorldBehaviorBuilderMut, WorldDataBuilderMut};
 
 pub const SYSTEM_GROUP_TRANSFORM: &'static str = "aphyn_transform";
 
 // todo: bundle registration params; RenderFeatureRegistry is not passed here because aphyn_render_features depends on this crate
-pub fn add_transform_module_to(_data: WorldDataMut, mut behavior: WorldBehaviorBuilderMut) {
+pub fn add_transform_module_to(_data: WorldDataBuilderMut, mut behavior: WorldBehaviorBuilderMut) {
     add_module_to_schedule(behavior.get_mut(Schedule::Start));
     add_module_to_schedule(behavior.get_mut(Schedule::Update));
 }

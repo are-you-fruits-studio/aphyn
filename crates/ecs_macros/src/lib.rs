@@ -54,7 +54,7 @@
 //!
 //! # How to maintain
 //!
-//! Each derive ([`derive_component`], [`derive_resource`], [`derive_event`])
+//! Each derive ([`derive_component`], [`derive_resource`], [`derive_immutable_resource`], [`derive_event`])
 //! emits the same shape of output: an empty `impl <Trait> for <Name> { }`. The
 //! corresponding traits in `aphyn_ecs` are markers with no methods, so no body
 //! is generated; the derive only opts a type into the trait. Any extra bound the
@@ -92,6 +92,15 @@ pub fn derive_resource(stream: TokenStream) -> TokenStream {
     };
 
     format!("impl Resource for {struct_name} {{ }}").parse().unwrap()
+}
+
+#[proc_macro_derive(ImmutableResource)]
+pub fn derive_immutable_resource(stream: TokenStream) -> TokenStream {
+    let Some(struct_name) = get_struct_name(stream) else {
+        panic!("The name of the struct is not found.");
+    };
+
+    format!("impl ImmutableResource for {struct_name} {{ }}").parse().unwrap()
 }
 
 #[proc_macro_derive(Event)]

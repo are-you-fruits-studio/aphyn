@@ -34,6 +34,7 @@ pub struct WorldDataUsage {
     resources: WorldPartDataUsage,
     entities: WorldPartDataUsage,
     events: WorldPartDataUsage,
+    immutable_resources: FfiVec<DataUsageEntry>,
 }
 
 impl WorldDataUsage {
@@ -45,6 +46,9 @@ impl WorldDataUsage {
     }
     pub fn events(&self) -> &WorldPartDataUsage {
         &self.events
+    }
+    pub fn immutable_resources(&self) -> &FfiVec<DataUsageEntry> {
+        &self.immutable_resources
     }
 }
 
@@ -197,6 +201,7 @@ pub struct WorldDataUsageBuilder {
     resources: WorldPartDataUsageBuilder,
     entities: WorldPartDataUsageBuilder,
     events: WorldPartDataUsageBuilder,
+    immutable_resources: ByTypeWorldPartDataUsageBuilder,
 }
 
 impl WorldDataUsageBuilder {
@@ -205,6 +210,7 @@ impl WorldDataUsageBuilder {
             resources: WorldPartDataUsageBuilder::new(),
             entities: WorldPartDataUsageBuilder::new(),
             events: WorldPartDataUsageBuilder::new(),
+            immutable_resources: ByTypeWorldPartDataUsageBuilder::new(),
         }
     }
 
@@ -217,6 +223,9 @@ impl WorldDataUsageBuilder {
     pub fn events(&mut self) -> &mut WorldPartDataUsageBuilder {
         &mut self.events
     }
+    pub fn immutable_resources(&mut self) -> &mut ByTypeWorldPartDataUsageBuilder {
+        &mut self.immutable_resources
+    }
     pub fn add_global(&mut self, is_mut: bool) {
         self.resources.add_global(is_mut);
         self.entities.add_global(is_mut);
@@ -228,6 +237,7 @@ impl WorldDataUsageBuilder {
             resources: self.resources.build()?,
             entities: self.entities.build()?,
             events: self.events.build()?,
+            immutable_resources: self.immutable_resources.build()?,
         })
     }
 }
