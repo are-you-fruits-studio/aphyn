@@ -40,6 +40,26 @@
 //!
 //! Failed operations return `None` or `false`, and shader and validation errors are printed.
 //!
+//! #### Command submission
+//!
+//! GPU-only work is recorded and submitted later: draws, dispatches, clears and texture/buffer copies
+//! only append to the pending commands. They are submitted in one `queue.submit` by
+//! [`RenderApi::flush`], and before every call that has to be ordered with the CPU: the buffer and
+//! texture writes, [`RenderApi::read_texture`], [`RenderApi::read_uniform_storage_buffer`], and
+//! [`RenderApi::draw_to_surface`], which flushes before presenting and also when it presents nothing.
+//! Writing a buffer between two draws therefore still lands between them. Creating or dropping
+//! resources, resizing and vsync submit nothing.
+//!
+//! [`RenderApi::set_should_batch_command_buffers`] picks how commands are pending. `true`, the
+//! default, records everything into one shared command encoder. wgpu validates its passes only when
+//! it is finished, at the flush, so a draw or dispatch then returns `false` only for what the API
+//! checks before encoding (missing resources, mismatched bindings or vertex layouts, failed pipelines,
+//! a buffer smaller than the binding the shader declares, a texture both bound and rendered into, a
+//! scissor outside the target). Any other error is printed
+//! at the flush and drops everything pending. `false` encodes every operation into its own command
+//! buffer inside an error scope, so each returns `false` on its own validation error, and flushes
+//! submit the buffers together. Switching submits the pending commands first.
+//!
 //! Every `create_*` method takes an optional label first. It names the resource in validation errors
 //! and graphics debuggers; `None` falls back to a generic name such as `aphyn texture`. Bind group
 //! layouts, bind groups, pipeline layouts, and pipelines are named after what they are made of, for
@@ -75,7 +95,7 @@
 //! [`RenderApi::read_texture`] reads one mip level of a color texture back to the CPU, as tightly
 //! packed rows in the texture's format (4 bytes per pixel for the 8-bit formats, `Rg16Float` and
 //! `R32Float`, 8 for `Rgba16Float`).
-//! It submits a copy and blocks until the GPU has finished all submitted work, so use it for tools and
+//! It flushes the pending commands with its copy and blocks until the GPU has finished all submitted work, so use it for tools and
 //! captures, not every frame. It returns `None` for depth textures and missing mip levels.
 //! [`RenderApi::read_uniform_storage_buffer`] does the same for a whole uniform/storage buffer, e.g. to
 //! read counters a compute shader wrote.
@@ -90,8 +110,8 @@
 //! unique only within one [`RenderApiNew`] and its clones; separately created APIs may produce equal ids.
 //!
 //! All [`RenderApiNew`] methods and buffer writes take shared references, and the API is
-//! `Send + Sync`, so it can be used from several threads. Draws and dispatches from different threads
-//! encode in parallel, each submitting on its own. The `writer` closure of a `write_*_buffer_with`
+//! `Send + Sync`, so it can be used from several threads. All threads share the pending commands;
+//! with batching off, draws and dispatches from different threads encode in parallel. The `writer` closure of a `write_*_buffer_with`
 //! method runs without any lock held, so it may call back into the API.
 //!
 //! [`RenderApiNew::clone`] returns another handle to the same device and resources, so resources
@@ -121,7 +141,7 @@
 //!
 //! [`RenderApi::copy_buffer`] copies bytes between two buffers of any kind, named through
 //! [`GpuBufferRef`] (`&GpuVertexBuffer`, `&GpuIndexBuffer` and `&GpuUniformStorageBuffer` convert into
-//! it). It submits its own copy, like a dispatch, and returns `false` when both are the same buffer,
+//! it). It is recorded like a dispatch, and returns `false` when both are the same buffer,
 //! when an offset or the size is not a multiple of 4, or when a range does not fit its buffer. Growing a
 //! buffer is creating a larger one and copying the old content into it.
 //!
@@ -174,7 +194,7 @@
 //! });
 //! ```
 //!
-//! Every dispatch submits its own work, like a draw, so later draws and dispatches see its writes.
+//! Dispatches are recorded in order with draws, so later draws and dispatches see their writes.
 //!
 //! The device is requested with wgpu's default limits, except that it asks for 6 storage textures per
 //! shader stage when the adapter supports that (the default is 4). [`RenderApi::limits`] returns the
@@ -256,7 +276,7 @@
 //! only, which is why shared layouts are named by their entries rather than by a shader. Pass labels
 //! cross the same way, inside `FfiRenderPass` / `FfiComputePass` or as a clear's argument. The single-texture
 //! clears are built on the wrapper side and cross as one `clear_textures` call. Texture
-//! views and command encoders keep fixed labels.
+//! views and command encoders keep fixed labels; a batched encoder holds passes of many operations.
 //!
 //! Each `TextureResource` has a view of all mip levels and one view per level, all created with the
 //! texture. Render attachments always use a per-level view, because wgpu only renders into single-mip
@@ -296,6 +316,11 @@
 //! clone's. Cloning a handle takes no lock. Removing a resource only drops wgpu objects, and `writer`
 //! closures run unlocked, so neither does this; the wgpu objects cloned out of the state are not
 //! handles, and wgpu keeps them alive on its own.
+//! A third `Mutex` guards `PendingCommands`. It is never locked while the state is held (`encode_pass`
+//! releases the state before recording), and may be locked while the surface is held. Batched recording
+//! encodes under it, so batched draws from several threads serialize; unbatched ones encode unlocked and
+//! lock only to append. Submitting runs under it, so commands reach the queue in the order they were
+//! appended.
 //! `read_texture` and `read_buffer` (behind `read_uniform_storage_buffer`) copy into a fresh `MAP_READ`
 //! buffer (texture rows padded to `COPY_BYTES_PER_ROW_ALIGNMENT`) and poll the device without the lock,
 //! so other threads are not blocked while one waits for the GPU.
@@ -330,12 +355,17 @@
 //!
 //! #### Draws
 //!
-//! Every draw and dispatch encodes and submits its own command encoder, and resolves its bind groups
-//! through the caches (`resolve_bind_groups`, shared by both) and a draw its pipeline too. `encode_pass` rejects empty vertex and index buffers before any wgpu
-//! call, because wgpu panics on slices of empty buffers. Callers rewrite one buffer between draws,
-//! such as the gizmo and post-processing buffers of `aphyn_render_features`. That is correct only because each draw
-//! submits, so a `Queue::write_buffer` lands before the next draw; batching draws into one encoder
-//! would make every draw of a frame read the last write, silently.
+//! Every draw, dispatch, clear and copy encodes through `RenderApiInner::record`, which appends to
+//! `PendingCommands` (the shared encoder, or a finished command buffer when batching is off), and
+//! `PendingCommands::submit` submits them. Draws and dispatches resolve their bind groups through the
+//! caches (`resolve_bind_groups`, shared by both) and a draw its pipeline too. `encode_pass` rejects empty vertex and index buffers before any wgpu
+//! call, because wgpu panics on slices of empty buffers. It also rejects a texture that is both bound
+//! and an attachment at the same level and a scissor outside the attachments, and draws and dispatches
+//! reject a buffer smaller than the reflected binding size (`are_buffer_bindings_large_enough`), because in batched mode
+//! these errors would only show at the flush and take the whole batch with them. Callers rewrite one
+//! buffer between draws, such as the gizmo and post-processing buffers of `aphyn_render_features`.
+//! A `Queue::write_buffer` lands before the next submit, so the writes, `write_texture` and the reads
+//! flush first; without that, every draw recorded before the write would silently read its data.
 //!
 //! #### Buffer sizes
 //!

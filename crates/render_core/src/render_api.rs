@@ -308,6 +308,7 @@ impl RenderSurface {
 struct SurfaceDrawTarget<'a> {
     view: &'a wgpu::TextureView,
     format: wgpu::TextureFormat,
+    size: [usize; 2],
     ops: GpuPassOps<[f32; 4]>,
 }
 
@@ -824,6 +825,47 @@ fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)
     }
 }
 
+struct PendingCommands {
+    should_batch: bool,
+    encoder: Option<wgpu::CommandEncoder>,
+    buffers: Vec<wgpu::CommandBuffer>,
+}
+
+impl Default for PendingCommands {
+    fn default() -> Self {
+        Self {
+            should_batch: true,
+            encoder: None,
+            buffers: Vec::new(),
+        }
+    }
+}
+
+impl PendingCommands {
+    fn is_empty(&self) -> bool {
+        self.encoder.is_none() && self.buffers.is_empty()
+    }
+
+    // submits under the lock, so commands recorded by several threads reach the queue in recording order
+    fn submit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let batched = self.encoder.take().map(wgpu::CommandEncoder::finish);
+        queue.submit(self.buffers.drain(..).chain(batched));
+
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            println!("failed to submit commands: {err}");
+            return false;
+        }
+
+        true
+    }
+}
+
 struct RenderApiInner {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -831,6 +873,8 @@ struct RenderApiInner {
     surface: Option<Mutex<RenderSurface>>,
     // held only for lookups and cache updates, never while encoding or waiting for the GPU
     state: Arc<Mutex<RenderApiState>>,
+    // never locked while `state` is held
+    commands: Mutex<PendingCommands>,
 }
 
 impl RenderApiInner {
@@ -892,6 +936,7 @@ impl RenderApiInner {
                 present_modes: capabilities.present_modes,
             })),
             state: Default::default(),
+            commands: Default::default(),
         })
     }
 
@@ -905,7 +950,61 @@ impl RenderApiInner {
             queue,
             surface: None,
             state: Default::default(),
+            commands: Default::default(),
         })
+    }
+
+    fn should_batch_command_buffers(&self) -> bool {
+        self.commands.lock().unwrap().should_batch
+    }
+
+    fn set_should_batch_command_buffers(&self, should_batch: bool) {
+        let mut commands = self.commands.lock().unwrap();
+
+        if commands.should_batch != should_batch {
+            commands.submit(&self.device, &self.queue);
+            commands.should_batch = should_batch;
+        }
+    }
+
+    fn flush(&self) -> bool {
+        self.commands.lock().unwrap().submit(&self.device, &self.queue)
+    }
+
+    fn record(&self, error_context: &str, encode: impl FnOnce(&mut wgpu::CommandEncoder)) -> bool {
+        let create_encoder = |label| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+        };
+
+        {
+            let mut commands = self.commands.lock().unwrap();
+
+            if commands.should_batch {
+                // wgpu reports errors of a shared encoder only when it is finished, at the flush
+                encode(
+                    commands
+                        .encoder
+                        .get_or_insert_with(|| create_encoder("aphyn batched command encoder")),
+                );
+                return true;
+            }
+        }
+
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let mut encoder = create_encoder("aphyn command encoder");
+        encode(&mut encoder);
+        let buffer = encoder.finish();
+
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            println!("{error_context}: {err}");
+            return false;
+        }
+
+        self.commands.lock().unwrap().buffers.push(buffer);
+
+        true
     }
 
     fn surface_size(&self) -> [usize; 2] {
@@ -1241,6 +1340,9 @@ impl RenderApiInner {
             return false;
         };
 
+        // queue writes land before the next submit, so the pending commands must go first to keep reading the old data
+        self.flush();
+
         let Some(mut buffer_view) = self.queue.write_buffer_with(&buffer, offset as u64, size) else {
             return false;
         };
@@ -1272,6 +1374,8 @@ impl RenderApiInner {
         if data.len() < bytes_per_row * height {
             return false;
         }
+
+        self.flush();
 
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfoBase {
@@ -1325,8 +1429,6 @@ impl RenderApiInner {
         if sizes.any(|size| Some(size) != first_size) {
             return false;
         }
-
-        let Self { device, queue, .. } = self;
 
         let (color_views, depth_view) = {
             let state = self.state.lock().unwrap();
@@ -1386,27 +1488,14 @@ impl RenderApiInner {
                 stencil_ops: None,
             });
 
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn clear encoder"),
-        });
-
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(label.unwrap_or("aphyn clear pass")),
-            color_attachments: &color_attachments,
-            depth_stencil_attachment,
-            ..Default::default()
-        });
-
-        queue.submit([encoder.finish()]);
-
-        if let Some(err) = pollster::block_on(scope.pop()) {
-            println!("failed to clear textures: {err}");
-            return false;
-        }
-
-        true
+        self.record("failed to clear textures", |encoder| {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label.unwrap_or("aphyn clear pass")),
+                color_attachments: &color_attachments,
+                depth_stencil_attachment,
+                ..Default::default()
+            });
+        })
     }
 
     fn copy_texture(&self, src: &GpuTexture, dst: &GpuTexture) -> bool {
@@ -1433,23 +1522,17 @@ impl RenderApiInner {
 
         let [width, height] = src.size();
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn copy encoder"),
-        });
-
-        encoder.copy_texture_to_texture(
-            src.texture().as_image_copy(),
-            dst.texture().as_image_copy(),
-            wgpu::Extent3d {
-                width: width as u32,
-                height: height as u32,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        self.queue.submit([encoder.finish()]);
-
-        true
+        self.record("failed to copy texture", |encoder| {
+            encoder.copy_texture_to_texture(
+                src.texture().as_image_copy(),
+                dst.texture().as_image_copy(),
+                wgpu::Extent3d {
+                    width: width as u32,
+                    height: height as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        })
     }
 
     fn read_buffer(&self, id: VersionIndex, size: usize) -> Option<Vec<u8>> {
@@ -1463,11 +1546,12 @@ impl RenderApiInner {
             mapped_at_creation: false,
         });
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn buffer readback encoder"),
+        let is_recorded = self.record("failed to read buffer", |encoder| {
+            encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, size);
         });
-        encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, size);
-        self.queue.submit([encoder.finish()]);
+        if !self.flush() || !is_recorded {
+            return None;
+        }
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let slice = buffer.slice(..);
@@ -1513,33 +1597,32 @@ impl RenderApiInner {
             mapped_at_creation: false,
         });
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn readback encoder"),
-        });
-
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfoBase {
-                texture: texture.texture(),
-                mip_level: mip_level as u32,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row_size as u32),
-                    rows_per_image: Some(height as u32),
+        let is_recorded = self.record("failed to read texture", |encoder| {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfoBase {
+                    texture: texture.texture(),
+                    mip_level: mip_level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-            },
-            wgpu::Extent3d {
-                width: width as u32,
-                height: height as u32,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        self.queue.submit([encoder.finish()]);
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_row_size as u32),
+                        rows_per_image: Some(height as u32),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: width as u32,
+                    height: height as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
+        if !self.flush() || !is_recorded {
+            return None;
+        }
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let slice = buffer.slice(..);
@@ -1579,12 +1662,18 @@ impl RenderApiInner {
         vertices: Range<usize>,
         instances: Range<usize>,
     ) -> bool {
+        // pending work is submitted even when nothing is presented, so it can't pile up while the window is minimized
+        let skip_frame = || {
+            self.flush();
+            false
+        };
+
         if pass.target.is_some() {
-            return false;
+            return skip_frame();
         }
 
         let Some(surface) = &self.surface else {
-            return false;
+            return skip_frame();
         };
 
         // held until present, so that a resize can't reconfigure the surface while a frame is acquired
@@ -1597,11 +1686,11 @@ impl RenderApiInner {
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 surface.configure(&self.device);
-                return false;
+                return skip_frame();
             }
             wgpu::CurrentSurfaceTexture::Timeout
             | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return false,
+            | wgpu::CurrentSurfaceTexture::Validation => return skip_frame(),
         };
 
         let view = frame.texture.create_view(&Default::default());
@@ -1609,12 +1698,14 @@ impl RenderApiInner {
         let surface_target = SurfaceDrawTarget {
             view: &view,
             format,
+            size: [frame.texture.width() as usize, frame.texture.height() as usize],
             ops,
         };
 
-        let is_drawn = self.encode_pass(pass, None, Some(surface_target), |render_pass| {
+        let is_recorded = self.encode_pass(pass, None, Some(surface_target), |render_pass| {
             render_pass.draw(to_u32_range(vertices), to_u32_range(instances));
         });
+        let is_drawn = self.flush() && is_recorded;
 
         drop(view);
         if is_drawn {
@@ -1668,19 +1759,15 @@ impl RenderApiInner {
             return false;
         };
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn buffer copy encoder"),
-        });
-        encoder.copy_buffer_to_buffer(&src, src_offset as u64, &dst, dst_offset as u64, size as u64);
-        self.queue.submit([encoder.finish()]);
-
-        true
+        self.record("failed to copy buffer", |encoder| {
+            encoder.copy_buffer_to_buffer(&src, src_offset as u64, &dst, dst_offset as u64, size as u64);
+        })
     }
 
     // todo: indirect draws
 
     fn dispatch(&self, pass: FfiComputePass) -> bool {
-        let Self { device, queue, .. } = self;
+        let device = &self.device;
 
         let FfiComputePass {
             label,
@@ -1690,6 +1777,7 @@ impl RenderApiInner {
             workgroups,
         } = pass;
         let [x, y, z] = workgroups.0.map(|count| count as u32);
+        let bind_group_entries = bind_group_entries.into_slice();
 
         let (pipeline, bind_groups) = {
             let mut state = self.state.lock().unwrap();
@@ -1704,22 +1792,20 @@ impl RenderApiInner {
                 cache,
                 resources,
                 shader.layout_keys(),
-                bind_group_entries.into_slice(),
+                bind_group_entries,
                 bind_group_count,
             ) else {
                 return false;
             };
 
+            if !Self::are_buffer_bindings_large_enough(resources, &shader_handle.bind_group_layouts, bind_group_entries) {
+                return false;
+            }
+
             (shader.pipeline().clone(), bind_groups)
         };
 
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn compute encoder"),
-        });
-
-        {
+        self.record("failed to dispatch", |encoder| {
             let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(label_from_ffi(label).unwrap_or("aphyn compute pass")),
                 timestamp_writes: None,
@@ -1730,16 +1816,7 @@ impl RenderApiInner {
                 compute_pass.set_bind_group(i as u32, bind_group, &[]);
             }
             compute_pass.dispatch_workgroups(x, y, z);
-        }
-
-        queue.submit([encoder.finish()]);
-
-        if let Some(err) = pollster::block_on(scope.pop()) {
-            println!("failed to dispatch: {err}");
-            return false;
-        }
-
-        true
+        })
     }
 
     fn resolve_bind_groups(
@@ -1774,6 +1851,29 @@ impl RenderApiInner {
             .collect()
     }
 
+    // wgpu checks this at the draw or dispatch, which for a batched encoder means at the flush
+    fn are_buffer_bindings_large_enough(
+        resources: &RenderApiResources,
+        layouts: &GpuBindGroupLayouts,
+        bind_group_entries: &[FfiBindGroupEntry],
+    ) -> bool {
+        layouts.iter().enumerate().all(|(group, layout)| {
+            layout.iter().all(|layout_entry| {
+                let entry = bind_group_entries
+                    .iter()
+                    .find(|entry| entry.group == group && entry.binding == layout_entry.binding);
+
+                match entry.map(|entry| entry.resource.to_internal()) {
+                    Some(BindGroupBinding::Buffer(id)) => resources
+                        .buffers
+                        .get(id)
+                        .is_some_and(|resource| resource.buffer.size() as usize >= layout_entry.size),
+                    _ => true,
+                }
+            })
+        })
+    }
+
     fn resolve_bind_group_entries(
         resources: &RenderApiResources,
         layout: &[BindGroupLayoutKeyEntry],
@@ -1798,7 +1898,7 @@ impl RenderApiInner {
         surface_target: Option<SurfaceDrawTarget>,
         draw: impl FnOnce(&mut wgpu::RenderPass),
     ) -> bool {
-        let Self { device, queue, .. } = self;
+        let device = &self.device;
 
         let FfiRenderPass {
             label,
@@ -1816,6 +1916,37 @@ impl RenderApiInner {
 
         // wgpu panics on slices of empty buffers
         if pass_vertex_buffers.iter().any(|buffer| buffer.size() == 0) || index_buffer.is_some_and(|buffer| buffer.size() == 0) {
+            return false;
+        }
+
+        // wgpu reports these only when the encoder is finished, which for a batched encoder would drop the whole batch
+        let attachments = pass_target
+            .map(|target| (target.view, target.mip_level))
+            .into_iter()
+            .chain(pass_depth.map(|depth| (depth.view, depth.mip_level)));
+        let is_attachment_bound = attachments.clone().any(|(attachment, attachment_mip_level)| {
+            bind_group_entries.iter().any(|entry| match entry.resource {
+                FfiBinding::Texture { texture, mip_level } => {
+                    texture.id == attachment.id && mip_level.into_option().is_none_or(|level| level == attachment_mip_level)
+                }
+                _ => false,
+            })
+        });
+        if is_attachment_bound {
+            return false;
+        }
+
+        let attachment_size = match &surface_target {
+            Some(surface) => Some(surface.size),
+            None => attachments
+                .map(|(attachment, mip_level)| attachment.size.map(|x| (x >> mip_level).max(1)))
+                .next(),
+        };
+        let is_scissor_outside = scissor.zip(attachment_size).is_some_and(|(scissor, [width, height])| {
+            scissor.x.checked_add(scissor.width).is_none_or(|end| end > width)
+                || scissor.y.checked_add(scissor.height).is_none_or(|end| end > height)
+        });
+        if is_scissor_outside {
             return false;
         }
 
@@ -1843,6 +1974,10 @@ impl RenderApiInner {
             ) else {
                 return false;
             };
+
+            if !Self::are_buffer_bindings_large_enough(resources, &shader_handle.bind_group_layouts, bind_group_entries) {
+                return false;
+            }
 
             let target = match (surface_target, pass_target) {
                 (Some(_), Some(_)) => return false,
@@ -1928,14 +2063,7 @@ impl RenderApiInner {
                 stencil_ops: None,
             });
 
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
-        // todo: batch draws into a frame encoder instead of submitting per draw
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("aphyn command encoder"),
-        });
-
-        {
+        self.record("failed to draw", |encoder| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label_from_ffi(label).unwrap_or("aphyn render pass")),
                 color_attachments: &color_attachments,
@@ -1973,16 +2101,7 @@ impl RenderApiInner {
             }
 
             draw(&mut render_pass);
-        }
-
-        queue.submit([encoder.finish()]);
-
-        if let Some(err) = pollster::block_on(scope.pop()) {
-            println!("failed to draw: {err}");
-            return false;
-        }
-
-        true
+        })
     }
 }
 
@@ -2172,6 +2291,9 @@ struct RenderApiVTable {
     read_texture_fn:
         unsafe extern "C-unwind" fn(this: *const c_void, texture: &GpuTexture, mip_level: usize) -> FfiOption<FfiVec<u8>>,
     read_buffer_fn: unsafe extern "C-unwind" fn(this: *const c_void, id: VersionIndex, size: usize) -> FfiOption<FfiVec<u8>>,
+    flush_fn: unsafe extern "C-unwind" fn(this: *const c_void),
+    should_batch_command_buffers_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> bool,
+    set_should_batch_command_buffers_fn: unsafe extern "C-unwind" fn(this: *const c_void, should_batch: bool),
     clone_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> FfiDroppable,
 }
 
@@ -2370,6 +2492,15 @@ impl RenderApi {
         unsafe extern "C-unwind" fn ffi_read_buffer(this: *const c_void, id: VersionIndex, size: usize) -> FfiOption<FfiVec<u8>> {
             unsafe { inner_ref(this) }.read_buffer(id, size).map(FfiVec::from).into()
         }
+        unsafe extern "C-unwind" fn ffi_flush(this: *const c_void) {
+            unsafe { inner_ref(this) }.flush();
+        }
+        unsafe extern "C-unwind" fn ffi_should_batch_command_buffers(this: *const c_void) -> bool {
+            unsafe { inner_ref(this) }.should_batch_command_buffers()
+        }
+        unsafe extern "C-unwind" fn ffi_set_should_batch_command_buffers(this: *const c_void, should_batch: bool) {
+            unsafe { inner_ref(this) }.set_should_batch_command_buffers(should_batch)
+        }
         unsafe extern "C-unwind" fn ffi_clone(this: *const c_void) -> FfiDroppable {
             FfiDroppable::new(Arc::clone(unsafe { &*(this as *const Arc<RenderApiInner>) }))
         }
@@ -2399,6 +2530,9 @@ impl RenderApi {
                 copy_texture_fn: ffi_copy_texture,
                 read_texture_fn: ffi_read_texture,
                 read_buffer_fn: ffi_read_buffer,
+                flush_fn: ffi_flush,
+                should_batch_command_buffers_fn: ffi_should_batch_command_buffers,
+                set_should_batch_command_buffers_fn: ffi_set_should_batch_command_buffers,
                 clone_fn: ffi_clone,
             }),
         }
@@ -2425,6 +2559,18 @@ impl RenderApi {
 
     pub fn set_vsync(&self, is_vsync: bool) {
         unsafe { (self.vtable.set_vsync_fn)(self.data.get(), is_vsync) }
+    }
+
+    pub fn flush(&self) {
+        unsafe { (self.vtable.flush_fn)(self.data.get()) }
+    }
+
+    pub fn should_batch_command_buffers(&self) -> bool {
+        unsafe { (self.vtable.should_batch_command_buffers_fn)(self.data.get()) }
+    }
+
+    pub fn set_should_batch_command_buffers(&self, should_batch: bool) {
+        unsafe { (self.vtable.set_should_batch_command_buffers_fn)(self.data.get(), should_batch) }
     }
 
     pub fn create_vertex_buffer(&self, label: Option<&str>, len: usize, layout: GpuVertexBufferLayout) -> GpuVertexBuffer {
@@ -4016,30 +4162,233 @@ mod tests {
             return;
         };
 
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-                    let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-                    let buffer = api.create_uniform_storage_buffer(None, 16);
+        for should_batch in [true, false] {
+            api.set_should_batch_command_buffers(should_batch);
 
-                    let pass = GpuRenderPass {
-                        label: None,
-                        target: Some(GpuRenderPassTarget {
-                            view: &target,
-                            mip_level: 0,
-                            ops: GpuPassOps::Clear([0.0; 4]),
-                        }),
-                        ..pass_without_target(&shader)
-                    };
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+                        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+                        let buffer = api.create_uniform_storage_buffer(None, 16);
 
-                    for _ in 0..16 {
-                        assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| bytes.fill(1)));
-                        assert!(api.draw(&pass, 0..3, 0..1));
-                    }
-                });
+                        let pass = GpuRenderPass {
+                            label: None,
+                            target: Some(GpuRenderPassTarget {
+                                view: &target,
+                                mip_level: 0,
+                                ops: GpuPassOps::Clear([0.0; 4]),
+                            }),
+                            ..pass_without_target(&shader)
+                        };
+
+                        for _ in 0..16 {
+                            assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| bytes.fill(1)));
+                            assert!(api.draw(&pass, 0..3, 0..1));
+                        }
+                    });
+                }
+            });
+
+            api.flush();
+        }
+    }
+
+    fn has_pending_commands(api: &RenderApi) -> bool {
+        !api.inner().commands.lock().unwrap().is_empty()
+    }
+
+    #[test]
+    fn batches_command_buffers_by_default() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        assert!(api.should_batch_command_buffers());
+    }
+
+    #[test]
+    fn keeps_commands_pending_until_a_flush() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let other = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let buffer = api.create_uniform_storage_buffer(None, 16);
+        let other_buffer = api.create_uniform_storage_buffer(None, 16);
+        let pass = GpuRenderPass {
+            label: None,
+            target: Some(GpuRenderPassTarget {
+                view: &target,
+                mip_level: 0,
+                ops: GpuPassOps::Clear([0.0; 4]),
+            }),
+            ..pass_without_target(&shader)
+        };
+
+        for should_batch in [true, false] {
+            api.set_should_batch_command_buffers(should_batch);
+
+            let pending_after: [&dyn Fn() -> bool; 5] = [
+                &|| api.draw(&pass, 0..3, 0..1),
+                &|| api.clear_color_texture(None, &target, 0, [0.0; 4]),
+                &|| api.copy_texture(&target, &other),
+                &|| api.copy_buffer(&buffer, 0, &other_buffer, 0, 16),
+                &|| api.draw_to_surface(&pass_without_target(&shader), GpuPassOps::Load, 0..3, 0..1) || true,
+            ];
+
+            for (i, op) in pending_after.iter().enumerate() {
+                assert!(!has_pending_commands(&api));
+                assert!(op());
+
+                // the last op flushes even without a surface
+                assert_eq!(has_pending_commands(&api), i < 4, "{should_batch} {i}");
+                api.flush();
             }
-        });
+
+            let flushing: [&dyn Fn() -> bool; 4] = [
+                &|| api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| bytes.fill(1)),
+                &|| api.write_texture(&target, 0, &[0; 4 * 4 * 4]),
+                &|| api.read_texture(&target, 0).is_some(),
+                &|| api.read_uniform_storage_buffer(&buffer).is_some(),
+            ];
+
+            for op in flushing {
+                assert!(api.draw(&pass, 0..3, 0..1));
+                assert!(op());
+                assert!(!has_pending_commands(&api));
+            }
+
+            // nothing pending: a no-op
+            api.flush();
+        }
+    }
+
+    #[test]
+    fn switching_batching_flushes() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+
+        assert!(api.clear_color_texture(None, &target, 0, [0.0; 4]));
+        api.set_should_batch_command_buffers(true);
+        assert!(has_pending_commands(&api));
+
+        api.set_should_batch_command_buffers(false);
+        assert!(!has_pending_commands(&api));
+        assert!(!api.should_batch_command_buffers());
+
+        assert!(api.clear_color_texture(None, &target, 0, [0.0; 4]));
+        api.set_should_batch_command_buffers(true);
+        assert!(!has_pending_commands(&api));
+        assert!(api.should_batch_command_buffers());
+    }
+
+    const UNIFORM_COLOR_WGSL: &str = r#"
+        @group(0) @binding(0) var<uniform> color: vec4f;
+
+        @vertex
+        fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            let uv = vec2f(f32((index << 1) & 2), f32(index & 2));
+            return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+        }
+
+        @fragment
+        fn fs_main() -> @location(0) vec4f {
+            return color;
+        }
+    "#;
+
+    #[test]
+    fn a_write_between_draws_lands_between_them() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, UNIFORM_COLOR_WGSL, GpuShaderDesc::default()).unwrap();
+        let color = api.create_uniform_storage_buffer(None, 16);
+        let first = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let second = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+
+        let write_color = |rgba: [f32; 4]| {
+            let bytes = rgba.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<_>>();
+            assert!(api.write_uniform_storage_buffer_with(&color, 0, 16, |mut writer| writer.copy_from_slice(&bytes)));
+        };
+        let draw_into = |target: &GpuTexture| {
+            let bind_groups: &[&[_]] = &[&[(0, GpuBinding::Buffer(&color))]];
+            let pass = GpuRenderPass {
+                label: None,
+                target: Some(GpuRenderPassTarget {
+                    view: target,
+                    mip_level: 0,
+                    ops: GpuPassOps::Clear([0.0; 4]),
+                }),
+                bind_groups,
+                ..pass_without_target(&shader)
+            };
+            assert!(api.draw(&pass, 0..3, 0..1));
+        };
+
+        for should_batch in [true, false] {
+            api.set_should_batch_command_buffers(should_batch);
+
+            write_color([1.0, 0.0, 0.0, 1.0]);
+            draw_into(&first);
+            write_color([0.0, 0.0, 1.0, 1.0]);
+            draw_into(&second);
+
+            assert_eq!(
+                read_texture_rgba8(&api, &first, 0),
+                [255, 0, 0, 255].repeat(16),
+                "{should_batch}"
+            );
+            assert_eq!(
+                read_texture_rgba8(&api, &second, 0),
+                [0, 0, 255, 255].repeat(16),
+                "{should_batch}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_scissors_outside_the_target() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
+        let draw = |mip_level, scissor: GpuScissor| {
+            api.draw(
+                &GpuRenderPass {
+                    label: None,
+                    target: Some(GpuRenderPassTarget {
+                        view: &target,
+                        mip_level,
+                        ops: GpuPassOps::Clear([0.0; 4]),
+                    }),
+                    scissor: Some(scissor),
+                    ..pass_without_target(&shader)
+                },
+                0..3,
+                0..1,
+            )
+        };
+        let scissor = |x, y, width, height| GpuScissor { x, y, width, height };
+
+        assert!(draw(0, scissor(0, 0, 4, 4)));
+        assert!(draw(1, scissor(1, 1, 1, 1)));
+        assert!(!draw(0, scissor(1, 0, 4, 4)));
+        assert!(!draw(1, scissor(0, 0, 2, 3)));
+        assert!(!draw(0, scissor(usize::MAX, 0, 1, 1)));
+
+        // nothing invalid reached the batch
+        api.flush();
+        assert!(!has_pending_commands(&api));
     }
 
     #[test]
