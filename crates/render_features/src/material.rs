@@ -71,13 +71,6 @@ pub(crate) struct MaterialItem {
 }
 
 impl MaterialItem {
-    fn instanced_mesh(&self) -> Option<&AssetHandle<StandardMesh>> {
-        match &self.mesh {
-            ItemMesh::Instanced(mesh) => Some(mesh),
-            _ => None,
-        }
-    }
-
     fn batch_source<'a>(
         &'a self,
         meshes: Option<&'a AssetStorageResource<StandardMesh>>,
@@ -383,25 +376,21 @@ impl MaterialRenderFeature {
         }
 
         // instanced items get one instance per view, batched ones one instance read by the batch copy
-        let instance_count = self
-            .items
-            .iter()
-            .map(|item| match item.mesh {
-                ItemMesh::Instanced(_) => item.views_count() as u32,
-                _ => 1,
-            })
+        let instance_count = split_material_chunks(&self.items)
+            .map(|(instanced, batched)| instanced.iter().map(|item| item.views_count() as u32).sum::<u32>() + batched.len() as u32)
             .sum::<u32>();
-        let (batch_vertex_count, batch_index_count) = self.items.iter().fold((0, 0), |(vertex_count, index_count), item| match item
-            .batch_source(meshes, 0, 0)
-        {
-            Some(source) => {
-                let (vertices, indices) = source.counts();
-                (
-                    vertex_count + vertices * item.views_count(),
-                    index_count + indices * item.views_count(),
-                )
+        let batched_items = split_material_chunks(&self.items).flat_map(|(_, batched)| batched);
+        let (batch_vertex_count, batch_index_count) = batched_items.fold((0, 0), |(vertex_count, index_count), item| {
+            match item.batch_source(meshes, 0, 0) {
+                Some(source) => {
+                    let (vertices, indices) = source.counts();
+                    (
+                        vertex_count + vertices * item.views_count(),
+                        index_count + indices * item.views_count(),
+                    )
+                }
+                None => (vertex_count, index_count),
             }
-            None => (vertex_count, index_count),
         });
 
         let instance_capacity = self.instances.as_ref().map_or(0, StandardInstanceBuffer::len);
@@ -447,10 +436,8 @@ impl MaterialRenderFeature {
         let mut is_overflowing = false;
         let mut index = 0;
 
-        for chunk in self.items.chunk_by(|a, b| a.material == b.material) {
-            let batched_start = chunk.partition_point(|item| item.mesh.kind() < 1);
-
-            for instances in chunk[..batched_start].chunk_by(|a, b| a.instanced_mesh() == b.instanced_mesh()) {
+        for (instanced, batched) in split_material_chunks(&self.items) {
+            for instances in instanced.chunk_by(|a, b| a.mesh.mesh() == b.mesh.mesh()) {
                 let camera_start = instance_start;
                 let camera_count = push_instance_write(&mut self.instance_writes, instances, index, InstanceFilter::Camera);
                 instance_start += camera_count;
@@ -469,7 +456,7 @@ impl MaterialRenderFeature {
                     index as u32,
                     (index + instances.len()) as u32,
                     DrawGeometry::Instanced {
-                        mesh: instances[0].instanced_mesh().unwrap().clone(),
+                        mesh: instances[0].mesh.mesh().unwrap().clone(),
                         slot: instances[0].slot,
                         instance_start: camera_start,
                         instance_count: camera_count,
@@ -480,8 +467,6 @@ impl MaterialRenderFeature {
 
                 index += instances.len();
             }
-
-            let batched = &chunk[batched_start..];
 
             if !batched.is_empty() {
                 let batch_instance_start = instance_start;
@@ -1071,6 +1056,22 @@ fn push_instance_write(
     count
 }
 
+// per material `(instanced, batched)` items; batched items that all share one mesh need no batch and join the instanced ones
+fn split_material_chunks(items: &[MaterialItem]) -> impl Iterator<Item = (&[MaterialItem], &[MaterialItem])> {
+    items.chunk_by(|a, b| a.material == b.material).map(|chunk| {
+        let batched_start = chunk.partition_point(|item| item.mesh.kind() < 1);
+        match is_single_mesh(&chunk[batched_start..]) {
+            true => (chunk, &chunk[chunk.len()..]),
+            false => chunk.split_at(batched_start),
+        }
+    })
+}
+
+fn is_single_mesh(items: &[MaterialItem]) -> bool {
+    let mesh = items.first().and_then(|item| item.mesh.mesh());
+    mesh.is_some() && items.iter().all(|item| item.mesh.mesh() == mesh)
+}
+
 fn contiguous_cpu_runs(writes: &[CpuBatchWrite]) -> impl Iterator<Item = &[CpuBatchWrite]> {
     writes.chunk_by(|a, b| a.end == b.start)
 }
@@ -1264,7 +1265,7 @@ mod tests {
                 (
                     item.template.index().index,
                     item.material.index().index,
-                    item.instanced_mesh().map(|mesh| mesh.index().index),
+                    item.mesh.mesh().map(|mesh| mesh.index().index),
                 )
             })
             .collect();
@@ -1574,6 +1575,53 @@ mod tests {
         let kinds: Vec<_> = feature.items().iter().map(|item| item.mesh.kind()).collect();
         assert_eq!(kinds, [0, 1]);
         assert!(matches!(feature.items()[1].mesh, ItemMesh::CpuBatched(_)));
+    }
+
+    fn split_lens(items: &[MaterialItem]) -> Vec<(usize, usize)> {
+        split_material_chunks(items)
+            .map(|(instanced, batched)| (instanced.len(), batched.len()))
+            .collect()
+    }
+
+    #[test]
+    fn batched_items_of_one_mesh_are_instanced() {
+        let b = &BatchedMeshComponent::default();
+        let mut items = [
+            item(0, 1, Some(5), b),
+            item(0, 1, Some(2), b),
+            item(0, 1, Some(2), b),
+            item(0, 3, Some(2), b),
+        ];
+        items[1].mesh = ItemMesh::GpuBatched(handle(2));
+        items[2].mesh = ItemMesh::GpuBatched(handle(2));
+        items[3].mesh = ItemMesh::CpuBatchedMesh(handle(2));
+
+        assert_eq!(split_lens(&items), [(3, 0), (1, 0)], "a single item counts too");
+        let runs: Vec<_> = items[..3]
+            .chunk_by(|a, b| a.mesh.mesh() == b.mesh.mesh())
+            .map(<[_]>::len)
+            .collect();
+        assert_eq!(runs, [1, 2]);
+    }
+
+    #[test]
+    fn batched_items_of_several_meshes_stay_batched() {
+        let b = &BatchedMeshComponent::default();
+        let mut items = [item(0, 1, Some(5), b), item(0, 1, Some(2), b), item(0, 1, Some(3), b)];
+        items[1].mesh = ItemMesh::GpuBatched(handle(2));
+        items[2].mesh = ItemMesh::CpuBatchedMesh(handle(3));
+
+        assert_eq!(split_lens(&items), [(1, 2)]);
+    }
+
+    #[test]
+    fn batched_mesh_components_keep_the_material_batched() {
+        let b = &BatchedMeshComponent::default();
+        let mut items = [item(0, 1, Some(2), b), item(0, 1, None, b), item(0, 4, None, b)];
+        items[0].mesh = ItemMesh::GpuBatched(handle(2));
+        items.sort_unstable_by(MaterialItem::cmp_sort_key);
+
+        assert_eq!(split_lens(&items), [(0, 2), (0, 1)]);
     }
 
     #[test]

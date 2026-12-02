@@ -31,7 +31,9 @@
 //! its `MeshComponent`s join those batches too: with `aphyn_render::MeshBatchingMode::Cpu` (the default
 //! of `MeshBatchingResource`) transformed on the CPU from the mesh's RAM copy, with `Gpu` copied and
 //! transformed on the GPU from the shared mesh arena of `aphyn_render`; a mesh over that cap (or one that
-//! is not loaded) is drawn instanced instead. Changing `MeshBatchingResource::mode` converts every loaded
+//! is not loaded) is drawn instanced instead. A material without `BatchedMeshComponent`s whose batched
+//! meshes are all the same mesh (a single one included) skips the batch and draws that mesh with one
+//! instanced call. Changing `MeshBatchingResource::mode` converts every loaded
 //! mesh to the new mode on the next frame. Each frame also defragments at most
 //! [`MAX_DEFRAG_VERTICES_PER_FRAME`] vertices of the mesh arena (at least one mesh). Nothing is drawn without a camera: the app
 //! renders through the first [`CameraComponent`]. Lit materials are shaded by every
@@ -470,8 +472,12 @@
 //! 3. resolves every arena mesh's `MeshSlot` (after the defragmentation, so the ranges are final for
 //!    the frame), then lays out the frame's geometry and uploads it afterwards with few native writes
 //!    (the layout records `InstanceWrite`/`CpuBatchWrite` descriptors; all instances go in one write, CPU
-//!    batch sources in one vertex and one index write per run of ranges that follow each other):
-//!    per `(material, mesh)` run the camera-visible instance matrices,
+//!    batch sources in one vertex and one index write per run of ranges that follow each other).
+//!    `split_material_chunks` splits each material's items into instanced and batched ones; when the
+//!    batched items are all one mesh (no `BatchedMeshComponent`, a single item counts), they need no
+//!    batch and join the instanced ones, which then end with a run of that mesh (its `MeshSlot` or own
+//!    buffers drawn like any instanced mesh). The instance and batch buffers are sized from that split.
+//!    Laid out are per `(material, mesh)` run of the instanced items the camera-visible instance matrices,
 //!    then, when any item of the run casts, one compacted range per shadow view (kept in
 //!    `shadow_ranges`), into one growing `StandardInstanceBuffer` sized for all ranges; per material one
 //!    instance per batched item (read by the batch copy, not drawn), then the batched items laid out by

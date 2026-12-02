@@ -144,8 +144,10 @@
 //! frustum culling, for geometry that is not in world space (the built-in UI templates set it).
 //! `should_use_vertex_batching` (default `false`, set by every built-in template) makes
 //! `aphyn_render_features` merge the template's meshes per material into vertex batches, copied and
-//! transformed on the GPU and drawn with one call each, instead of instanced draws; its passes then see an
-//! identity instance matrix and world-space vertices:
+//! transformed on the GPU and drawn with one call each, instead of instanced draws; batched draws pass an
+//! identity instance matrix and world-space vertices. A material whose meshes to batch are all the same mesh
+//! is still drawn instanced (local-space vertices, real instance matrices), so the passes must handle both:
+
 //!
 //! ```
 //! use aphyn_asset_storage::AssetHandle;
