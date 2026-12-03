@@ -28,7 +28,8 @@ use crate::{
     BufferResource, ComputeShaderResource, RenderApiCache, RenderApiResources, RenderApiState, SamplerResource, ShaderResource,
     TextureResource,
     buffers::{
-        FfiBufferRef, GpuBufferRef, GpuBufferWriter, GpuIndexBuffer, GpuUniformStorageBuffer, GpuVertexBuffer,
+        FfiBufferRef, GpuBufferRef, GpuBufferWriter, GpuDispatchIndirectArgs, GpuDispatchIndirectBuffer, GpuDrawIndexedIndirectArgs,
+        GpuDrawIndirectArgs, GpuIndexBuffer, GpuIndexedIndirectBuffer, GpuIndirectBuffer, GpuUniformStorageBuffer, GpuVertexBuffer,
         GpuVertexBufferLayout, GpuVertexBufferLayoutEntryTy,
     },
     compute_pipeline_name,
@@ -800,6 +801,13 @@ fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -
 
 const PREFERRED_MAX_STORAGE_TEXTURES_PER_SHADER_STAGE: u32 = 6;
 
+fn supports_indirect_draws(adapter: &wgpu::Adapter) -> bool {
+    adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+}
+
 fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)> {
     let mut required_limits = wgpu::Limits::default();
 
@@ -809,6 +817,7 @@ fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)
 
     let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         // without it, sampling an `R32Float` texture fails validation
+        // todo: request INDIRECT_FIRST_INSTANCE when the adapter has it, so indirect args may use first_instance
         required_features: adapter.features() & wgpu::Features::FLOAT32_FILTERABLE,
         required_limits,
         label: None,
@@ -875,6 +884,7 @@ struct RenderApiInner {
     state: Arc<Mutex<RenderApiState>>,
     // never locked while `state` is held
     commands: Mutex<PendingCommands>,
+    supports_indirect_draws: bool,
 }
 
 impl RenderApiInner {
@@ -901,6 +911,7 @@ impl RenderApiInner {
             );
         }
         let (device, queue) = request_device(&adapter)?;
+        let supports_indirect_draws = supports_indirect_draws(&adapter);
 
         let capabilities = surface.get_capabilities(&adapter);
 
@@ -937,6 +948,7 @@ impl RenderApiInner {
             })),
             state: Default::default(),
             commands: Default::default(),
+            supports_indirect_draws,
         })
     }
 
@@ -946,6 +958,7 @@ impl RenderApiInner {
         let (device, queue) = request_device(&adapter)?;
 
         Some(Self {
+            supports_indirect_draws: supports_indirect_draws(&adapter),
             device,
             queue,
             surface: None,
@@ -1016,6 +1029,7 @@ impl RenderApiInner {
 
         GpuLimits {
             max_storage_textures_per_shader_stage: limits.max_storage_textures_per_shader_stage as usize,
+            supports_indirect_draws: self.supports_indirect_draws,
         }
     }
 
@@ -1110,6 +1124,51 @@ impl RenderApiInner {
         );
 
         GpuIndexBuffer {
+            id,
+            len,
+            _guard: self.create_guard(ResourceKey::Buffer(id)),
+        }
+    }
+
+    fn create_indirect_buffer(&self, label: Option<&str>, len: usize) -> GpuIndirectBuffer {
+        let id = self.create_buffer_resource(
+            label,
+            "aphyn indirect buffer",
+            len * GpuDrawIndirectArgs::SIZE,
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
+        );
+
+        GpuIndirectBuffer {
+            id,
+            len,
+            _guard: self.create_guard(ResourceKey::Buffer(id)),
+        }
+    }
+
+    fn create_indexed_indirect_buffer(&self, label: Option<&str>, len: usize) -> GpuIndexedIndirectBuffer {
+        let id = self.create_buffer_resource(
+            label,
+            "aphyn indexed indirect buffer",
+            len * GpuDrawIndexedIndirectArgs::SIZE,
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
+        );
+
+        GpuIndexedIndirectBuffer {
+            id,
+            len,
+            _guard: self.create_guard(ResourceKey::Buffer(id)),
+        }
+    }
+
+    fn create_dispatch_indirect_buffer(&self, label: Option<&str>, len: usize) -> GpuDispatchIndirectBuffer {
+        let id = self.create_buffer_resource(
+            label,
+            "aphyn dispatch indirect buffer",
+            len * GpuDispatchIndirectArgs::SIZE,
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
+        );
+
+        GpuDispatchIndirectBuffer {
             id,
             len,
             _guard: self.create_guard(ResourceKey::Buffer(id)),
@@ -1401,7 +1460,7 @@ impl RenderApiInner {
     }
 
     fn draw(&self, pass: FfiRenderPass, vertices: Range<usize>, instances: Range<usize>) -> bool {
-        self.encode_pass(pass, None, None, |render_pass| {
+        self.encode_pass(pass, None, None, None, |render_pass, _| {
             render_pass.draw(to_u32_range(vertices), to_u32_range(instances));
         })
     }
@@ -1702,7 +1761,7 @@ impl RenderApiInner {
             ops,
         };
 
-        let is_recorded = self.encode_pass(pass, None, Some(surface_target), |render_pass| {
+        let is_recorded = self.encode_pass(pass, None, None, Some(surface_target), |render_pass, _| {
             render_pass.draw(to_u32_range(vertices), to_u32_range(instances));
         });
         let is_drawn = self.flush() && is_recorded;
@@ -1729,9 +1788,61 @@ impl RenderApiInner {
         base_vertex: i32,
         instances: Range<usize>,
     ) -> bool {
-        self.encode_pass(pass, Some(index_buffer), None, |render_pass| {
+        self.encode_pass(pass, Some(index_buffer), None, None, |render_pass, _| {
             render_pass.draw_indexed(to_u32_range(indices), base_vertex, to_u32_range(instances));
         })
+    }
+
+    fn draw_indirect(&self, pass: FfiRenderPass, buffer: &GpuIndirectBuffer, commands: Range<usize>) -> bool {
+        if !self.can_run_indirect(buffer.len, &commands) {
+            return false;
+        }
+
+        let offset = (commands.start * GpuDrawIndirectArgs::SIZE) as u64;
+        let count = commands.len() as u32;
+
+        self.encode_pass(pass, None, Some(buffer.id), None, |render_pass, indirect_buffer| {
+            let indirect_buffer = indirect_buffer.unwrap();
+            match count {
+                0 => {}
+                1 => render_pass.draw_indirect(indirect_buffer, offset),
+                _ => render_pass.multi_draw_indirect(indirect_buffer, offset, count),
+            }
+        })
+    }
+
+    fn draw_indexed_indirect(
+        &self,
+        pass: FfiRenderPass,
+        index_buffer: &GpuIndexBuffer,
+        buffer: &GpuIndexedIndirectBuffer,
+        commands: Range<usize>,
+    ) -> bool {
+        if !self.can_run_indirect(buffer.len, &commands) {
+            return false;
+        }
+
+        let offset = (commands.start * GpuDrawIndexedIndirectArgs::SIZE) as u64;
+        let count = commands.len() as u32;
+
+        self.encode_pass(
+            pass,
+            Some(index_buffer),
+            Some(buffer.id),
+            None,
+            |render_pass, indirect_buffer| {
+                let indirect_buffer = indirect_buffer.unwrap();
+                match count {
+                    0 => {}
+                    1 => render_pass.draw_indexed_indirect(indirect_buffer, offset),
+                    _ => render_pass.multi_draw_indexed_indirect(indirect_buffer, offset, count),
+                }
+            },
+        )
+    }
+
+    fn can_run_indirect(&self, len: usize, commands: &Range<usize>) -> bool {
+        self.supports_indirect_draws && len > 0 && commands.start <= commands.end && commands.end <= len
     }
 
     fn copy_buffer(&self, src: FfiBufferRef, src_offset: usize, dst: FfiBufferRef, dst_offset: usize, size: usize) -> bool {
@@ -1764,9 +1875,30 @@ impl RenderApiInner {
         })
     }
 
-    // todo: indirect draws
+    fn dispatch(&self, pass: FfiComputePass, workgroups: [usize; 3]) -> bool {
+        let [x, y, z] = workgroups.map(|count| count as u32);
 
-    fn dispatch(&self, pass: FfiComputePass) -> bool {
+        self.encode_compute_pass(pass, None, |compute_pass, _| compute_pass.dispatch_workgroups(x, y, z))
+    }
+
+    fn dispatch_indirect(&self, pass: FfiComputePass, buffer: &GpuDispatchIndirectBuffer, index: usize) -> bool {
+        if !self.can_run_indirect(buffer.len, &(index..index.saturating_add(1))) {
+            return false;
+        }
+
+        let offset = (index * GpuDispatchIndirectArgs::SIZE) as u64;
+
+        self.encode_compute_pass(pass, Some(buffer.id), |compute_pass, indirect_buffer| {
+            compute_pass.dispatch_workgroups_indirect(indirect_buffer.unwrap(), offset);
+        })
+    }
+
+    fn encode_compute_pass(
+        &self,
+        pass: FfiComputePass,
+        indirect_buffer: Option<VersionIndex>,
+        dispatch: impl FnOnce(&mut wgpu::ComputePass, Option<&wgpu::Buffer>),
+    ) -> bool {
         let device = &self.device;
 
         let FfiComputePass {
@@ -1774,12 +1906,16 @@ impl RenderApiInner {
             shader: shader_handle,
             bind_group_entries,
             bind_group_count,
-            workgroups,
         } = pass;
-        let [x, y, z] = workgroups.0.map(|count| count as u32);
         let bind_group_entries = bind_group_entries.into_slice();
 
-        let (pipeline, bind_groups) = {
+        if indirect_buffer
+            .is_some_and(|buffer| is_buffer_bound_writable(shader_handle.bind_group_layouts(), bind_group_entries, buffer))
+        {
+            return false;
+        }
+
+        let (pipeline, bind_groups, indirect_buffer) = {
             let mut state = self.state.lock().unwrap();
             let RenderApiState { cache, resources } = &mut *state;
 
@@ -1802,7 +1938,15 @@ impl RenderApiInner {
                 return false;
             }
 
-            (shader.pipeline().clone(), bind_groups)
+            let indirect_buffer = match indirect_buffer {
+                None => None,
+                Some(id) => match resources.buffers.get(id) {
+                    Some(buffer_resource) => Some(buffer_resource.buffer.clone()),
+                    None => return false,
+                },
+            };
+
+            (shader.pipeline().clone(), bind_groups, indirect_buffer)
         };
 
         self.record("failed to dispatch", |encoder| {
@@ -1815,7 +1959,7 @@ impl RenderApiInner {
             for (i, bind_group) in bind_groups.iter().enumerate() {
                 compute_pass.set_bind_group(i as u32, bind_group, &[]);
             }
-            compute_pass.dispatch_workgroups(x, y, z);
+            dispatch(&mut compute_pass, indirect_buffer.as_ref());
         })
     }
 
@@ -1895,8 +2039,9 @@ impl RenderApiInner {
         &self,
         pass: FfiRenderPass,
         index_buffer: Option<&GpuIndexBuffer>,
+        indirect_buffer: Option<VersionIndex>,
         surface_target: Option<SurfaceDrawTarget>,
-        draw: impl FnOnce(&mut wgpu::RenderPass),
+        draw: impl FnOnce(&mut wgpu::RenderPass, Option<&wgpu::Buffer>),
     ) -> bool {
         let device = &self.device;
 
@@ -1936,6 +2081,12 @@ impl RenderApiInner {
             return false;
         }
 
+        if indirect_buffer
+            .is_some_and(|buffer| is_buffer_bound_writable(shader_handle.bind_group_layouts(), bind_group_entries, buffer))
+        {
+            return false;
+        }
+
         let attachment_size = match &surface_target {
             Some(surface) => Some(surface.size),
             None => attachments
@@ -1950,7 +2101,7 @@ impl RenderApiInner {
             return false;
         }
 
-        let (pipeline, bind_groups, target, depth, vertex_buffers, index_buffer) = {
+        let (pipeline, bind_groups, target, depth, vertex_buffers, index_buffer, indirect_buffer) = {
             let mut state = self.state.lock().unwrap();
             let RenderApiState { cache, resources } = &mut *state;
 
@@ -2034,8 +2185,23 @@ impl RenderApiInner {
                     None => return false,
                 },
             };
+            let indirect_buffer = match indirect_buffer {
+                None => None,
+                Some(id) => match resources.buffers.get(id) {
+                    Some(buffer_resource) => Some(buffer_resource.buffer.clone()),
+                    None => return false,
+                },
+            };
 
-            (pipeline, bind_groups, target, depth, vertex_buffers, index_buffer)
+            (
+                pipeline,
+                bind_groups,
+                target,
+                depth,
+                vertex_buffers,
+                index_buffer,
+                indirect_buffer,
+            )
         };
 
         let color_attachments = target
@@ -2100,9 +2266,24 @@ impl RenderApiInner {
                 );
             }
 
-            draw(&mut render_pass);
+            draw(&mut render_pass, indirect_buffer.as_ref());
         })
     }
+}
+
+// the indirect usage conflicts with a writable storage binding of the same buffer
+fn is_buffer_bound_writable(
+    layouts: &[FfiVec<GpuBindGroupLayoutEntry>],
+    bind_group_entries: &[FfiBindGroupEntry],
+    buffer: VersionIndex,
+) -> bool {
+    bind_group_entries.iter().any(|entry| {
+        entry.resource.to_internal() == BindGroupBinding::Buffer(buffer)
+            && layouts
+                .get(entry.group)
+                .and_then(|layout| layout.iter().find(|layout_entry| layout_entry.binding == entry.binding))
+                .is_some_and(|layout_entry| layout_entry.ty == GpuBindingTy::StorageBuffer { read_only: false })
+    })
 }
 
 fn to_u32_range(range: Range<usize>) -> Range<u32> {
@@ -2153,7 +2334,6 @@ struct FfiComputePass<'a> {
     shader: &'a GpuComputeShader,
     bind_group_entries: FfiSliceRef<'a, FfiBindGroupEntry<'a>>,
     bind_group_count: usize,
-    workgroups: FfiArray<usize, 3>,
 }
 
 #[repr(C)]
@@ -2161,6 +2341,22 @@ struct FfiBindGroupEntry<'a> {
     group: usize,
     binding: usize,
     resource: FfiBinding<'a>,
+}
+
+fn with_ffi_compute_pass<'a, R>(
+    label: Option<&'a str>,
+    shader: &'a GpuComputeShader,
+    bind_groups: &'a [&'a [(usize, GpuBinding<'a>)]],
+    f: impl FnOnce(FfiComputePass) -> R,
+) -> R {
+    let bind_group_entries = flatten_bind_groups(bind_groups);
+
+    f(FfiComputePass {
+        label: label_to_ffi(label),
+        shader,
+        bind_group_entries: FfiSliceRef::from_slice(&bind_group_entries),
+        bind_group_count: bind_groups.len(),
+    })
 }
 
 fn flatten_bind_groups<'a>(bind_groups: &[&[(usize, GpuBinding<'a>)]]) -> Vec<FfiBindGroupEntry<'a>> {
@@ -2188,6 +2384,9 @@ enum FfiBinding<'a> {
     Buffer(&'a GpuUniformStorageBuffer),
     VertexBuffer(&'a GpuVertexBuffer),
     IndexBuffer(&'a GpuIndexBuffer),
+    IndirectBuffer(&'a GpuIndirectBuffer),
+    IndexedIndirectBuffer(&'a GpuIndexedIndirectBuffer),
+    DispatchIndirectBuffer(&'a GpuDispatchIndirectBuffer),
 }
 
 impl FfiBinding<'_> {
@@ -2198,6 +2397,9 @@ impl FfiBinding<'_> {
             Self::Buffer(buffer) => BindGroupBinding::Buffer(buffer.id),
             Self::VertexBuffer(buffer) => BindGroupBinding::Buffer(buffer.id),
             Self::IndexBuffer(buffer) => BindGroupBinding::Buffer(buffer.id),
+            Self::IndirectBuffer(buffer) => BindGroupBinding::Buffer(buffer.id),
+            Self::IndexedIndirectBuffer(buffer) => BindGroupBinding::Buffer(buffer.id),
+            Self::DispatchIndirectBuffer(buffer) => BindGroupBinding::Buffer(buffer.id),
         }
     }
 }
@@ -2221,6 +2423,13 @@ struct RenderApiVTable {
     ) -> GpuUniformStorageBuffer,
     create_index_buffer_fn:
         unsafe extern "C-unwind" fn(this: *const c_void, label: FfiOption<FfiStrSliceRef<'_>>, len: usize) -> GpuIndexBuffer,
+    create_indirect_buffer_fn:
+        unsafe extern "C-unwind" fn(this: *const c_void, label: FfiOption<FfiStrSliceRef<'_>>, len: usize) -> GpuIndirectBuffer,
+    create_indexed_indirect_buffer_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        label: FfiOption<FfiStrSliceRef<'_>>,
+        len: usize,
+    ) -> GpuIndexedIndirectBuffer,
     create_texture_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
         label: FfiOption<FfiStrSliceRef<'_>>,
@@ -2265,6 +2474,19 @@ struct RenderApiVTable {
         base_vertex: i32,
         instances: FfiRange,
     ) -> bool,
+    draw_indirect_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        pass: FfiRenderPass<'_>,
+        buffer: &GpuIndirectBuffer,
+        commands: FfiRange,
+    ) -> bool,
+    draw_indexed_indirect_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        pass: FfiRenderPass<'_>,
+        index_buffer: &GpuIndexBuffer,
+        buffer: &GpuIndexedIndirectBuffer,
+        commands: FfiRange,
+    ) -> bool,
     copy_buffer_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
         src: FfiBufferRef,
@@ -2280,7 +2502,18 @@ struct RenderApiVTable {
         vertices: FfiRange,
         instances: FfiRange,
     ) -> bool,
-    dispatch_fn: unsafe extern "C-unwind" fn(this: *const c_void, pass: FfiComputePass<'_>) -> bool,
+    dispatch_fn: unsafe extern "C-unwind" fn(this: *const c_void, pass: FfiComputePass<'_>, workgroups: FfiArray<usize, 3>) -> bool,
+    dispatch_indirect_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        pass: FfiComputePass<'_>,
+        buffer: &GpuDispatchIndirectBuffer,
+        index: usize,
+    ) -> bool,
+    create_dispatch_indirect_buffer_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        label: FfiOption<FfiStrSliceRef<'_>>,
+        len: usize,
+    ) -> GpuDispatchIndirectBuffer,
     clear_textures_fn: unsafe extern "C-unwind" fn(
         this: *const c_void,
         label: FfiOption<FfiStrSliceRef<'_>>,
@@ -2370,6 +2603,20 @@ impl RenderApi {
         ) -> GpuIndexBuffer {
             unsafe { inner_ref(this) }.create_index_buffer(label_from_ffi(label), len)
         }
+        unsafe extern "C-unwind" fn ffi_create_indirect_buffer(
+            this: *const c_void,
+            label: FfiOption<FfiStrSliceRef<'_>>,
+            len: usize,
+        ) -> GpuIndirectBuffer {
+            unsafe { inner_ref(this) }.create_indirect_buffer(label_from_ffi(label), len)
+        }
+        unsafe extern "C-unwind" fn ffi_create_indexed_indirect_buffer(
+            this: *const c_void,
+            label: FfiOption<FfiStrSliceRef<'_>>,
+            len: usize,
+        ) -> GpuIndexedIndirectBuffer {
+            unsafe { inner_ref(this) }.create_indexed_indirect_buffer(label_from_ffi(label), len)
+        }
         unsafe extern "C-unwind" fn ffi_create_texture(
             this: *const c_void,
             label: FfiOption<FfiStrSliceRef<'_>>,
@@ -2446,6 +2693,23 @@ impl RenderApi {
         ) -> bool {
             unsafe { inner_ref(this) }.draw_indexed(pass, index_buffer, indices.into_range(), base_vertex, instances.into_range())
         }
+        unsafe extern "C-unwind" fn ffi_draw_indirect(
+            this: *const c_void,
+            pass: FfiRenderPass<'_>,
+            buffer: &GpuIndirectBuffer,
+            commands: FfiRange,
+        ) -> bool {
+            unsafe { inner_ref(this) }.draw_indirect(pass, buffer, commands.into_range())
+        }
+        unsafe extern "C-unwind" fn ffi_draw_indexed_indirect(
+            this: *const c_void,
+            pass: FfiRenderPass<'_>,
+            index_buffer: &GpuIndexBuffer,
+            buffer: &GpuIndexedIndirectBuffer,
+            commands: FfiRange,
+        ) -> bool {
+            unsafe { inner_ref(this) }.draw_indexed_indirect(pass, index_buffer, buffer, commands.into_range())
+        }
         unsafe extern "C-unwind" fn ffi_copy_buffer(
             this: *const c_void,
             src: FfiBufferRef,
@@ -2465,8 +2729,27 @@ impl RenderApi {
         ) -> bool {
             unsafe { inner_ref(this) }.draw_to_surface(pass, ops, vertices.into_range(), instances.into_range())
         }
-        unsafe extern "C-unwind" fn ffi_dispatch(this: *const c_void, pass: FfiComputePass<'_>) -> bool {
-            unsafe { inner_ref(this) }.dispatch(pass)
+        unsafe extern "C-unwind" fn ffi_dispatch(
+            this: *const c_void,
+            pass: FfiComputePass<'_>,
+            workgroups: FfiArray<usize, 3>,
+        ) -> bool {
+            unsafe { inner_ref(this) }.dispatch(pass, workgroups.0)
+        }
+        unsafe extern "C-unwind" fn ffi_dispatch_indirect(
+            this: *const c_void,
+            pass: FfiComputePass<'_>,
+            buffer: &GpuDispatchIndirectBuffer,
+            index: usize,
+        ) -> bool {
+            unsafe { inner_ref(this) }.dispatch_indirect(pass, buffer, index)
+        }
+        unsafe extern "C-unwind" fn ffi_create_dispatch_indirect_buffer(
+            this: *const c_void,
+            label: FfiOption<FfiStrSliceRef<'_>>,
+            len: usize,
+        ) -> GpuDispatchIndirectBuffer {
+            unsafe { inner_ref(this) }.create_dispatch_indirect_buffer(label_from_ffi(label), len)
         }
         unsafe extern "C-unwind" fn ffi_clear_textures(
             this: *const c_void,
@@ -2515,6 +2798,8 @@ impl RenderApi {
                 create_vertex_buffer_fn: ffi_create_vertex_buffer,
                 create_uniform_storage_buffer_fn: ffi_create_uniform_storage_buffer,
                 create_index_buffer_fn: ffi_create_index_buffer,
+                create_indirect_buffer_fn: ffi_create_indirect_buffer,
+                create_indexed_indirect_buffer_fn: ffi_create_indexed_indirect_buffer,
                 create_texture_fn: ffi_create_texture,
                 create_sampler_fn: ffi_create_sampler,
                 create_shader_fn: ffi_create_shader,
@@ -2523,9 +2808,13 @@ impl RenderApi {
                 write_texture_fn: ffi_write_texture,
                 draw_fn: ffi_draw,
                 draw_indexed_fn: ffi_draw_indexed,
+                draw_indirect_fn: ffi_draw_indirect,
+                draw_indexed_indirect_fn: ffi_draw_indexed_indirect,
                 copy_buffer_fn: ffi_copy_buffer,
                 draw_to_surface_fn: ffi_draw_to_surface,
                 dispatch_fn: ffi_dispatch,
+                dispatch_indirect_fn: ffi_dispatch_indirect,
+                create_dispatch_indirect_buffer_fn: ffi_create_dispatch_indirect_buffer,
                 clear_textures_fn: ffi_clear_textures,
                 copy_texture_fn: ffi_copy_texture,
                 read_texture_fn: ffi_read_texture,
@@ -2583,6 +2872,14 @@ impl RenderApi {
 
     pub fn create_index_buffer(&self, label: Option<&str>, len: usize) -> GpuIndexBuffer {
         unsafe { (self.vtable.create_index_buffer_fn)(self.data.get(), label_to_ffi(label), len) }
+    }
+
+    pub fn create_indirect_buffer(&self, label: Option<&str>, len: usize) -> GpuIndirectBuffer {
+        unsafe { (self.vtable.create_indirect_buffer_fn)(self.data.get(), label_to_ffi(label), len) }
+    }
+
+    pub fn create_indexed_indirect_buffer(&self, label: Option<&str>, len: usize) -> GpuIndexedIndirectBuffer {
+        unsafe { (self.vtable.create_indexed_indirect_buffer_fn)(self.data.get(), label_to_ffi(label), len) }
     }
 
     pub fn create_texture(
@@ -2643,6 +2940,57 @@ impl RenderApi {
         self.write_buffer_with(buffer.id, buffer.size(), offset, size, writer)
     }
 
+    pub fn write_indirect_buffer_with(
+        &self,
+        buffer: &GpuIndirectBuffer,
+        offset: usize,
+        size: usize,
+        writer: impl FnOnce(GpuBufferWriter),
+    ) -> bool {
+        self.write_buffer_with(buffer.id, buffer.size(), offset, size, writer)
+    }
+
+    pub fn write_indexed_indirect_buffer_with(
+        &self,
+        buffer: &GpuIndexedIndirectBuffer,
+        offset: usize,
+        size: usize,
+        writer: impl FnOnce(GpuBufferWriter),
+    ) -> bool {
+        self.write_buffer_with(buffer.id, buffer.size(), offset, size, writer)
+    }
+
+    pub fn write_indirect_buffer(&self, buffer: &GpuIndirectBuffer, first: usize, args: &[GpuDrawIndirectArgs]) -> bool {
+        if first.checked_add(args.len()).is_none_or(|end| end > buffer.len) {
+            return false;
+        }
+
+        let size = GpuDrawIndirectArgs::SIZE;
+        self.write_indirect_buffer_with(buffer, first * size, args.len() * size, |mut writer| {
+            for (i, args) in args.iter().enumerate() {
+                args.write_to(&mut writer, i * size);
+            }
+        })
+    }
+
+    pub fn write_indexed_indirect_buffer(
+        &self,
+        buffer: &GpuIndexedIndirectBuffer,
+        first: usize,
+        args: &[GpuDrawIndexedIndirectArgs],
+    ) -> bool {
+        if first.checked_add(args.len()).is_none_or(|end| end > buffer.len) {
+            return false;
+        }
+
+        let size = GpuDrawIndexedIndirectArgs::SIZE;
+        self.write_indexed_indirect_buffer_with(buffer, first * size, args.len() * size, |mut writer| {
+            for (i, args) in args.iter().enumerate() {
+                args.write_to(&mut writer, i * size);
+            }
+        })
+    }
+
     fn write_buffer_with(
         &self,
         id: VersionIndex,
@@ -2696,6 +3044,38 @@ impl RenderApi {
         })
     }
 
+    pub fn draw_indirect(&self, pass: &GpuRenderPass, buffer: &GpuIndirectBuffer, index: usize) -> bool {
+        self.multi_draw_indirect(pass, buffer, index..index.saturating_add(1))
+    }
+
+    pub fn multi_draw_indirect(&self, pass: &GpuRenderPass, buffer: &GpuIndirectBuffer, commands: Range<usize>) -> bool {
+        pass.with_ffi(|pass| unsafe {
+            (self.vtable.draw_indirect_fn)(self.data.get(), pass, buffer, FfiRange::from_range(commands))
+        })
+    }
+
+    pub fn draw_indexed_indirect(
+        &self,
+        pass: &GpuRenderPass,
+        index_buffer: &GpuIndexBuffer,
+        buffer: &GpuIndexedIndirectBuffer,
+        index: usize,
+    ) -> bool {
+        self.multi_draw_indexed_indirect(pass, index_buffer, buffer, index..index.saturating_add(1))
+    }
+
+    pub fn multi_draw_indexed_indirect(
+        &self,
+        pass: &GpuRenderPass,
+        index_buffer: &GpuIndexBuffer,
+        buffer: &GpuIndexedIndirectBuffer,
+        commands: Range<usize>,
+    ) -> bool {
+        pass.with_ffi(|pass| unsafe {
+            (self.vtable.draw_indexed_indirect_fn)(self.data.get(), pass, index_buffer, buffer, FfiRange::from_range(commands))
+        })
+    }
+
     // byte offsets and size
     pub fn copy_buffer<'a, 'b>(
         &self,
@@ -2729,17 +3109,58 @@ impl RenderApi {
     }
 
     pub fn dispatch(&self, pass: &GpuComputePass) -> bool {
-        let bind_group_entries = flatten_bind_groups(pass.bind_groups);
+        with_ffi_compute_pass(pass.label, pass.shader, pass.bind_groups, |ffi_pass| unsafe {
+            (self.vtable.dispatch_fn)(self.data.get(), ffi_pass, FfiArray(pass.workgroups))
+        })
+    }
 
-        let pass = FfiComputePass {
-            label: label_to_ffi(pass.label),
-            shader: pass.shader,
-            bind_group_entries: FfiSliceRef::from_slice(&bind_group_entries),
-            bind_group_count: pass.bind_groups.len(),
-            workgroups: FfiArray(pass.workgroups),
-        };
+    pub fn dispatch_indirect(&self, pass: &GpuIndirectComputePass, buffer: &GpuDispatchIndirectBuffer, index: usize) -> bool {
+        with_ffi_compute_pass(pass.label, pass.shader, pass.bind_groups, |ffi_pass| unsafe {
+            (self.vtable.dispatch_indirect_fn)(self.data.get(), ffi_pass, buffer, index)
+        })
+    }
 
-        unsafe { (self.vtable.dispatch_fn)(self.data.get(), pass) }
+    pub fn create_dispatch_indirect_buffer(&self, label: Option<&str>, len: usize) -> GpuDispatchIndirectBuffer {
+        unsafe { (self.vtable.create_dispatch_indirect_buffer_fn)(self.data.get(), label_to_ffi(label), len) }
+    }
+
+    pub fn write_dispatch_indirect_buffer_with(
+        &self,
+        buffer: &GpuDispatchIndirectBuffer,
+        offset: usize,
+        size: usize,
+        writer: impl FnOnce(GpuBufferWriter),
+    ) -> bool {
+        self.write_buffer_with(buffer.id, buffer.size(), offset, size, writer)
+    }
+
+    pub fn write_dispatch_indirect_buffer(
+        &self,
+        buffer: &GpuDispatchIndirectBuffer,
+        first: usize,
+        args: &[GpuDispatchIndirectArgs],
+    ) -> bool {
+        if first.checked_add(args.len()).is_none_or(|end| end > buffer.len) {
+            return false;
+        }
+
+        let size = GpuDispatchIndirectArgs::SIZE;
+        self.write_dispatch_indirect_buffer_with(buffer, first * size, args.len() * size, |mut writer| {
+            for (i, args) in args.iter().enumerate() {
+                args.write_to(&mut writer, i * size);
+            }
+        })
+    }
+
+    // blocks until the GPU has finished all submitted work
+    pub fn read_dispatch_indirect_buffer(&self, buffer: &GpuDispatchIndirectBuffer) -> Option<Vec<GpuDispatchIndirectArgs>> {
+        let bytes = unsafe { (self.vtable.read_buffer_fn)(self.data.get(), buffer.id, buffer.size()) }.into_option()?;
+        Some(
+            bytes
+                .chunks_exact(GpuDispatchIndirectArgs::SIZE)
+                .map(GpuDispatchIndirectArgs::from_bytes)
+                .collect(),
+        )
     }
 
     pub fn clear_textures(&self, label: Option<&str>, colors: &[GpuClearColor], depth: Option<&GpuClearDepth>) -> bool {
@@ -2779,6 +3200,28 @@ impl RenderApi {
         unsafe { (self.vtable.read_buffer_fn)(self.data.get(), buffer.id, buffer.size) }.into_option()
     }
 
+    // blocks until the GPU has finished all submitted work
+    pub fn read_indirect_buffer(&self, buffer: &GpuIndirectBuffer) -> Option<Vec<GpuDrawIndirectArgs>> {
+        let bytes = unsafe { (self.vtable.read_buffer_fn)(self.data.get(), buffer.id, buffer.size()) }.into_option()?;
+        Some(
+            bytes
+                .chunks_exact(GpuDrawIndirectArgs::SIZE)
+                .map(GpuDrawIndirectArgs::from_bytes)
+                .collect(),
+        )
+    }
+
+    // blocks until the GPU has finished all submitted work
+    pub fn read_indexed_indirect_buffer(&self, buffer: &GpuIndexedIndirectBuffer) -> Option<Vec<GpuDrawIndexedIndirectArgs>> {
+        let bytes = unsafe { (self.vtable.read_buffer_fn)(self.data.get(), buffer.id, buffer.size()) }.into_option()?;
+        Some(
+            bytes
+                .chunks_exact(GpuDrawIndexedIndirectArgs::SIZE)
+                .map(GpuDrawIndexedIndirectArgs::from_bytes)
+                .collect(),
+        )
+    }
+
     pub fn read_texture(&self, texture: &GpuTexture, mip_level: usize) -> Option<FfiVec<u8>> {
         unsafe { (self.vtable.read_texture_fn)(self.data.get(), texture, mip_level) }.into_option()
     }
@@ -2813,6 +3256,7 @@ impl GpuShader {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GpuLimits {
     pub max_storage_textures_per_shader_stage: usize,
+    pub supports_indirect_draws: bool,
 }
 
 #[repr(C)]
@@ -2851,6 +3295,13 @@ pub struct GpuComputePass<'a> {
     pub shader: &'a GpuComputeShader,
     pub bind_groups: &'a [&'a [(usize, GpuBinding<'a>)]],
     pub workgroups: [usize; 3],
+}
+
+#[repr(C)]
+pub struct GpuIndirectComputePass<'a> {
+    pub label: Option<&'a str>,
+    pub shader: &'a GpuComputeShader,
+    pub bind_groups: &'a [&'a [(usize, GpuBinding<'a>)]],
 }
 
 #[repr(C)]
@@ -3146,6 +3597,9 @@ pub enum GpuBinding<'a> {
     // storage buffer bindings only
     VertexBuffer(&'a GpuVertexBuffer),
     IndexBuffer(&'a GpuIndexBuffer),
+    IndirectBuffer(&'a GpuIndirectBuffer),
+    IndexedIndirectBuffer(&'a GpuIndexedIndirectBuffer),
+    DispatchIndirectBuffer(&'a GpuDispatchIndirectBuffer),
 }
 
 impl<'a> GpuBinding<'a> {
@@ -3159,6 +3613,9 @@ impl<'a> GpuBinding<'a> {
             Self::Buffer(buffer) => FfiBinding::Buffer(buffer),
             Self::VertexBuffer(buffer) => FfiBinding::VertexBuffer(buffer),
             Self::IndexBuffer(buffer) => FfiBinding::IndexBuffer(buffer),
+            Self::IndirectBuffer(buffer) => FfiBinding::IndirectBuffer(buffer),
+            Self::IndexedIndirectBuffer(buffer) => FfiBinding::IndexedIndirectBuffer(buffer),
+            Self::DispatchIndirectBuffer(buffer) => FfiBinding::DispatchIndirectBuffer(buffer),
         }
     }
 }
@@ -4654,6 +5111,376 @@ mod tests {
         assert!(api.draw_indexed(&pass, &filled, 0..3, 0, 0..1));
         assert!(!api.draw_indexed(&pass, &empty, 0..0, 0, 0..1));
         assert!(!api.draw_indexed(&pass, &empty, 0..3, 0, 0..1));
+    }
+
+    // vertices 6 * c .. 6 * c + 6 cover column c of a 4x1 target
+    const COLUMNS_WGSL: &str = r#"
+        @vertex
+        fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            var corners = array(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+            let corner = corners[index % 6u];
+            let x = (f32(index / 6u) + corner.x) / 4.0;
+            return vec4f(x * 2.0 - 1.0, corner.y * 2.0 - 1.0, 0.0, 1.0);
+        }
+
+        @fragment
+        fn fs_main() -> @location(0) vec4f {
+            return vec4f(1.0);
+        }
+    "#;
+
+    fn indirect_api() -> Option<RenderApi> {
+        RenderApi::new_headless().filter(|api| api.limits().supports_indirect_draws)
+    }
+
+    fn column_args(column: u32) -> GpuDrawIndirectArgs {
+        GpuDrawIndirectArgs {
+            vertex_count: 6,
+            instance_count: 1,
+            first_vertex: column * 6,
+            first_instance: 0,
+        }
+    }
+
+    fn lit_columns(api: &RenderApi, target: &GpuTexture) -> Vec<bool> {
+        read_texture_rgba8(api, target, 0)
+            .chunks_exact(4)
+            .map(|pixel| pixel[0] == 255)
+            .collect()
+    }
+
+    fn columns_pass<'a>(shader: &'a GpuShader, target: &'a GpuTexture) -> GpuRenderPass<'a> {
+        GpuRenderPass {
+            label: None,
+            target: Some(GpuRenderPassTarget {
+                view: target,
+                mip_level: 0,
+                ops: GpuPassOps::Clear([0.0; 4]),
+            }),
+            ..pass_without_target(shader)
+        }
+    }
+
+    #[test]
+    fn indirect_buffers_write_and_read_back() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let buffer = api.create_indirect_buffer(None, 3);
+        assert_eq!(buffer.size(), 48);
+        assert!(api.write_indirect_buffer(&buffer, 1, &[column_args(1), column_args(2)]));
+        assert!(!api.write_indirect_buffer(&buffer, 2, &[column_args(1), column_args(2)]));
+        assert_eq!(
+            api.read_indirect_buffer(&buffer).unwrap()[1..],
+            [column_args(1), column_args(2)]
+        );
+
+        let copy = api.create_indirect_buffer(None, 3);
+        assert!(api.copy_buffer(&buffer, 0, &copy, 0, buffer.size()));
+        assert_eq!(
+            api.read_indirect_buffer(&copy).unwrap()[1..],
+            [column_args(1), column_args(2)]
+        );
+
+        let indexed = api.create_indexed_indirect_buffer(None, 2);
+        let args = GpuDrawIndexedIndirectArgs {
+            index_count: 3,
+            instance_count: 2,
+            first_index: 4,
+            base_vertex: -5,
+            first_instance: 0,
+        };
+        assert_eq!(indexed.size(), 40);
+        assert!(api.write_indexed_indirect_buffer(&indexed, 1, &[args]));
+        assert!(!api.write_indexed_indirect_buffer(&indexed, 2, &[args]));
+        assert_eq!(api.read_indexed_indirect_buffer(&indexed).unwrap()[1], args);
+    }
+
+    #[test]
+    fn draws_indirect_and_multi_indirect() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let buffer = api.create_indirect_buffer(None, 3);
+        assert!(api.write_indirect_buffer(&buffer, 0, &[column_args(1), column_args(0), column_args(3)]));
+        let pass = columns_pass(&shader, &target);
+
+        assert!(api.draw_indirect(&pass, &buffer, 0));
+        assert_eq!(lit_columns(&api, &target), [false, true, false, false]);
+
+        assert!(api.multi_draw_indirect(&pass, &buffer, 1..3));
+        assert_eq!(lit_columns(&api, &target), [true, false, false, true]);
+
+        assert!(api.multi_draw_indirect(&pass, &buffer, 2..2));
+        assert_eq!(lit_columns(&api, &target), [false; 4]);
+    }
+
+    #[test]
+    fn draws_indexed_indirect_and_multi_indexed_indirect() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let indices = api.create_index_buffer(None, 12);
+        let index_bytes = (0..12_u32).flat_map(|i| (i % 6).to_le_bytes()).collect::<Vec<_>>();
+        assert!(api.write_index_buffer_with(&indices, 0, 48, |mut writer| writer.copy_from_slice(&index_bytes)));
+
+        let args = |first_index, base_vertex| GpuDrawIndexedIndirectArgs {
+            index_count: 6,
+            instance_count: 1,
+            first_index,
+            base_vertex,
+            first_instance: 0,
+        };
+        let buffer = api.create_indexed_indirect_buffer(None, 2);
+        assert!(api.write_indexed_indirect_buffer(&buffer, 0, &[args(6, 12), args(0, 6)]));
+        let pass = columns_pass(&shader, &target);
+
+        assert!(api.draw_indexed_indirect(&pass, &indices, &buffer, 0));
+        assert_eq!(lit_columns(&api, &target), [false, false, true, false]);
+
+        assert!(api.multi_draw_indexed_indirect(&pass, &indices, &buffer, 0..2));
+        assert_eq!(lit_columns(&api, &target), [false, true, true, false]);
+    }
+
+    #[test]
+    fn draws_indirect_args_written_by_a_compute_shader() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let compute = api
+            .create_compute_shader(
+                None,
+                r#"
+                    struct Args { vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32 }
+                    @group(0) @binding(0) var<storage, read_write> args: array<Args>;
+
+                    @compute @workgroup_size(1)
+                    fn cs_main() {
+                        args[0] = Args(6u, 1u, 18u, 0u);
+                    }
+                "#,
+            )
+            .unwrap();
+        let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let buffer = api.create_indirect_buffer(None, 1);
+
+        assert!(api.dispatch(&GpuComputePass {
+            label: None,
+            shader: &compute,
+            bind_groups: &[&[(0, GpuBinding::IndirectBuffer(&buffer))]],
+            workgroups: [1, 1, 1],
+        }));
+        assert!(api.draw_indirect(&columns_pass(&shader, &target), &buffer, 0));
+        assert_eq!(lit_columns(&api, &target), [false, false, false, true]);
+    }
+
+    #[test]
+    fn invalid_indirect_draws_fail() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let empty = api.create_indirect_buffer(None, 0);
+        let buffer = api.create_indirect_buffer(None, 2);
+        let indices = api.create_index_buffer(None, 6);
+        let indexed = api.create_indexed_indirect_buffer(None, 1);
+        let pass = columns_pass(&shader, &target);
+
+        assert!(!api.draw_indirect(&pass, &empty, 0));
+        assert!(!api.multi_draw_indirect(&pass, &empty, 0..0));
+        assert!(!api.draw_indirect(&pass, &buffer, 2));
+        assert!(!api.multi_draw_indirect(&pass, &buffer, 1..3));
+        assert!(!api.draw_indexed_indirect(&pass, &indices, &indexed, 1));
+        assert!(api.multi_draw_indirect(&pass, &buffer, 0..2));
+
+        let uniform_shader = api
+            .create_shader(
+                None,
+                &COLUMNS_WGSL.replace("@vertex", "@group(0) @binding(0) var<uniform> u: vec4u;\n@vertex"),
+                GpuShaderDesc::default(),
+            )
+            .unwrap();
+        let uniform_pass = GpuRenderPass {
+            bind_groups: &[&[(0, GpuBinding::IndirectBuffer(&buffer))]],
+            ..columns_pass(&uniform_shader, &target)
+        };
+        assert!(!api.draw(&uniform_pass, 0..6, 0..1));
+
+        let writable_shader = api
+            .create_shader(
+                None,
+                &COLUMNS_WGSL.replace(
+                    "@vertex",
+                    "@group(0) @binding(0) var<storage, read_write> s: array<u32>;\n@vertex",
+                ),
+                GpuShaderDesc::default(),
+            )
+            .unwrap();
+        let writable_pass = GpuRenderPass {
+            bind_groups: &[&[(0, GpuBinding::IndirectBuffer(&buffer))]],
+            ..columns_pass(&writable_shader, &target)
+        };
+        let other = api.create_indirect_buffer(None, 1);
+        assert!(api.draw(&writable_pass, 0..6, 0..1));
+        assert!(!api.draw_indirect(&writable_pass, &buffer, 0));
+        assert!(api.draw_indirect(&writable_pass, &other, 0));
+        assert_eq!(lit_columns(&api, &target), [false; 4]);
+    }
+
+    const COUNTER_WGSL: &str = r#"
+        @group(0) @binding(0) var<storage, read_write> count: atomic<u32>;
+
+        @compute @workgroup_size(1)
+        fn cs_main() {
+            atomicAdd(&count, 1u);
+        }
+    "#;
+
+    fn take_count(api: &RenderApi, counter: &GpuUniformStorageBuffer) -> u32 {
+        let count = u32::from_le_bytes(
+            api.read_uniform_storage_buffer(counter).unwrap().to_vec()[..4]
+                .try_into()
+                .unwrap(),
+        );
+        assert!(api.write_uniform_storage_buffer_with(counter, 0, 4, |mut writer| writer.fill(0)));
+        count
+    }
+
+    fn dispatch_args(x: u32, y: u32, z: u32) -> GpuDispatchIndirectArgs {
+        GpuDispatchIndirectArgs { x, y, z }
+    }
+
+    #[test]
+    fn dispatch_indirect_buffers_write_and_read_back() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let buffer = api.create_dispatch_indirect_buffer(None, 3);
+        assert_eq!(buffer.size(), 36);
+        assert!(api.write_dispatch_indirect_buffer(&buffer, 1, &[dispatch_args(1, 2, 3), dispatch_args(4, 5, 6)]));
+        assert!(!api.write_dispatch_indirect_buffer(&buffer, 3, &[dispatch_args(1, 1, 1)]));
+        assert_eq!(
+            api.read_dispatch_indirect_buffer(&buffer).unwrap(),
+            [dispatch_args(0, 0, 0), dispatch_args(1, 2, 3), dispatch_args(4, 5, 6)]
+        );
+
+        let copy = api.create_dispatch_indirect_buffer(None, 3);
+        assert!(api.copy_buffer(&buffer, 0, &copy, 0, buffer.size()));
+        assert_eq!(api.read_dispatch_indirect_buffer(&copy).unwrap()[2], dispatch_args(4, 5, 6));
+    }
+
+    #[test]
+    fn dispatches_indirect() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let shader = api.create_compute_shader(None, COUNTER_WGSL).unwrap();
+        let counter = api.create_uniform_storage_buffer(None, 4);
+        let buffer = api.create_dispatch_indirect_buffer(None, 3);
+        assert!(api.write_dispatch_indirect_buffer(&buffer, 0, &[dispatch_args(3, 2, 1), dispatch_args(2, 2, 2)]));
+
+        let bind_groups: &[&[(usize, GpuBinding)]] = &[&[(0, GpuBinding::Buffer(&counter))]];
+        let pass = GpuIndirectComputePass {
+            label: None,
+            shader: &shader,
+            bind_groups,
+        };
+
+        assert!(api.dispatch_indirect(&pass, &buffer, 0));
+        assert_eq!(take_count(&api, &counter), 6);
+        assert!(api.dispatch_indirect(&pass, &buffer, 1));
+        assert_eq!(take_count(&api, &counter), 8);
+        assert!(api.dispatch_indirect(&pass, &buffer, 2));
+        assert_eq!(take_count(&api, &counter), 0);
+    }
+
+    #[test]
+    fn dispatches_indirect_args_written_by_a_compute_shader() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let writer = api
+            .create_compute_shader(
+                None,
+                r#"
+                    @group(0) @binding(0) var<storage, read_write> args: array<u32>;
+
+                    @compute @workgroup_size(1)
+                    fn cs_main() {
+                        args[0] = 5u;
+                        args[1] = 1u;
+                        args[2] = 1u;
+                    }
+                "#,
+            )
+            .unwrap();
+        let counter_shader = api.create_compute_shader(None, COUNTER_WGSL).unwrap();
+        let counter = api.create_uniform_storage_buffer(None, 4);
+        let buffer = api.create_dispatch_indirect_buffer(None, 1);
+
+        assert!(api.dispatch(&GpuComputePass {
+            label: None,
+            shader: &writer,
+            bind_groups: &[&[(0, GpuBinding::DispatchIndirectBuffer(&buffer))]],
+            workgroups: [1, 1, 1],
+        }));
+        assert!(api.dispatch_indirect(
+            &GpuIndirectComputePass {
+                label: None,
+                shader: &counter_shader,
+                bind_groups: &[&[(0, GpuBinding::Buffer(&counter))]],
+            },
+            &buffer,
+            0
+        ));
+        assert_eq!(take_count(&api, &counter), 5);
+    }
+
+    #[test]
+    fn invalid_indirect_dispatches_fail() {
+        let Some(api) = indirect_api() else {
+            return;
+        };
+
+        let shader = api.create_compute_shader(None, COUNTER_WGSL).unwrap();
+        let counter = api.create_uniform_storage_buffer(None, 4);
+        let empty = api.create_dispatch_indirect_buffer(None, 0);
+        let buffer = api.create_dispatch_indirect_buffer(None, 1);
+        assert!(api.write_dispatch_indirect_buffer(&buffer, 0, &[dispatch_args(1, 1, 1)]));
+
+        let counter_groups: &[&[(usize, GpuBinding)]] = &[&[(0, GpuBinding::Buffer(&counter))]];
+        let pass = GpuIndirectComputePass {
+            label: None,
+            shader: &shader,
+            bind_groups: counter_groups,
+        };
+        assert!(!api.dispatch_indirect(&pass, &empty, 0));
+        assert!(!api.dispatch_indirect(&pass, &buffer, 1));
+
+        let self_bound: &[&[(usize, GpuBinding)]] = &[&[(0, GpuBinding::DispatchIndirectBuffer(&buffer))]];
+        let self_bound_pass = GpuIndirectComputePass {
+            label: None,
+            shader: &shader,
+            bind_groups: self_bound,
+        };
+        assert!(!api.dispatch_indirect(&self_bound_pass, &buffer, 0));
+
+        assert!(api.dispatch_indirect(&pass, &buffer, 0));
+        assert_eq!(take_count(&api, &counter), 1);
     }
 
     #[test]

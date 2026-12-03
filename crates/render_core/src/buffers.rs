@@ -43,6 +43,9 @@ pub enum GpuBufferRef<'a> {
     Vertex(&'a GpuVertexBuffer),
     Index(&'a GpuIndexBuffer),
     UniformStorage(&'a GpuUniformStorageBuffer),
+    Indirect(&'a GpuIndirectBuffer),
+    IndexedIndirect(&'a GpuIndexedIndirectBuffer),
+    DispatchIndirect(&'a GpuDispatchIndirectBuffer),
 }
 
 impl GpuBufferRef<'_> {
@@ -51,6 +54,9 @@ impl GpuBufferRef<'_> {
             Self::Vertex(buffer) => buffer.size(),
             Self::Index(buffer) => buffer.size(),
             Self::UniformStorage(buffer) => buffer.size(),
+            Self::Indirect(buffer) => buffer.size(),
+            Self::IndexedIndirect(buffer) => buffer.size(),
+            Self::DispatchIndirect(buffer) => buffer.size(),
         }
     }
 
@@ -59,9 +65,30 @@ impl GpuBufferRef<'_> {
             Self::Vertex(buffer) => buffer.id,
             Self::Index(buffer) => buffer.id,
             Self::UniformStorage(buffer) => buffer.id,
+            Self::Indirect(buffer) => buffer.id,
+            Self::IndexedIndirect(buffer) => buffer.id,
+            Self::DispatchIndirect(buffer) => buffer.id,
         };
 
         FfiBufferRef { id, size: self.size() }
+    }
+}
+
+impl<'a> From<&'a GpuIndirectBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuIndirectBuffer) -> Self {
+        Self::Indirect(buffer)
+    }
+}
+
+impl<'a> From<&'a GpuIndexedIndirectBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuIndexedIndirectBuffer) -> Self {
+        Self::IndexedIndirect(buffer)
+    }
+}
+
+impl<'a> From<&'a GpuDispatchIndirectBuffer> for GpuBufferRef<'a> {
+    fn from(buffer: &'a GpuDispatchIndirectBuffer) -> Self {
+        Self::DispatchIndirect(buffer)
     }
 }
 
@@ -127,6 +154,172 @@ impl GpuIndexBuffer {
 
     pub fn size(&self) -> usize {
         self.len * size_of::<u32>()
+    }
+}
+
+// first_instance must be 0: `Features::INDIRECT_FIRST_INSTANCE` is not requested
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GpuDrawIndirectArgs {
+    pub vertex_count: u32,
+    pub instance_count: u32,
+    pub first_vertex: u32,
+    pub first_instance: u32,
+}
+
+impl GpuDrawIndirectArgs {
+    pub const SIZE: usize = 16;
+
+    pub(crate) fn write_to(&self, writer: &mut GpuBufferWriter, offset: usize) {
+        let fields = [self.vertex_count, self.instance_count, self.first_vertex, self.first_instance];
+        for (i, field) in fields.iter().enumerate() {
+            writer.write_at(offset + i * 4, &field.to_le_bytes());
+        }
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        let field = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+
+        Self {
+            vertex_count: field(0),
+            instance_count: field(1),
+            first_vertex: field(2),
+            first_instance: field(3),
+        }
+    }
+}
+
+// first_instance must be 0: `Features::INDIRECT_FIRST_INSTANCE` is not requested
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GpuDrawIndexedIndirectArgs {
+    pub index_count: u32,
+    pub instance_count: u32,
+    pub first_index: u32,
+    pub base_vertex: i32,
+    pub first_instance: u32,
+}
+
+impl GpuDrawIndexedIndirectArgs {
+    pub const SIZE: usize = 20;
+
+    pub(crate) fn write_to(&self, writer: &mut GpuBufferWriter, offset: usize) {
+        let fields = [
+            self.index_count.to_le_bytes(),
+            self.instance_count.to_le_bytes(),
+            self.first_index.to_le_bytes(),
+            self.base_vertex.to_le_bytes(),
+            self.first_instance.to_le_bytes(),
+        ];
+        for (i, field) in fields.iter().enumerate() {
+            writer.write_at(offset + i * 4, field);
+        }
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        let field = |i: usize| -> [u8; 4] { bytes[i * 4..i * 4 + 4].try_into().unwrap() };
+
+        Self {
+            index_count: u32::from_le_bytes(field(0)),
+            instance_count: u32::from_le_bytes(field(1)),
+            first_index: u32::from_le_bytes(field(2)),
+            base_vertex: i32::from_le_bytes(field(3)),
+            first_instance: u32::from_le_bytes(field(4)),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone)]
+pub struct GpuIndirectBuffer {
+    pub(crate) id: VersionIndex,
+    pub(crate) len: usize,
+    pub(crate) _guard: SharedResourceGuard,
+}
+
+impl GpuIndirectBuffer {
+    pub fn id(&self) -> GpuResourceId {
+        GpuResourceId(ResourceKey::Buffer(self.id))
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn size(&self) -> usize {
+        self.len * GpuDrawIndirectArgs::SIZE
+    }
+}
+
+#[repr(C)]
+#[derive(Clone)]
+pub struct GpuIndexedIndirectBuffer {
+    pub(crate) id: VersionIndex,
+    pub(crate) len: usize,
+    pub(crate) _guard: SharedResourceGuard,
+}
+
+impl GpuIndexedIndirectBuffer {
+    pub fn id(&self) -> GpuResourceId {
+        GpuResourceId(ResourceKey::Buffer(self.id))
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn size(&self) -> usize {
+        self.len * GpuDrawIndexedIndirectArgs::SIZE
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GpuDispatchIndirectArgs {
+    pub x: u32,
+    pub y: u32,
+    pub z: u32,
+}
+
+impl GpuDispatchIndirectArgs {
+    pub const SIZE: usize = 12;
+
+    pub(crate) fn write_to(&self, writer: &mut GpuBufferWriter, offset: usize) {
+        for (i, field) in [self.x, self.y, self.z].iter().enumerate() {
+            writer.write_at(offset + i * 4, &field.to_le_bytes());
+        }
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        let field = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+
+        Self {
+            x: field(0),
+            y: field(1),
+            z: field(2),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone)]
+pub struct GpuDispatchIndirectBuffer {
+    pub(crate) id: VersionIndex,
+    pub(crate) len: usize,
+    pub(crate) _guard: SharedResourceGuard,
+}
+
+impl GpuDispatchIndirectBuffer {
+    pub fn id(&self) -> GpuResourceId {
+        GpuResourceId(ResourceKey::Buffer(self.id))
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn size(&self) -> usize {
+        self.len * GpuDispatchIndirectArgs::SIZE
     }
 }
 

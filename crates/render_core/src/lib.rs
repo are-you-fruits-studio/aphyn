@@ -2,7 +2,7 @@
 //!
 //! A work-in-progress, ECS-independent GPU API on top of wgpu. [`RenderApiNew`] owns the device,
 //! the queue, the window surface, and every GPU resource, and hands out [`GpuVertexBuffer`], [`GpuUniformStorageBuffer`],
-//! [`GpuIndexBuffer`], [`GpuTexture`], [`GpuSampler`],
+//! [`GpuIndexBuffer`], [`GpuIndirectBuffer`], [`GpuIndexedIndirectBuffer`], [`GpuDispatchIndirectBuffer`], [`GpuTexture`], [`GpuSampler`],
 //! [`GpuShader`] and [`GpuComputeShader`] handles. It is the only crate that names wgpu: `aphyn_render`, `aphyn_render_features`
 //! and `aphyn_app` do all their GPU work through it. The `aphyn` facade re-exports it.
 //!
@@ -149,6 +149,37 @@
 //! fetch, so meshes packed into one shared vertex buffer can keep indices relative to their own
 //! first vertex.
 //!
+//! #### Indirect draws
+//!
+//! A [`GpuIndirectBuffer`] holds [`GpuDrawIndirectArgs`] (16 bytes each) and a [`GpuIndexedIndirectBuffer`]
+//! holds [`GpuDrawIndexedIndirectArgs`] (20 bytes each, with the `base_vertex` of the command); `len()` is the
+//! number of commands. [`RenderApi::draw_indirect`] and [`RenderApi::draw_indexed_indirect`] run the command
+//! at one index, [`RenderApi::multi_draw_indirect`] and [`RenderApi::multi_draw_indexed_indirect`] a range of
+//! commands; the indexed ones also take the index buffer. They return `false` for an empty buffer and for an
+//! index or range past its end; an empty range draws nothing but still runs the pass's load operations.
+//! `first_instance` must be 0, because `INDIRECT_FIRST_INSTANCE` is not requested. Counts and offsets inside
+//! the commands are not checked on the CPU; wgpu's indirect validation skips commands outside the bound
+//! buffers. Adapters without indirect execution (GLES3, WebGL2) fail every indirect draw, which
+//! [`GpuLimits::supports_indirect_draws`] reports up front.
+//!
+//! ```ignore
+//! let commands = api.create_indirect_buffer(Some("commands"), 2);
+//! api.write_indirect_buffer(&commands, 0, &[
+//!     GpuDrawIndirectArgs { vertex_count: 3, instance_count: 1, first_vertex: 0, first_instance: 0 },
+//!     GpuDrawIndirectArgs { vertex_count: 3, instance_count: 1, first_vertex: 3, first_instance: 0 },
+//! ]);
+//! api.multi_draw_indirect(&pass, &commands, 0..2);
+//! ```
+//!
+//! [`RenderApi::write_indirect_buffer`] / [`RenderApi::write_indexed_indirect_buffer`] write commands starting
+//! at a command index and return `false` when they don't fit; the `write_*_indirect_buffer_with` methods are
+//! the byte writers of the other buffers. [`RenderApi::read_indirect_buffer`] /
+//! [`RenderApi::read_indexed_indirect_buffer`] read all commands back, blocking like
+//! [`RenderApi::read_uniform_storage_buffer`]. Indirect buffers convert into [`GpuBufferRef`] for
+//! [`RenderApi::copy_buffer`], and [`GpuBinding::IndirectBuffer`] / [`GpuBinding::IndexedIndirectBuffer`] bind
+//! them to storage buffer bindings (not uniform ones), so a compute shader can write the commands a later
+//! draw runs. A draw fails if its indirect buffer is also bound to a writable storage binding of the same pass.
+//!
 //! Buffers may be empty, and writes to an empty buffer return `false`. A draw with an empty vertex
 //! or index buffer returns `false`, even when its ranges are empty. An empty [`GpuUniformStorageBuffer`]
 //! can be bound where the shader's binding fits into 4 bytes; a larger binding makes the draw fail.
@@ -196,6 +227,26 @@
 //!
 //! Dispatches are recorded in order with draws, so later draws and dispatches see their writes.
 //!
+//! [`RenderApi::dispatch_indirect`] takes its workgroup counts from a [`GpuDispatchIndirectBuffer`] of
+//! [`GpuDispatchIndirectArgs`] (`x`, `y`, `z`; 12 bytes each), so one compute shader can size the next dispatch.
+//! Its [`GpuIndirectComputePass`] is a [`GpuComputePass`] without `workgroups`, and the command is picked by index.
+//! The buffer is created, written, read back, copied and bound like the indirect draw buffers
+//! ([`RenderApi::create_dispatch_indirect_buffer`], [`RenderApi::write_dispatch_indirect_buffer`],
+//! [`RenderApi::read_dispatch_indirect_buffer`], [`GpuBinding::DispatchIndirectBuffer`]), and the dispatch fails on
+//! the same conditions as an indirect draw (see Indirect draws). Counts above the device limit are not checked on
+//! the CPU; wgpu's indirect validation skips that dispatch.
+//!
+//! ```ignore
+//! let args = api.create_dispatch_indirect_buffer(Some("cull args"), 1);
+//! api.dispatch(&GpuComputePass {
+//!     label: Some("cull"),
+//!     shader: &cull,
+//!     bind_groups: &[&[(0, GpuBinding::DispatchIndirectBuffer(&args))]],
+//!     workgroups: [1, 1, 1],
+//! });
+//! api.dispatch_indirect(&GpuIndirectComputePass { label: Some("shade"), shader: &shade, bind_groups: &[] }, &args, 0);
+//! ```
+//!
 //! The device is requested with wgpu's default limits, except that it asks for 6 storage textures per
 //! shader stage when the adapter supports that (the default is 4). [`RenderApi::limits`] returns the
 //! granted [`GpuLimits`], so a caller can pick a shader variant that fits.
@@ -234,7 +285,8 @@
 //! `extern "C-unwind"` functions, so all wgpu work runs in the binary that created the API. `RenderApiInner` holds the device, queue,
 //! surface and state, and implements every operation. The public methods keep Rust signatures and
 //! convert their arguments to private `#[repr(C)]` mirrors before calling the vtable: `FfiRenderPass`
-//! for [`GpuRenderPass`], `FfiComputePass` for [`GpuComputePass`], `FfiRange` for ranges, `FfiArray` for arrays passed by value, `FfiOption`,
+//! for [`GpuRenderPass`], `FfiComputePass` for [`GpuComputePass`] and [`GpuIndirectComputePass`] (without the workgroups,
+//! which `dispatch_fn` takes as a separate argument), `FfiRange` for ranges, `FfiArray` for arrays passed by value, `FfiOption`,
 //! `FfiSliceRef` and `FfiStrSliceRef`. Bind groups cross as one flat slice of entries tagged with their
 //! group, plus the group count, because nested `FfiSliceRef`s can't be read through a reference; this
 //! costs one `Vec` per draw. `Option<&T>` fields are ABI-stable as they are. Buffer writers cross as an
@@ -266,7 +318,7 @@
 //! (`read_write` on formats other than `R32Float`).
 //!
 //! `GpuBindingTy::visibility` adds `COMPUTE` to every layout entry, so render and compute shaders
-//! with the same bindings share bind group layouts and bind groups. Vertex and index buffers are
+//! with the same bindings share bind group layouts and bind groups. Vertex, index and all indirect buffers are
 //! created with `STORAGE` usage, and `Rgba8Unorm`, `Rgba16Float` and `R32Float` textures with
 //! `STORAGE_BINDING`. The device requests `FLOAT32_FILTERABLE` when the adapter has it, because
 //! texture bindings are declared filterable; without it, sampling an `R32Float` texture fails at draw.
@@ -364,6 +416,14 @@
 //! reject a buffer smaller than the reflected binding size (`are_buffer_bindings_large_enough`), because in batched mode
 //! these errors would only show at the flush and take the whole batch with them. Callers rewrite one
 //! buffer between draws, such as the gizmo and post-processing buffers of `aphyn_render_features`.
+//! Indirect draws pass the indirect buffer's id to `encode_pass`, which resolves it with the other buffers
+//! and hands the `wgpu::Buffer` to the draw closure. Their range checks, the `INDIRECT_EXECUTION` downlevel
+//! flag (read from the adapter at creation) and the indirect-vs-writable-storage usage conflict are all
+//! checked before encoding for the same batching reason. A single-command call is a one-element range and
+//! encodes `draw_indirect`, longer ranges `multi_draw_indirect`, which wgpu emulates where not native.
+//! `dispatch` and `dispatch_indirect` share `encode_compute_pass` the same way, and both pass kinds reject an indirect
+//! buffer bound writable in the same pass through `is_buffer_bound_writable` (`can_run_indirect` checks the ranges).
+//! The args structs serialize field by field as little-endian `u32`/`i32`, matching wgpu's layouts.
 //! A `Queue::write_buffer` lands before the next submit, so the writes, `write_texture` and the reads
 //! flush first; without that, every draw recorded before the write would silently read its data.
 //!
