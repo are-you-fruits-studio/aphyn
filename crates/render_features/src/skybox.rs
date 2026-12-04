@@ -73,10 +73,16 @@ impl RenderFeature for SkyboxRenderFeature {
             .unwrap_or(Vec3::splat(0.0));
         let clip_to_world = current.world_to_clip().inverse().unwrap_or(Mat4x4::IDENTITY);
 
-        let skybox = res.get::<SkyboxResource>().cloned().unwrap_or_default();
+        let (skybox_shader, octahedral_size) = res
+            .get::<SkyboxResource>()
+            .map(|skybox| (skybox.shader.clone(), skybox.octahedral_size))
+            .unwrap_or_else(|| {
+                let skybox = SkyboxResource::default();
+                (skybox.shader, skybox.octahedral_size)
+            });
         let shader = res
             .get::<AssetStorageResource<Shader>>()
-            .and_then(|shaders| shaders.get(&skybox.shader))
+            .and_then(|shaders| shaders.get(&skybox_shader))
             .map(|shader| shader.shader().clone());
 
         let gpu = self.gpu.get_or_insert_with(|| SkyboxGpu::new(core));
@@ -97,7 +103,7 @@ impl RenderFeature for SkyboxRenderFeature {
                 texture.clone()
             }
             Some(shader) => {
-                let size = skybox.octahedral_size.max(1) as usize;
+                let size = octahedral_size.max(1) as usize;
 
                 if self
                     .texture_octahedral
@@ -135,9 +141,11 @@ impl RenderFeature for SkyboxRenderFeature {
 impl SkyboxRenderFeature {
     fn draw_octahedral(&mut self, shader: &GpuShader, ctx: &mut RenderPassCtx) {
         let core = ctx.render_api.core();
+        let resources = ctx.world.resources();
         let (Some(gpu), Some(texture)) = (self.gpu.as_ref(), self.texture_octahedral.as_ref()) else {
             return;
         };
+        let custom = resources.get::<SkyboxResource>().map(custom_bindings).unwrap_or_default();
 
         let uniform = SkyboxUniform {
             clip_to_world: Mat4x4::IDENTITY,
@@ -156,7 +164,7 @@ impl SkyboxRenderFeature {
                     ops: GpuPassOps::Clear([0.0, 0.0, 0.0, 1.0]),
                 }),
                 depth: None,
-                bind_groups: &[&[(0, GpuBinding::Buffer(&gpu.buffer_octahedral))]],
+                bind_groups: &[&[(0, GpuBinding::Buffer(&gpu.buffer_octahedral))], &custom],
                 vertex_buffers: &[],
                 viewport: None,
                 scissor: None,
@@ -178,6 +186,7 @@ impl SkyboxRenderFeature {
         ) else {
             return;
         };
+        let custom = resources.get::<SkyboxResource>().map(custom_bindings).unwrap_or_default();
 
         let uniform = SkyboxUniform {
             clip_to_world,
@@ -200,7 +209,7 @@ impl SkyboxRenderFeature {
                     mip_level: 0,
                     ops: GpuPassOps::Load,
                 }),
-                bind_groups: &[&[(0, GpuBinding::Buffer(&gpu.buffer_screen))]],
+                bind_groups: &[&[(0, GpuBinding::Buffer(&gpu.buffer_screen))], &custom],
                 vertex_buffers: &[],
                 viewport: None,
                 scissor: None,
@@ -209,4 +218,12 @@ impl SkyboxRenderFeature {
             0..1,
         );
     }
+}
+
+fn custom_bindings(skybox: &SkyboxResource) -> Vec<(usize, GpuBinding<'_>)> {
+    skybox
+        .bind_group
+        .iter()
+        .map(|(binding, resource)| (*binding, resource.as_binding()))
+        .collect()
 }

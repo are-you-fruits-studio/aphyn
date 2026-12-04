@@ -70,6 +70,28 @@
 //! sky, the ambient color is ignored by the standard materials. A custom shader reads the map from
 //! `environment` / `environment_sampler` (group 0 bindings 9 and 10 in `aphyn/standard_bindings.wgsl`).
 //!
+//! A sky shader gets its own parameters through [`SkyboxResource::bind_group`], bound as `@group(1)`
+//! (group 0 is the engine's `skybox_data`). Its entries are `(binding, GpuBindingOwned)` pairs of GPU
+//! objects the game creates and writes itself; a write shows up in the next frame. The group is bound
+//! in both skybox passes (screen and environment map), which a shader tells apart by
+//! `skybox_data.is_octahedral`. A binding the shader declares but the group lacks fails the skybox draws:
+//!
+//! ```ignore
+//! use aphyn::*;
+//!
+//! // the shader declares `@group(1) @binding(0) var<uniform> tint: vec4<f32>;`
+//! fn use_tinted_sky(mut skybox: ResMut<SkyboxResource>, render_api: Res<RenderApiResource>, shaders: Res<AssetStorageResource<Shader>>) {
+//!     let core = render_api.core();
+//!     let tint = core.create_uniform_storage_buffer(Some("sky tint"), size_of::<Vec4<f32>>());
+//!     write_buffer_elements_with(core, &tint, 0, 1, |_| Vec4::new(1.0, 0.6, 0.4, 1.0));
+//!
+//!     skybox.shader = shaders.get_registered("my_game/shaders/tinted_sky").unwrap().clone();
+//!     skybox.bind_group = vec![(0, GpuBindingOwned::Buffer(tint))].into();
+//! }
+//! ```
+//!
+//! To change the tint later, write the buffer again (keep a clone of it, or take it from `bind_group`).
+//!
 //! #### Clustered lighting
 //!
 //! Lit fragments don't loop over every light: the view frustum is split into `CLUSTER_DIMS`
@@ -396,7 +418,9 @@
 //!    the cleared (reversed) far value, so the shader's own `GreaterEqual` test passes exactly where
 //!    nothing was drawn; no special `GpuShaderDesc` is needed.
 //!
-//! Each pass has its own small `SkyboxUniform` buffer. Otherwise (no resource, empty handle, not
+//! Each pass has its own small `SkyboxUniform` buffer at group 0, and both bind
+//! [`SkyboxResource::bind_group`] as group 1 (possibly empty: groups the shader doesn't declare are
+//! ignored). The group is read from the resource when the pass runs, not cloned in `add_passes`. Otherwise (no resource, empty handle, not
 //! loaded) the resource gets a 1x1 texture cleared every view to the view's ambient color (the same
 //! rule as the globals feature) and no pass is added; a single level samples the same at any lod, so
 //! the standard shader's IBL reduces to that flat color.

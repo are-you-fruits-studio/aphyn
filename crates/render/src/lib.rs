@@ -356,7 +356,8 @@
 //! - `aphyn/fullscreen.wgsl`: `fullscreen_triangle_position(vertex_index)` and `fullscreen_uv(position)`
 //!   for drawing a fullscreen triangle with 3 vertices and no vertex buffer.
 //! - `aphyn/skybox.wgsl`: what a skybox shader (`SkyboxResource` of `aphyn_render_features`) builds
-//!   on: the `skybox_data` uniform at group 0 binding 0 (its only binding), `SkyboxVertex`,
+//!   on: the `skybox_data` uniform at group 0 binding 0 (the only engine binding; group 1 is free for
+//!   the sky's own parameters, bound from `SkyboxResource::bind_group`), `SkyboxVertex`,
 //!   `skybox_vertex(vertex_index)` (a fullscreen triangle on the far plane) and
 //!   `skybox_direction(ndc)`, the world direction a pixel looks along, both on screen and in the
 //!   octahedral environment map. [`SKYBOX_GRADIENT_SHADER_WGSL`] is a complete example:

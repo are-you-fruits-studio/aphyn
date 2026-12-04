@@ -3,7 +3,7 @@ use aphyn_ecs::Resource;
 use aphyn_ffi::*;
 use aphyn_math::{Vec3, Vec4};
 use aphyn_render::{CLUSTER_PAIRS_CAPACITY_DEFAULT, RenderSpace, Shader, StandardGlobalBindings, StandardTexture};
-use aphyn_render_core::{GpuSampler, GpuTexture};
+use aphyn_render_core::{GpuBindingOwned, GpuSampler, GpuTexture};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug)]
@@ -90,6 +90,8 @@ pub struct EnvironmentTextureResource {
 pub struct SkyboxResource {
     pub shader: AssetHandle<Shader>,
     pub octahedral_size: u32,
+    // todo: replace the raw bind group with a clean and safe skybox parameters API
+    pub bind_group: FfiVec<(usize, GpuBindingOwned)>,
 }
 
 impl Default for SkyboxResource {
@@ -97,6 +99,7 @@ impl Default for SkyboxResource {
         Self {
             shader: AssetHandle::EMPTY,
             octahedral_size: 128,
+            bind_group: FfiVec::new(),
         }
     }
 }

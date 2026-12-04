@@ -194,6 +194,9 @@
 //! that use only part of it. A draw fails if a declared binding is missing or has the wrong type, or if
 //! any group of the pass lists the same binding index twice.
 //!
+//! [`GpuBindingOwned`] has the same variants as [`GpuBinding`] but holds cloned handles, so bindings can be
+//! stored, e.g. in a resource; [`GpuBindingOwned::as_binding`] borrows one for a pass.
+//!
 //! A shader's reflected bindings are readable without a GPU round trip, e.g. to find where a uniform
 //! struct member lives before writing it:
 //!

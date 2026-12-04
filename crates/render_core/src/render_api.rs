@@ -3620,6 +3620,39 @@ impl<'a> GpuBinding<'a> {
     }
 }
 
+#[repr(C)]
+#[derive(Clone)]
+pub enum GpuBindingOwned {
+    // `None` binds all mip levels
+    Texture { texture: GpuTexture, mip_level: Option<usize> },
+    Sampler(GpuSampler),
+    Buffer(GpuUniformStorageBuffer),
+    // storage buffer bindings only
+    VertexBuffer(GpuVertexBuffer),
+    IndexBuffer(GpuIndexBuffer),
+    IndirectBuffer(GpuIndirectBuffer),
+    IndexedIndirectBuffer(GpuIndexedIndirectBuffer),
+    DispatchIndirectBuffer(GpuDispatchIndirectBuffer),
+}
+
+impl GpuBindingOwned {
+    pub fn as_binding(&self) -> GpuBinding<'_> {
+        match self {
+            Self::Texture { texture, mip_level } => GpuBinding::Texture {
+                texture,
+                mip_level: *mip_level,
+            },
+            Self::Sampler(sampler) => GpuBinding::Sampler(sampler),
+            Self::Buffer(buffer) => GpuBinding::Buffer(buffer),
+            Self::VertexBuffer(buffer) => GpuBinding::VertexBuffer(buffer),
+            Self::IndexBuffer(buffer) => GpuBinding::IndexBuffer(buffer),
+            Self::IndirectBuffer(buffer) => GpuBinding::IndirectBuffer(buffer),
+            Self::IndexedIndirectBuffer(buffer) => GpuBinding::IndexedIndirectBuffer(buffer),
+            Self::DispatchIndirectBuffer(buffer) => GpuBinding::DispatchIndirectBuffer(buffer),
+        }
+    }
+}
+
 impl GpuRenderPass<'_> {
     fn with_ffi<R>(&self, f: impl FnOnce(FfiRenderPass) -> R) -> R {
         let bind_group_entries = flatten_bind_groups(self.bind_groups);
