@@ -105,7 +105,7 @@ pub fn toggle_play_mode_system(
         rebuild_simulated_world(
             &mut simulated_world,
             &mut inspected_entity,
-            &open_project.dir_path,
+            open_project.dir_path.as_str(),
             &render_api,
             SimulationMode::Edit,
             "",
@@ -132,7 +132,7 @@ pub fn toggle_play_mode_system(
         rebuild_simulated_world(
             &mut simulated_world,
             &mut inspected_entity,
-            &open_project.dir_path,
+            open_project.dir_path.as_str(),
             &render_api,
             SimulationMode::Play,
             &selected_scene.asset_key,
@@ -167,10 +167,7 @@ fn update_project_title_system(
     selected_scene: Res<SelectedSceneResource>,
     mut text_q: WorldQuery<&mut TextComponent, WithFilter<ProjectTitleTextComponent>>,
 ) {
-    let project = std::path::Path::new(&open_project.dir_path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let project = open_project.dir_path.file_name().unwrap_or_default().to_string();
     let mut title = match opened_asset.asset_key.is_empty() {
         true => project,
         false => format!("{project} · {}", opened_asset.asset_key),

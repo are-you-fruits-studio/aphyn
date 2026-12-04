@@ -1,48 +1,36 @@
-use std::path::Path;
-
 use crate::{
     SYSTEM_GROUP,
-    components::{HierarchyWindowContentComponent, HierarchyWindowEmptyAreaComponent, ProjectWindowEntryComponent},
+    components::{HierarchyWindowContentComponent, HierarchyWindowEmptyAreaComponent},
     features::{
-        asset_serialization::get_asset_type,
+        editor_drag::{DragResource, DragSource, DropTarget, update_drag_system},
         foldout::{FoldoutKey, FoldoutResource},
         inspector_window::{
-            data::{
-                AssetEditedEvent, HierarchyWindowEntryComponent, InspectedEntityResource, OpenProjectResource,
-                OpenedEntitiesAssetResource,
-            },
+            data::{AssetEditedEvent, HierarchyWindowEntryComponent, InspectedEntityResource, OpenedEntitiesAssetResource},
             systems::{get_hierarchy_root_parent, update_hierarchy_entries_selection, update_hierarchy_window_system},
         },
-        project_window_selection::{SelectedFileResource, get_asset_key},
-        ui_interaction::{ButtonComponent, UiPressResource, check_ui_interaction_system},
+        project_window_selection::SelectedFileResource,
+        ui_interaction::{ButtonComponent, UiPressResource},
         world_preload::SimulatedWorldResource,
     },
-    theme::{self, PAL},
+    theme::PAL,
     *,
 };
 
-const DRAG_THRESHOLD: f32 = 4.0;
 const SIBLING_ZONE: f32 = 0.25;
 const INDICATOR_HEIGHT: f32 = 2.0;
-const GHOST_OFFSET: Vec2<f32> = Vec2::new(14.0, 6.0);
-const GHOST_ALPHA: f32 = 0.85;
 
 pub fn register_feature(ctx: FeatureInitCtx) {
-    let FeatureInitCtx {
-        mut data, mut behavior, ..
-    } = ctx;
-    data.resources_mut().insert(HierarchyDragResource::default());
+    let FeatureInitCtx { mut behavior, .. } = ctx;
 
     let mut update = behavior.get_mut(Schedule::Update);
 
     update
         .group(SYSTEM_GROUP)
         .insert_child_system(update_hierarchy_drag_system)
-        .insert_child_system(show_hierarchy_drop_indicator_system)
-        .insert_child_system(update_drag_ghost_system);
+        .insert_child_system(show_hierarchy_drop_indicator_system);
 
     update
-        .order_system(check_ui_interaction_system)
+        .order_system(update_drag_system)
         .before_system(update_hierarchy_drag_system);
     update
         .order_system(update_hierarchy_drag_system)
@@ -53,90 +41,36 @@ pub fn register_feature(ctx: FeatureInitCtx) {
     update
         .order_system(update_hierarchy_entries_selection)
         .before_system(show_hierarchy_drop_indicator_system);
-    update
-        .order_system(update_hierarchy_drag_system)
-        .before_system(update_drag_ghost_system);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DropPosition {
+pub enum DropPosition {
     Before,
     After,
     Into,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DropTarget {
+pub enum HierarchyDropTarget {
     Entity(EntityId, DropPosition),
     EmptyArea,
-}
-
-#[derive(Clone, Debug)]
-enum DragSource {
-    Entity(EntityId),
-    Asset { asset_key: String, asset_type: AssetType },
-}
-
-#[derive(Resource, Default)]
-pub struct HierarchyDragResource {
-    candidate: Option<(DragSource, Vec2<f32>)>,
-    label: String,
-    is_dragging: bool,
-    drop: Option<DropTarget>,
-    ghost: Option<EntityId>,
 }
 
 pub fn update_hierarchy_drag_system(
     input: Res<InputResource>,
     press_res: Res<UiPressResource>,
     entry_q: WorldQuery<(&HierarchyWindowEntryComponent, &ButtonComponent, &GlobalRectComponent)>,
-    project_entry_q: WorldQuery<(&ProjectWindowEntryComponent, &ButtonComponent)>,
     empty_area_q: WorldQuery<EntityId, WithFilter<HierarchyWindowEmptyAreaComponent>>,
     child_q: WorldQuery<&ChildComponent>,
     opened_asset: Res<OpenedEntitiesAssetResource>,
-    open_project: Res<OpenProjectResource>,
     mut foldout_res: ResMut<FoldoutResource>,
     mut inspected_entity: ResMut<InspectedEntityResource>,
     mut selected_file: ResMut<SelectedFileResource>,
     mut simulated_world: ResMut<SimulatedWorldResource>,
     mut asset_edited_evt: EvtMut<AssetEditedEvent>,
-    mut drag: ResMut<HierarchyDragResource>,
+    mut drag: ResMut<DragResource>,
 ) {
-    let mouse = Vec2::from_array(input.mouse.position.map(|v| v as f32));
-
-    if let Some((entry_c, _, _)) = entry_q.iter().find(|(_, b, _)| b.was_clicked_this_frame) {
-        drag.candidate = Some((DragSource::Entity(entry_c.simulated_entity), mouse));
-        drag.label = simulated_world
-            .0
-            .as_ref()
-            .map(|w| entity_label(w.data.as_ref().entities(), entry_c.simulated_entity))
-            .unwrap_or_default();
-        drag.is_dragging = false;
-        drag.drop = None;
-    } else if let Some((entry_c, _)) = project_entry_q.iter().find(|(_, b)| b.was_clicked_this_frame) {
-        let asset = get_asset_key(&entry_c.path, &open_project).and_then(|asset_key| {
-            let asset_type = get_asset_type(simulated_world.0.as_ref()?.data.as_ref().resources(), &asset_key)?;
-            matches!(asset_type, AssetType::Prefab | AssetType::MultiPrefab).then_some((asset_key, asset_type))
-        });
-
-        drag.candidate = asset.map(|(asset_key, asset_type)| (DragSource::Asset { asset_key, asset_type }, mouse));
-        drag.label = Path::new(&entry_c.path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        drag.is_dragging = false;
-        drag.drop = None;
-    }
-
-    return_if_not!(Some((source, press_pos)) = drag.candidate.clone());
-
-    if !input.mouse.is_pressed(MouseButton::Left) {
-        let drop = drag.drop.filter(|_| drag.is_dragging);
-        drag.candidate = None;
-        drag.is_dragging = false;
-        drag.drop = None;
-
-        return_if_not!(Some(drop) = drop);
+    if let Some((source, DropTarget::Hierarchy(drop))) = drag.released.clone() {
         return_if_not!(Some(simulated_world) = &mut simulated_world.0);
         return_if_not!(Some(root_parent) = get_hierarchy_root_parent(simulated_world, &opened_asset));
 
@@ -150,7 +84,8 @@ pub fn update_hierarchy_drag_system(
                 return_if!(!apply_move_drop(sim_ent.as_mut(), root_parent, *dragged, drop));
                 *dragged
             }
-            DragSource::Asset { asset_key, asset_type } => {
+            DragSource::ProjectEntry { spawnable, .. } => {
+                return_if_not!(Some((asset_key, asset_type)) = spawnable);
                 return_if_not!(
                     Some(spawned) = apply_spawn_drop(
                         sim_res.as_ref(),
@@ -167,7 +102,7 @@ pub fn update_hierarchy_drag_system(
             }
         };
 
-        if let DropTarget::Entity(target, DropPosition::Into) = drop {
+        if let HierarchyDropTarget::Entity(target, DropPosition::Into) = drop {
             foldout_res.expand(FoldoutKey::HierarchyEntity {
                 asset_key: opened_asset.asset_key.clone(),
                 entity_id: sim_ent.as_ref().encode_entity_as_id(target),
@@ -180,13 +115,9 @@ pub fn update_hierarchy_drag_system(
         return;
     }
 
-    if !drag.is_dragging {
-        let delta = mouse - press_pos;
-        return_if!(delta.x * delta.x + delta.y * delta.y <= DRAG_THRESHOLD * DRAG_THRESHOLD);
-        drag.is_dragging = true;
-    }
+    return_if_not!(Some(source) = drag.dragged().cloned());
 
-    drag.drop = None;
+    let mouse = Vec2::from_array(input.mouse.position.map(|v| v as f32));
 
     return_if_not!(Some(simulated_world) = &simulated_world.0);
     return_if_not!(Some(root_parent) = get_hierarchy_root_parent(simulated_world, &opened_asset));
@@ -195,22 +126,17 @@ pub fn update_hierarchy_drag_system(
     let sim_ent = simulated_world.data.as_ref().entities();
     let drop = match drop {
         // root entities have no stored order, so a sibling drop next to a root only makes the entity a root
-        DropTarget::Entity(target, DropPosition::Before | DropPosition::After)
+        HierarchyDropTarget::Entity(target, DropPosition::Before | DropPosition::After)
             if target != root_parent && parent_of(sim_ent, target).is_none() =>
         {
-            DropTarget::EmptyArea
+            HierarchyDropTarget::EmptyArea
         }
         drop => drop,
     };
 
-    drag.drop = Some(drop).filter(|&drop| is_valid_drop(sim_ent, root_parent, &source, drop));
-}
-
-fn entity_label(sim_ent: EntitiesHolderRef, entity: EntityId) -> String {
-    sim_ent
-        .get_component::<NameComponent>(entity)
-        .map(|n| n.0.as_str().to_string())
-        .unwrap_or_else(|| format!("Entity {}", sim_ent.encode_entity_as_id(entity)))
+    if is_valid_drop(sim_ent, root_parent, &source, drop) {
+        drag.drop = Some(DropTarget::Hierarchy(drop));
+    }
 }
 
 fn hovered_drop_target(
@@ -219,7 +145,7 @@ fn hovered_drop_target(
     empty_area_q: &WorldQuery<EntityId, WithFilter<HierarchyWindowEmptyAreaComponent>>,
     child_q: &WorldQuery<&ChildComponent>,
     mouse: Vec2<f32>,
-) -> Option<DropTarget> {
+) -> Option<HierarchyDropTarget> {
     let mut ent = press_res.hovered_this_frame?;
 
     loop {
@@ -232,11 +158,11 @@ fn hovered_drop_target(
                 t if t > 1.0 - SIBLING_ZONE => DropPosition::After,
                 _ => DropPosition::Into,
             };
-            return Some(DropTarget::Entity(entry_c.simulated_entity, position));
+            return Some(HierarchyDropTarget::Entity(entry_c.simulated_entity, position));
         }
 
         if empty_area_q.get(ent).is_some() {
-            return Some(DropTarget::EmptyArea);
+            return Some(HierarchyDropTarget::EmptyArea);
         }
 
         ent = child_q.get(ent)?.parent();
@@ -265,21 +191,28 @@ fn is_self_or_descendant(sim_ent: EntitiesHolderRef, entity: EntityId, ancestor:
     false
 }
 
-fn is_valid_drop(sim_ent: EntitiesHolderRef, root_parent: EntityId, source: &DragSource, drop: DropTarget) -> bool {
-    if let DragSource::Entity(dragged) = *source {
-        if !sim_ent.contains_entity(dragged) || dragged == root_parent {
-            return false;
+fn is_valid_drop(sim_ent: EntitiesHolderRef, root_parent: EntityId, source: &DragSource, drop: HierarchyDropTarget) -> bool {
+    match *source {
+        DragSource::Entity(dragged) => {
+            if !sim_ent.contains_entity(dragged) || dragged == root_parent {
+                return false;
+            }
+            if let HierarchyDropTarget::Entity(target, _) = drop
+                && is_self_or_descendant(sim_ent, target, dragged)
+            {
+                return false;
+            }
         }
-        if let DropTarget::Entity(target, _) = drop
-            && is_self_or_descendant(sim_ent, target, dragged)
-        {
-            return false;
+        DragSource::ProjectEntry { ref spawnable, .. } => {
+            if spawnable.is_none() {
+                return false;
+            }
         }
     }
 
     match drop {
-        DropTarget::EmptyArea => true,
-        DropTarget::Entity(target, position) => {
+        HierarchyDropTarget::EmptyArea => true,
+        HierarchyDropTarget::Entity(target, position) => {
             sim_ent.contains_entity(target) && (target != root_parent || position == DropPosition::Into)
         }
     }
@@ -297,12 +230,12 @@ fn location(sim_ent: EntitiesHolderRef, entity: EntityId) -> (Option<EntityId>, 
 fn resolve_drop_location(
     sim_ent: EntitiesHolderRef,
     root_parent: EntityId,
-    drop: DropTarget,
+    drop: HierarchyDropTarget,
     moving: Option<EntityId>,
 ) -> (EntityId, usize) {
     match drop {
-        DropTarget::Entity(target, DropPosition::Into) => (target, usize::MAX),
-        DropTarget::Entity(target, position) => match parent_of(sim_ent, target) {
+        HierarchyDropTarget::Entity(target, DropPosition::Into) => (target, usize::MAX),
+        HierarchyDropTarget::Entity(target, position) => match parent_of(sim_ent, target) {
             Some(parent) => {
                 let siblings = sim_ent
                     .get_component::<ParentComponent>(parent)
@@ -316,12 +249,12 @@ fn resolve_drop_location(
             }
             None => (root_parent, usize::MAX),
         },
-        DropTarget::EmptyArea => (root_parent, usize::MAX),
+        HierarchyDropTarget::EmptyArea => (root_parent, usize::MAX),
     }
 }
 
 // returns whether the hierarchy changed
-fn apply_move_drop(mut sim_ent: EntitiesHolderMut, root_parent: EntityId, dragged: EntityId, drop: DropTarget) -> bool {
+fn apply_move_drop(mut sim_ent: EntitiesHolderMut, root_parent: EntityId, dragged: EntityId, drop: HierarchyDropTarget) -> bool {
     let (new_parent, index) = resolve_drop_location(sim_ent.as_ref(), root_parent, drop, Some(dragged));
 
     let before = location(sim_ent.as_ref(), dragged);
@@ -367,7 +300,7 @@ fn apply_spawn_drop(
     root_parent: EntityId,
     asset_key: &str,
     asset_type: AssetType,
-    drop: DropTarget,
+    drop: HierarchyDropTarget,
 ) -> Option<EntityId> {
     let entities = match asset_type {
         AssetType::Prefab => {
@@ -415,15 +348,15 @@ fn local_keeping_world_pose(parent: &GlobalTransform, global: &GlobalTransform) 
 }
 
 pub fn show_hierarchy_drop_indicator_system(
-    drag: Res<HierarchyDragResource>,
+    drag: Res<DragResource>,
     assets: Res<StandardAssetsResource>,
     mut ent: EntitiesHolderMut,
 ) {
-    return_if!(!drag.is_dragging);
-    return_if_not!(Some(drop) = drag.drop);
+    return_if!(drag.dragged().is_none());
+    return_if_not!(Some(DropTarget::Hierarchy(drop)) = drag.drop.clone());
 
     match drop {
-        DropTarget::Entity(target, position) => {
+        HierarchyDropTarget::Entity(target, position) => {
             let rows = ent
                 .query::<(EntityId, &HierarchyWindowEntryComponent)>()
                 .iter()
@@ -443,7 +376,7 @@ pub fn show_hierarchy_drop_indicator_system(
                 }
             }
         }
-        DropTarget::EmptyArea => {
+        HierarchyDropTarget::EmptyArea => {
             let containers = ent
                 .query::<&HierarchyWindowContentComponent>()
                 .iter()
@@ -491,95 +424,4 @@ fn spawn_indicator_line(mut ent: EntitiesHolderMut, assets: &StandardAssetsResou
         ),
     );
     set_parent(ent.as_mut(), ent_line, row);
-}
-
-pub fn update_drag_ghost_system(
-    input: Res<InputResource>,
-    assets: Res<StandardAssetsResource>,
-    fonts: Res<AssetStorageResource<Font>>,
-    mut drag: ResMut<HierarchyDragResource>,
-    mut ent: EntitiesHolderMut,
-) {
-    if !drag.is_dragging || drag.candidate.is_none() {
-        if let Some(ghost) = drag.ghost.take() {
-            destroy_entity_and_children(ent.as_mut(), ghost);
-        }
-        return;
-    }
-
-    let offset = Vec2::from_array(input.mouse.position.map(|v| v as f32)) + GHOST_OFFSET;
-
-    if let Some(ghost) = drag.ghost.filter(|&g| ent.contains_entity(g)) {
-        if let Some(rect_c) = ent.get_component_mut::<LocalRectComponent>(ghost) {
-            rect_c.offset = offset.map(UiVal::px);
-        }
-        return;
-    }
-
-    let text_width = fonts
-        .get(&assets.font)
-        .map_or(0.0, |font| font.measure(drag.label.as_str(), theme::FONT, 0.0));
-    let width = text_width + 2.0 * theme::PAD_X;
-
-    let ent_ghost = ent.create_entity();
-    let ent_text = ent.create_entity();
-
-    ent.set_components(
-        ent_ghost,
-        (
-            GlobalRectComponent::default(),
-            LocalRectComponent {
-                anchor: Vec2::new(0.0, 0.0),
-                pivot: Vec2::new(0.0, 0.0),
-                offset: offset.map(UiVal::px),
-                scale: Vec2::new(Some(UiVal::px(width)).into(), Some(UiVal::px(theme::CONTROL_H)).into()),
-                z: -9_500.0,
-                ..Default::default()
-            },
-            ParentComponent::default(),
-            BatchedMeshComponent::default(),
-            MaterialComponent {
-                material: assets.material_panel.clone(),
-            },
-            ImageComponent {
-                color: Vec4::new(
-                    PAL.surface_overlay.x,
-                    PAL.surface_overlay.y,
-                    PAL.surface_overlay.z,
-                    GHOST_ALPHA,
-                ),
-                is_y_inverted: true,
-                ..Default::default()
-            },
-        ),
-    );
-
-    ent.set_components(
-        ent_text,
-        (
-            GlobalRectComponent::default(),
-            LocalRectComponent {
-                parent_padding_min: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
-                parent_padding_max: Vec2::new(UiVal::px(theme::PAD_X), UiVal::px(0.0)),
-                ..Default::default()
-            },
-            BatchedMeshComponent::default(),
-            MaterialComponent {
-                material: assets.material_text.clone(),
-            },
-            TextComponent {
-                color: PAL.text_1,
-                font_size: UiVal::px(theme::FONT),
-                horizontal_align: HorizontalAlign::Left,
-                vertical_align: VerticalAlign::Middle,
-                horizontal_spacing: UiVal::px(0.0),
-                is_y_inverted: true,
-                text: drag.label.as_str().into(),
-                font: assets.font.clone(),
-            },
-        ),
-    );
-
-    set_parent(ent.as_mut(), ent_text, ent_ghost);
-    drag.ghost = Some(ent_ghost);
 }

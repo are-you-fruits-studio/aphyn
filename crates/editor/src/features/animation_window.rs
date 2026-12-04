@@ -3,7 +3,7 @@ use std::time::Instant;
 use aphyn::*;
 
 use crate::{
-    PROJECT_ASSETS_SUBPATH, SYSTEM_GROUP,
+    SYSTEM_GROUP,
     features::{
         clipboard::{CopiedAnimationKey, EditorClipboard, EditorClipboardResource},
         game_window::GameViewFocusResource,
@@ -25,7 +25,7 @@ use crate::{
                 serialization::save_asset_from_world_res,
             },
         },
-        project_window_selection::{copy_selected_file_hotkey_system, paste_files_hotkey_system},
+        project_window_selection::{copy_selected_file_hotkey_system, get_asset_path, paste_files_hotkey_system},
         transform_gizmo::transform_gizmo_interaction_system,
         ui_interaction::{ButtonComponent, HoverAreaComponent, UiPressResource, check_ui_interaction_system},
         world_preload::{SimulatedWorld, SimulatedWorldResource, SimulationMode, tick_simulated_world_system},
@@ -319,7 +319,7 @@ fn save_clip(world: &SimulatedWorld, root: EntityId, open_project: &OpenProjectR
         Some(serialized) = save_asset_from_world_res(world.data.as_ref().resources(), world.data.immutable_resources(), &key)
     );
 
-    let path = open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH + &key;
+    let path = get_asset_path(&key, open_project);
     let json_str = serde_json::to_string_pretty(&serialized.to_json()).unwrap();
 
     if let Err(err) = std::fs::write(&path, json_str.into_bytes()) {

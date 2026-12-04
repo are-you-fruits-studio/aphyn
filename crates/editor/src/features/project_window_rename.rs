@@ -1,11 +1,8 @@
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use crate::{
     features::{
-        foldout::FOLDOUT_WIDTH,
+        foldout::{FOLDOUT_WIDTH, FoldoutResource},
         generic_dropdown::select_generic_dropdown_system,
         input_field::{
             InputFieldComponent, InputFieldSelectionChangedEvent, SelectedInputFieldResource, apply_input_field_context_menu_system,
@@ -71,18 +68,18 @@ pub fn register_feature(ctx: FeatureInitCtx) {
 
 #[derive(Resource, Default)]
 pub struct ProjectEntryRenameResource {
-    pending: Option<OsString>,
+    pending: Option<ProjectPath>,
     active: Option<ActiveRename>,
 }
 
 impl ProjectEntryRenameResource {
-    pub fn request(&mut self, path: OsString) {
+    pub fn request(&mut self, path: ProjectPath) {
         self.pending = Some(path);
     }
 }
 
 struct ActiveRename {
-    path: OsString,
+    path: ProjectPath,
     name_text: EntityId,
     input_field: EntityId,
 }
@@ -97,7 +94,7 @@ pub fn start_project_entry_rename_system(
     return_if!(rename_res.active.is_some());
     return_if_not!(Some(path) = rename_res.pending.clone());
 
-    if !Path::new(&path).exists() {
+    if !path.as_path().exists() {
         rename_res.pending = None;
         return;
     }
@@ -123,7 +120,7 @@ pub fn start_project_entry_rename_system(
         return;
     };
 
-    let (stem, _) = split_entry_name(Path::new(&path));
+    let (stem, _) = split_entry_name(path.as_path());
 
     if let Some(text_c) = ent.get_component_mut::<TextComponent>(name_text) {
         text_c.text.clear();
@@ -161,6 +158,7 @@ pub fn finish_project_entry_rename_system(
     mut rename_res: ResMut<ProjectEntryRenameResource>,
     mut selected_input: ResMut<SelectedInputFieldResource>,
     mut selection_changed_evt: EvtMut<InputFieldSelectionChangedEvent>,
+    mut foldout_res: ResMut<FoldoutResource>,
     mut selected_file: ResMut<SelectedFileResource>,
     mut inspected_asset: ResMut<InspectedAssetResource>,
     mut opened_asset: ResMut<OpenedEntitiesAssetResource>,
@@ -178,7 +176,7 @@ pub fn finish_project_entry_rename_system(
     return_if!(!is_cancelled && !is_committed);
 
     let active = rename_res.active.take().unwrap();
-    let old_path = PathBuf::from(&active.path);
+    let old_path = active.path;
 
     let typed_stem = (!is_cancelled)
         .then(|| get_input_field_text(ent.as_ref(), active.input_field))
@@ -191,6 +189,7 @@ pub fn finish_project_entry_rename_system(
             &old_path,
             Some(new_path),
             &open_project,
+            &mut foldout_res,
             &mut selected_file,
             &mut inspected_asset,
             &mut opened_asset,
@@ -208,11 +207,7 @@ pub fn finish_project_entry_rename_system(
 
     let shown_path = new_path.unwrap_or(old_path);
     if let Some(text_c) = ent.get_component_mut::<TextComponent>(active.name_text) {
-        text_c.text = shown_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .into();
+        text_c.text = shown_path.file_name().unwrap_or_default().into();
     }
 }
 
@@ -269,9 +264,9 @@ fn join_file_name(stem: &str, extension: Option<&str>) -> String {
     }
 }
 
-fn rename_project_entry(old_path: &Path, new_stem: &str) -> Option<PathBuf> {
-    let old_name = old_path.file_name()?.to_str()?;
-    let (_, extension) = split_entry_name(old_path);
+fn rename_project_entry(old_path: &ProjectPath, new_stem: &str) -> Option<ProjectPath> {
+    let old_name = old_path.file_name()?;
+    let (_, extension) = split_entry_name(old_path.as_path());
     let new_name = join_file_name(new_stem, extension.as_deref());
 
     if new_name == old_name {
@@ -283,8 +278,8 @@ fn rename_project_entry(old_path: &Path, new_stem: &str) -> Option<PathBuf> {
         return None;
     }
 
-    let Some(dir) = get_entry_dir(old_path) else {
-        eprintln!("failed to rename {:?}. non-utf8 path", old_path);
+    let Some(dir) = old_path.parent() else {
+        eprintln!("failed to rename {:?}. it has no parent folder", old_path);
         return None;
     };
 
@@ -303,19 +298,12 @@ fn rename_project_entry(old_path: &Path, new_stem: &str) -> Option<PathBuf> {
     Some(new_path)
 }
 
-// keeps the separators of the scanned path, so a joined sibling compares equal to the rescanned entry path
-pub fn get_entry_dir(path: &Path) -> Option<PathBuf> {
-    let path_str = path.to_str()?;
-    let name = path.file_name()?.to_str()?;
-    Some(PathBuf::from(path_str.strip_suffix(name)?))
-}
-
-pub fn get_non_clashing_path(dir: &Path, stem: &str, extension: Option<&str>) -> PathBuf {
-    let mut path = dir.join(join_file_name(stem, extension));
+pub fn get_non_clashing_path(dir: &ProjectPath, stem: &str, extension: Option<&str>) -> ProjectPath {
+    let mut path = dir.join(&join_file_name(stem, extension));
     let mut idx = 1;
 
-    while path.symlink_metadata().is_ok() {
-        path = dir.join(join_file_name(&format!("{stem} ({idx})"), extension));
+    while path.as_path().symlink_metadata().is_ok() {
+        path = dir.join(&join_file_name(&format!("{stem} ({idx})"), extension));
         idx += 1;
     }
 

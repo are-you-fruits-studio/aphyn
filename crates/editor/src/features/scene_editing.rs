@@ -1,7 +1,5 @@
-use std::ffi::OsString;
-
 use crate::{
-    PROJECT_ASSETS_SUBPATH, SYSTEM_GROUP,
+    SYSTEM_GROUP,
     features::{
         asset_serialization::get_asset_type,
         inspector_window::{
@@ -10,6 +8,7 @@ use crate::{
             utils::reflection::{EditorValue, entity_ids_of},
         },
         project_reload::ProjectReloadResource,
+        project_window_selection::get_asset_path,
         world_preload::{SimulatedWorld, SimulatedWorldResource, preload_assets_into_simulated_world_system},
     },
     *,
@@ -101,7 +100,7 @@ fn open_bootstrap_scene_on_startup_system(
         return;
     }
 
-    let path = OsString::from(open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH + &key);
+    let path = get_asset_path(&key, &open_project);
     open_entities_asset(world, &mut opened_asset, &mut inspected_entity, &key, &path);
 }
 
@@ -319,24 +318,32 @@ pub fn add_inspected_scene_resource(world: &mut SimulatedWorld, id: AnyTypeId) -
         return false;
     }
 
-    let imm = world.data.immutable_resources();
-    let Some(name) = resource_name_of_id(imm, id) else {
-        return false;
-    };
-    let Some(registry) = imm.get::<ReflectionRegistryResource>() else {
-        return false;
-    };
-    let Some(value) = reflect_default(registry, id) else {
+    let Some(value) = world
+        .data
+        .immutable_resources()
+        .get::<ReflectionRegistryResource>()
+        .and_then(|registry| reflect_default(registry, id))
+    else {
         return false;
     };
 
-    world
-        .scene
-        .inspected
-        .as_mut()
-        .unwrap()
-        .resources
-        .push((id, name, EditorValue(value)));
+    set_inspected_scene_resource(world, value)
+}
+
+// replaces the scene's copy of the value's type, or adds one
+pub fn set_inspected_scene_resource(world: &mut SimulatedWorld, value: AnyBox) -> bool {
+    let id = value.type_id();
+    let Some(name) = resource_name_of_id(world.data.immutable_resources(), id) else {
+        return false;
+    };
+    let Some(inspected) = &mut world.scene.inspected else {
+        return false;
+    };
+
+    match inspected.resources.iter_mut().find(|(r, ..)| *r == id) {
+        Some((_, _, copy)) => *copy = EditorValue(value),
+        None => inspected.resources.push((id, name, EditorValue(value))),
+    }
 
     write_inspected_scene_resource(world, id)
 }

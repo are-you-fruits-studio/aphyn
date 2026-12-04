@@ -137,9 +137,14 @@ pub fn preload_assets_into_simulated_world_system(
         return;
     }
 
-    let lib = load_scripts_library(&open_project.dir_path);
-    let (data, behavior, render, threading) =
-        build_simulated_world(&open_project.dir_path, &render_api, lib.0.as_ref(), SimulationMode::Edit, "");
+    let lib = load_scripts_library(open_project.dir_path.as_str());
+    let (data, behavior, render, threading) = build_simulated_world(
+        open_project.dir_path.as_str(),
+        &render_api,
+        lib.0.as_ref(),
+        SimulationMode::Edit,
+        "",
+    );
 
     simulated_world.0 = Some(SimulatedWorld::new(
         data,

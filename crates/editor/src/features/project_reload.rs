@@ -176,7 +176,7 @@ fn track_window_focus_system(
     open_project: Res<OpenProjectResource>,
     mut project_reload: ResMut<ProjectReloadResource>,
 ) {
-    let assets_dir = PathBuf::from(open_project.dir_path.clone() + PROJECT_ASSETS_SUBPATH);
+    let assets_dir = PathBuf::from(open_project.dir_path.as_str().to_string() + PROJECT_ASSETS_SUBPATH);
 
     if project_reload.assets_watcher.as_ref().is_none_or(|w| w.path != assets_dir) {
         project_reload.assets_watcher = Some(AssetsWatcher::new(assets_dir));
@@ -205,7 +205,7 @@ fn start_scripts_build_system(
     project_reload.is_build_requested = false;
     project_reload.build_task = Some(background_tasks.start("Compiling game scripts"));
 
-    let project_dir = open_project.dir_path.clone();
+    let project_dir = open_project.dir_path.as_str().to_string();
 
     println!("scripts: building");
 
@@ -238,7 +238,7 @@ fn finish_scripts_build_system(
 
     return_if_not!(Some(world) = &simulated_world.0);
 
-    let lib_stamp = app_building::file_stamp(app_building::path_scripts_lib_src(&open_project.dir_path));
+    let lib_stamp = app_building::file_stamp(app_building::path_scripts_lib_src(open_project.dir_path.as_str()));
 
     if lib_stamp != world.library_stamp {
         project_reload.is_scripts_reload_pending = true;
@@ -270,7 +270,7 @@ fn apply_project_reload_system(
     rebuild_simulated_world(
         &mut simulated_world,
         &mut inspected_entity,
-        &open_project.dir_path,
+        open_project.dir_path.as_str(),
         &render_api,
         SimulationMode::Edit,
         "",

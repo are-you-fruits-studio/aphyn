@@ -72,6 +72,9 @@ Run these with the fixture project (copy `.github/scripts/editor-smoke/project/`
 - [ ] Folders expand and collapse with the arrow; double-clicking a scene opens it and marks it `open`.
 - [ ] The ECS Hierarchy shows the opened asset in its source row and entity ids on the right; foldout arrows expand children.
 - [ ] Context menus open on right click and close on an outside click.
+- [ ] Dragging a Project entry onto a folder, a file (its folder) or the empty area (assets root) moves it there, with the destination folder highlighted before the drop; a name clash gets a ` (1)` suffix. A moved folder keeps its expanded subfolders, and moving the opened scene keeps it open.
+- [ ] Dropping a folder into itself, a child of it, or its current folder does nothing; in play mode Project drops do nothing.
+- [ ] Dragging a prefab from the Project window into the ECS Hierarchy still spawns it; dragging hierarchy entities still reparents them.
 
 ### Inspector
 
@@ -84,13 +87,14 @@ Run these with the fixture project (copy `.github/scripts/editor-smoke/project/`
 
 - [ ] With a scene opened, the window shows the scene in its source row and lists the scene's resources; with a prefab or nothing opened it is empty.
 - [ ] Editing a resource value saves it to the scene asset and applies it to the edit world.
-- [ ] `+ Add resource…` adds a resource to the scene; right-clicking a resource header offers `Remove resource`.
+- [ ] `+ Add resource…` adds a resource to the scene; right-clicking a resource header offers `Copy resource` and `Remove resource`.
+- [ ] After `Copy resource`, the same header offers `Paste resource values` (restores the copied values and saves the scene); once the resource is removed, another header offers `Paste resource as new`, which adds it back.
 - [ ] Selecting a scene file in the Project window shows only its header in the inspector, no resources.
 
 ### Play mode
 
 - [ ] Play switches to the Game view, tints the top bar and shows the inspector and ECS Resources banners about unsaved edits.
-- [ ] The ECS Resources window lists every resource of the running game; editing a value (e.g. `TimeResource` time scale) changes the game, and adding or removing a resource works.
+- [ ] The ECS Resources window lists every resource of the running game; editing a value (e.g. `TimeResource` time scale) changes the game, and adding, removing, copying and pasting a resource works. A resource copied during play can be pasted into the scene after Stop.
 - [ ] Stop returns to edit mode with the same entity selected and no duplicated components. Repeat after opening another scene.
 
 ### Animation

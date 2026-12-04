@@ -79,7 +79,7 @@ impl ProjectSettingsEditorResource {
 }
 
 fn load_project_settings_system(open_project: Res<OpenProjectResource>, mut settings_res: ResMut<ProjectSettingsEditorResource>) {
-    let path = PathBuf::from(&open_project.dir_path).join(PROJECT_SETTINGS_FILE_NAME);
+    let path = open_project.dir_path.as_path().join(PROJECT_SETTINGS_FILE_NAME);
 
     settings_res.settings = load_project_settings_file(&path);
     settings_res.path = Some(path);

@@ -12,7 +12,7 @@ use crate::{
     features::{
         foldout::{FoldoutKey, FoldoutResource, spawn_foldout_arrow},
         inspector_window::{data::OpenedEntitiesAssetResource, utils::entries::spawn_hierarchy_entry},
-        project_window_selection::get_potential_asset_key,
+        project_window_selection::{get_assets_dir_path, get_potential_asset_key},
     },
     prefabs::WindowComponent,
     theme::{self, PAL},
@@ -43,7 +43,7 @@ pub fn register_feature(ctx: FeatureInitCtx) {
 
 #[derive(Component)]
 struct ProjectOpenLabelComponent {
-    path: std::ffi::OsString,
+    path: ProjectPath,
 }
 
 fn update_project_open_labels_system(mut world: WorldDataMut) {
@@ -126,16 +126,16 @@ pub fn update_project_window_content_system(mut world: WorldDataMut) {
         .iter()
         .collect::<Vec<_>>();
 
-    let current_dir = PathBuf::from(open_project.dir_path.clone() + PROJECT_ASSETS_SUBPATH);
+    let current_dir = get_assets_dir_path(&open_project);
 
     let foldout_res = std::mem::take(res.get_mut::<FoldoutResource>().unwrap());
 
     let cache = res.get_mut::<ProjectWindowCache>().unwrap();
 
     let is_dirty = match &cache.watcher {
-        Some(watcher) if watcher.path == current_dir => watcher.take_dirty(),
+        Some(watcher) if watcher.path == current_dir.as_path() => watcher.take_dirty(),
         _ => {
-            cache.watcher = Some(ProjectDirWatcher::new(current_dir.clone()));
+            cache.watcher = Some(ProjectDirWatcher::new(current_dir.as_path().to_path_buf()));
             true
         }
     };

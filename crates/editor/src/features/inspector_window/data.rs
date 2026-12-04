@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-
 use crate::{
     features::inspector_window::utils::reflection::{EditorValue, InspectorValue},
     *,
@@ -7,21 +5,21 @@ use crate::{
 
 #[derive(Resource, Clone)]
 pub struct OpenProjectResource {
-    pub dir_path: String,
+    pub dir_path: ProjectPath,
 }
 
 // `edited` is the reflected copy the inspector edits; the asset is rebuilt from it after every edit
 #[derive(Resource, Default)]
 pub struct InspectedAssetResource {
     pub asset_key: String,
-    pub path: OsString,
+    pub path: ProjectPath,
     pub edited: Option<EditorValue>,
 }
 
 #[derive(Resource, Default)]
 pub struct OpenedEntitiesAssetResource {
     pub asset_key: String,
-    pub path: OsString,
+    pub path: ProjectPath,
     pub asset_type: Option<AssetType>,
     pub prefab_root: EntityId,
     // set while the Animation window previews, so animated values aren't recorded into the asset
@@ -67,6 +65,9 @@ pub enum ComponentContextAction {
     PasteValues,
     PasteAsNew,
     Remove,
+    CopyResource,
+    PasteResourceValues,
+    PasteResourceAsNew,
     RemoveResource,
 }
 
@@ -77,6 +78,9 @@ impl ComponentContextAction {
             Self::PasteValues => "Paste component values",
             Self::PasteAsNew => "Paste component as new",
             Self::Remove => "Remove component",
+            Self::CopyResource => "Copy resource",
+            Self::PasteResourceValues => "Paste resource values",
+            Self::PasteResourceAsNew => "Paste resource as new",
             Self::RemoveResource => "Remove resource",
         }
     }

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use crate::{features::inspector_window::utils::reflection::EditorValue, *};
 
 pub fn register_feature(ctx: FeatureInitCtx) {
@@ -13,9 +11,9 @@ pub struct EditorClipboardResource(pub Option<EditorClipboard>);
 
 // component and field values are reflected clones; pasting clones them again
 pub enum EditorClipboard {
-    Files(Vec<PathBuf>),
+    Files(Vec<ProjectPath>),
     Entities(SerializedEntities),
-    // the component type is the value's; it is resolved against the current simulated world when pasting
+    // a copied component or resource, pasteable as either; its type is resolved against the current simulated world when pasting
     Component(EditorValue),
     Value(EditorValue),
     AnimationKeys(Vec<CopiedAnimationKey>),
@@ -41,7 +39,7 @@ impl EditorClipboardResource {
         }
     }
 
-    pub fn files(&self) -> Option<&[PathBuf]> {
+    pub fn files(&self) -> Option<&[ProjectPath]> {
         match &self.0 {
             Some(EditorClipboard::Files(paths)) => Some(paths),
             _ => None,

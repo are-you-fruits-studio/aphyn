@@ -122,7 +122,9 @@ fn run_editor_app(project_path: &str) {
     features::inspector_window::register_feature(ctx.feature_ctx());
     features::resources_window::register_feature(ctx.feature_ctx());
     features::scene_editing::register_feature(ctx.feature_ctx());
+    features::editor_drag::register_feature(ctx.feature_ctx());
     features::hierarchy_drag::register_feature(ctx.feature_ctx());
+    features::project_window_drag::register_feature(ctx.feature_ctx());
     features::input_field::register_feature(ctx.feature_ctx());
     features::number_drag::register_feature(ctx.feature_ctx());
     features::dropdown::register_feature(ctx.feature_ctx());
@@ -143,7 +145,7 @@ fn run_editor_app(project_path: &str) {
     features::foldout::register_feature(ctx.feature_ctx());
 
     ctx.data.resources_mut().insert(OpenProjectResource {
-        dir_path: project_path.to_string(),
+        dir_path: ProjectPath::from(project_path),
     });
 
     {

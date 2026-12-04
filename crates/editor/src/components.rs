@@ -1,8 +1,9 @@
-use std::ffi::OsString;
-
 use aphyn::*;
 
-use crate::features::inspector_window::utils::reflection::{InspectorContainerKind, InspectorLeafKind};
+use crate::{
+    features::inspector_window::utils::reflection::{InspectorContainerKind, InspectorLeafKind},
+    utils::ProjectPath,
+};
 
 #[derive(Component, Default, Debug)]
 pub struct ProjectWindowComponent {
@@ -14,7 +15,7 @@ pub struct ProjectWindowEmptyAreaComponent;
 
 #[derive(Component, Debug, Clone)]
 pub struct ProjectWindowEntryComponent {
-    pub path: OsString,
+    pub path: ProjectPath,
 }
 
 #[derive(Component, Default, Debug)]

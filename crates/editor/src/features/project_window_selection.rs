@@ -1,11 +1,9 @@
-use std::{
-    ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use crate::{
     features::{
         clipboard::{EditorClipboard, EditorClipboardResource},
+        foldout::FoldoutResource,
         game_window::GameViewFocusResource,
         generic_dropdown::{GenericDropdownResource, select_generic_dropdown_system},
         input_field::{
@@ -19,7 +17,7 @@ use crate::{
         project_reload::ProjectReloadResource,
         project_window_create::ProjectEntryCreateMenuResource,
         project_window_rename::{
-            ProjectEntryRenameResource, get_entry_dir, get_non_clashing_path, split_entry_name, start_project_entry_rename_system,
+            ProjectEntryRenameResource, get_non_clashing_path, split_entry_name, start_project_entry_rename_system,
         },
         world_preload::SimulatedWorldResource,
     },
@@ -85,7 +83,7 @@ pub fn register_feature(ctx: FeatureInitCtx) {
 
 #[derive(Resource, Clone, Default)]
 pub struct SelectedFileResource {
-    pub path: OsString,
+    pub path: ProjectPath,
     pub potential_asset_key: String,
 }
 
@@ -115,14 +113,16 @@ pub fn select_file_system(
     }
 }
 
-pub fn get_asset_key(path: &OsStr, open_project: &OpenProjectResource) -> Option<String> {
-    let assets_dir_path = open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH;
-    let key = path.to_str()?.strip_prefix(&assets_dir_path)?;
-    Some(key.replace("\\", "/"))
+pub fn get_asset_key(path: &ProjectPath, open_project: &OpenProjectResource) -> Option<String> {
+    path.strip_prefix(&get_assets_dir_path(open_project)).map(str::to_string)
 }
 
-pub fn get_potential_asset_key(path: &OsStr, open_project: &OpenProjectResource) -> String {
-    get_asset_key(path, open_project).unwrap_or_else(|| path.to_str().unwrap_or("").to_string())
+pub fn get_potential_asset_key(path: &ProjectPath, open_project: &OpenProjectResource) -> String {
+    get_asset_key(path, open_project).unwrap_or_else(|| path.as_str().to_string())
+}
+
+pub fn get_asset_path(asset_key: &str, open_project: &OpenProjectResource) -> ProjectPath {
+    get_assets_dir_path(open_project).join(asset_key)
 }
 
 #[derive(Clone, Copy)]
@@ -153,7 +153,7 @@ impl ProjectEntryContextAction {
 #[derive(Resource, Default)]
 pub struct ProjectEntryContextMenuResource {
     request_id: u64,
-    path: OsString,
+    path: ProjectPath,
     position: Vec2<f32>,
     actions: Vec<ProjectEntryContextAction>,
 }
@@ -238,6 +238,7 @@ pub fn apply_project_entry_context_menu_system(
     open_project: Res<OpenProjectResource>,
     mut context_menu_res: ResMut<ProjectEntryContextMenuResource>,
     mut create_menu_res: ResMut<ProjectEntryCreateMenuResource>,
+    mut foldout_res: ResMut<FoldoutResource>,
     mut selected_file: ResMut<SelectedFileResource>,
     mut inspected_asset: ResMut<InspectedAssetResource>,
     mut opened_asset: ResMut<OpenedEntitiesAssetResource>,
@@ -255,28 +256,19 @@ pub fn apply_project_entry_context_menu_system(
     };
 
     match context_menu.actions[idx as usize] {
-        ProjectEntryContextAction::Create => {
-            let path = Path::new(&context_menu.path);
-            let dir = if path.is_dir() {
-                Some(path.to_path_buf())
-            } else {
-                get_entry_dir(path)
-            };
-
-            match dir {
-                Some(dir) => create_menu_res.request(&mut generic_dropdown_res, dir, context_menu.position),
-                None => eprintln!("failed to create next to {:?}. non-utf8 path", path),
-            }
-        }
-        ProjectEntryContextAction::ShowInExplorer => reveal_in_file_explorer(Path::new(&context_menu.path)),
+        ProjectEntryContextAction::Create => match get_paste_dir(&context_menu.path) {
+            Some(dir) => create_menu_res.request(&mut generic_dropdown_res, dir, context_menu.position),
+            None => eprintln!("failed to create next to {:?}", context_menu.path),
+        },
+        ProjectEntryContextAction::ShowInExplorer => reveal_in_file_explorer(context_menu.path.as_path()),
         ProjectEntryContextAction::CopyAssetKey => {
             if let Some(key) = get_asset_key(&context_menu.path, &open_project) {
                 copy_to_clipboard(&key);
             }
         }
-        ProjectEntryContextAction::Copy => clipboard.0 = Some(EditorClipboard::Files(vec![PathBuf::from(&context_menu.path)])),
+        ProjectEntryContextAction::Copy => clipboard.0 = Some(EditorClipboard::Files(vec![context_menu.path.clone()])),
         ProjectEntryContextAction::Paste => {
-            return_if_not!(Some(dest_dir) = get_paste_dir(Path::new(&context_menu.path)));
+            return_if_not!(Some(dest_dir) = get_paste_dir(&context_menu.path));
             paste_clipboard_files(
                 &clipboard,
                 &dest_dir,
@@ -288,8 +280,9 @@ pub fn apply_project_entry_context_menu_system(
         }
         ProjectEntryContextAction::Rename => rename_res.request(context_menu.path.clone()),
         ProjectEntryContextAction::Delete => delete_project_entry(
-            Path::new(&context_menu.path),
+            &context_menu.path,
             &open_project,
+            &mut foldout_res,
             &mut selected_file,
             &mut inspected_asset,
             &mut opened_asset,
@@ -300,7 +293,11 @@ pub fn apply_project_entry_context_menu_system(
 }
 
 // the same entries the context menu offers Rename and Delete for
-fn is_modifiable_project_entry(path: &OsStr, open_project: &OpenProjectResource, simulated_world: &SimulatedWorldResource) -> bool {
+fn is_modifiable_project_entry(
+    path: &ProjectPath,
+    open_project: &OpenProjectResource,
+    simulated_world: &SimulatedWorldResource,
+) -> bool {
     get_asset_key(path, open_project).is_some_and(|key| !key.is_empty()) && !simulated_world.is_playing()
 }
 
@@ -309,6 +306,7 @@ pub fn delete_selected_file_hotkey_system(
     selected_input: Res<SelectedInputFieldResource>,
     game_focus: Res<GameViewFocusResource>,
     open_project: Res<OpenProjectResource>,
+    mut foldout_res: ResMut<FoldoutResource>,
     mut selected_file: ResMut<SelectedFileResource>,
     mut inspected_asset: ResMut<InspectedAssetResource>,
     mut opened_asset: ResMut<OpenedEntitiesAssetResource>,
@@ -321,10 +319,11 @@ pub fn delete_selected_file_hotkey_system(
         return;
     }
 
-    let path = PathBuf::from(&selected_file.path);
+    let path = selected_file.path.clone();
     delete_project_entry(
         &path,
         &open_project,
+        &mut foldout_res,
         &mut selected_file,
         &mut inspected_asset,
         &mut opened_asset,
@@ -369,7 +368,7 @@ pub fn copy_selected_file_hotkey_system(
     ));
     return_if!(!get_asset_key(&selected_file.path, &open_project).is_some_and(|key| !key.is_empty()));
 
-    clipboard.0 = Some(EditorClipboard::Files(vec![PathBuf::from(&selected_file.path)]));
+    clipboard.0 = Some(EditorClipboard::Files(vec![selected_file.path.clone()]));
 }
 
 pub fn paste_files_hotkey_system(
@@ -395,9 +394,9 @@ pub fn paste_files_hotkey_system(
     return_if!(clipboard.files().is_none() || simulated_world.is_playing());
 
     let dest_dir = if get_asset_key(&selected_file.path, &open_project).is_some() {
-        get_paste_dir(Path::new(&selected_file.path))
+        get_paste_dir(&selected_file.path)
     } else if selected_file.path.is_empty() && inspected_entity.selected_entity == EntityId::EMPTY {
-        Some(PathBuf::from(get_assets_dir_path(&open_project)))
+        Some(get_assets_dir_path(&open_project))
     } else {
         None
     };
@@ -413,21 +412,21 @@ pub fn paste_files_hotkey_system(
     );
 }
 
-fn get_assets_dir_path(open_project: &OpenProjectResource) -> OsString {
-    OsString::from(open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH)
+pub fn get_assets_dir_path(open_project: &OpenProjectResource) -> ProjectPath {
+    open_project.dir_path.join(PROJECT_ASSETS_SUBPATH.trim_matches('/'))
 }
 
 // a folder receives the pasted entries, a file gets them pasted next to it
-fn get_paste_dir(path: &Path) -> Option<PathBuf> {
-    match path.is_dir() {
-        true => Some(path.to_path_buf()),
-        false => get_entry_dir(path),
+pub fn get_paste_dir(path: &ProjectPath) -> Option<ProjectPath> {
+    match path.as_path().is_dir() {
+        true => Some(path.clone()),
+        false => path.parent(),
     }
 }
 
 fn paste_clipboard_files(
     clipboard: &EditorClipboardResource,
-    dest_dir: &Path,
+    dest_dir: &ProjectPath,
     open_project: &OpenProjectResource,
     selected_file: &mut SelectedFileResource,
     select_evt: &mut EvtMut<FileSelectedEvent>,
@@ -445,21 +444,20 @@ fn paste_clipboard_files(
 
     return_if_not!(Some(last_pasted) = last_pasted);
 
-    let path = last_pasted.into_os_string();
-    selected_file.potential_asset_key = get_potential_asset_key(&path, open_project);
-    selected_file.path = path;
+    selected_file.potential_asset_key = get_potential_asset_key(&last_pasted, open_project);
+    selected_file.path = last_pasted;
     select_evt.push(FileSelectedEvent);
 
     project_reload.request_assets_reload();
 }
 
-fn paste_project_entry(source: &Path, dest_dir: &Path) -> Option<PathBuf> {
-    if !source.exists() {
+fn paste_project_entry(source: &ProjectPath, dest_dir: &ProjectPath) -> Option<ProjectPath> {
+    if !source.as_path().exists() {
         eprintln!("failed to paste {:?}. it no longer exists", source);
         return None;
     }
 
-    if source.is_dir() && dest_dir.starts_with(source) {
+    if source.as_path().is_dir() && dest_dir.starts_with(source) {
         eprintln!(
             "failed to paste {:?} into {:?}. a folder cannot be pasted into itself",
             source, dest_dir
@@ -467,11 +465,11 @@ fn paste_project_entry(source: &Path, dest_dir: &Path) -> Option<PathBuf> {
         return None;
     }
 
-    let (stem, extension) = split_entry_name(source);
+    let (stem, extension) = split_entry_name(source.as_path());
     let dest = get_non_clashing_path(dest_dir, &stem, extension.as_deref());
 
-    let result = match source.is_dir() {
-        true => copy_dir_recursively(source, &dest),
+    let result = match source.as_path().is_dir() {
+        true => copy_dir_recursively(source.as_path(), dest.as_path()),
         false => std::fs::copy(source, &dest).map(|_| ()),
     };
 
@@ -479,7 +477,7 @@ fn paste_project_entry(source: &Path, dest_dir: &Path) -> Option<PathBuf> {
         eprintln!("failed to paste {:?} to {:?}. {}", source, dest, err);
     }
 
-    dest.exists().then_some(dest)
+    dest.as_path().exists().then_some(dest)
 }
 
 fn copy_dir_recursively(source: &Path, dest: &Path) -> std::io::Result<()> {
@@ -499,15 +497,16 @@ fn copy_dir_recursively(source: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 fn delete_project_entry(
-    path: &Path,
+    path: &ProjectPath,
     open_project: &OpenProjectResource,
+    foldout_res: &mut FoldoutResource,
     selected_file: &mut SelectedFileResource,
     inspected_asset: &mut InspectedAssetResource,
     opened_asset: &mut OpenedEntitiesAssetResource,
     inspected_entity: &mut InspectedEntityResource,
     simulated_world: &mut SimulatedWorldResource,
 ) {
-    let result = if path.is_dir() {
+    let result = if path.as_path().is_dir() {
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)
@@ -516,11 +515,12 @@ fn delete_project_entry(
         eprintln!("failed to delete {:?}. {}", path, err);
     }
 
-    if !path.exists() {
+    if !path.as_path().exists() {
         apply_project_path_change(
             path,
             None,
             open_project,
+            foldout_res,
             selected_file,
             inspected_asset,
             opened_asset,
@@ -533,31 +533,38 @@ fn delete_project_entry(
 enum PathChange {
     Unaffected,
     Removed,
-    Moved(OsString),
+    Moved(ProjectPath),
 }
 
-fn get_path_change(path: &OsStr, old_path: &Path, new_path: Option<&Path>) -> PathChange {
-    let Ok(rest) = Path::new(path).strip_prefix(old_path) else {
+fn get_path_change(path: &ProjectPath, old_path: &ProjectPath, new_path: Option<&ProjectPath>) -> PathChange {
+    let Some(rest) = path.strip_prefix(old_path) else {
         return PathChange::Unaffected;
     };
 
     match new_path {
         None => PathChange::Removed,
-        Some(new_path) if rest.as_os_str().is_empty() => PathChange::Moved(new_path.into()),
-        Some(new_path) => PathChange::Moved(new_path.join(rest).into()),
+        Some(new_path) => PathChange::Moved(new_path.join(rest)),
     }
 }
 
 pub fn apply_project_path_change(
-    old_path: &Path,
-    new_path: Option<&Path>,
+    old_path: &ProjectPath,
+    new_path: Option<&ProjectPath>,
     open_project: &OpenProjectResource,
+    foldout_res: &mut FoldoutResource,
     selected_file: &mut SelectedFileResource,
     inspected_asset: &mut InspectedAssetResource,
     opened_asset: &mut OpenedEntitiesAssetResource,
     inspected_entity: &mut InspectedEntityResource,
     simulated_world: &mut SimulatedWorldResource,
 ) {
+    let old_key = get_asset_key(old_path, open_project);
+    let new_key = new_path.and_then(|p| get_asset_key(p, open_project));
+
+    if let Some(old_key) = &old_key {
+        foldout_res.rekey_project_entries(old_key, new_key.as_deref());
+    }
+
     match get_path_change(&selected_file.path, old_path, new_path) {
         PathChange::Unaffected => {}
         PathChange::Removed => *selected_file = SelectedFileResource::default(),
@@ -607,8 +614,7 @@ pub fn apply_project_path_change(
         }
     }
 
-    return_if_not!(Some(old_key) = get_asset_key(old_path.as_os_str(), open_project));
-    let new_key = new_path.and_then(|p| get_asset_key(p.as_os_str(), open_project));
+    return_if_not!(Some(old_key) = old_key);
     let new_key = new_key.as_deref();
 
     rekey_registered_assets::<StandardTexture>(res.as_mut(), &old_key, new_key);

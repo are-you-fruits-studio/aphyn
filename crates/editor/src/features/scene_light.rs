@@ -181,9 +181,7 @@ fn load_settings(path: &PathBuf) -> Option<SceneLightSettings> {
 }
 
 fn load_scene_light_settings_system(open_project: Res<OpenProjectResource>, mut light_res: ResMut<SceneLightResource>) {
-    let path = PathBuf::from(&open_project.dir_path)
-        .join(SETTINGS_DIR)
-        .join(SETTINGS_FILE_NAME);
+    let path = open_project.dir_path.as_path().join(SETTINGS_DIR).join(SETTINGS_FILE_NAME);
 
     light_res.settings = load_settings(&path).unwrap_or_default();
     light_res.settings_path = Some(path);

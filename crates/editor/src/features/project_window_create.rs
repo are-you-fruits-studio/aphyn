@@ -1,5 +1,3 @@
-use std::path::{Path, PathBuf};
-
 use crate::{
     features::{
         asset_serialization::get_asset_type,
@@ -149,11 +147,11 @@ impl ProjectEntryCreateKind {
 #[derive(Resource, Default)]
 pub struct ProjectEntryCreateMenuResource {
     request_id: u64,
-    dir: PathBuf,
+    dir: ProjectPath,
 }
 
 impl ProjectEntryCreateMenuResource {
-    pub fn request(&mut self, generic_dropdown: &mut GenericDropdownResource, dir: PathBuf, position: Vec2<f32>) {
+    pub fn request(&mut self, generic_dropdown: &mut GenericDropdownResource, dir: ProjectPath, position: Vec2<f32>) {
         let labels = ProjectEntryCreateKind::ALL
             .iter()
             .map(|k| FfiString::from(k.label()))
@@ -188,8 +186,6 @@ pub fn apply_project_entry_create_menu_system(
     };
     return_if_not!(Some(path) = path);
 
-    let path = path.into_os_string();
-
     selected_file.potential_asset_key = get_potential_asset_key(&path, &open_project);
     selected_file.path = path.clone();
     select_evt.push(FileSelectedEvent);
@@ -197,7 +193,7 @@ pub fn apply_project_entry_create_menu_system(
     rename_res.request(path);
 }
 
-fn create_folder(dir: &Path, stem: &str) -> Option<PathBuf> {
+fn create_folder(dir: &ProjectPath, stem: &str) -> Option<ProjectPath> {
     let path = get_non_clashing_path(dir, stem, None);
 
     if let Err(err) = std::fs::create_dir(&path) {
@@ -209,15 +205,15 @@ fn create_folder(dir: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 fn create_asset(
-    dir: &Path,
+    dir: &ProjectPath,
     stem: &str,
     asset_type: AssetType,
     open_project: &OpenProjectResource,
     simulated_world: &mut SimulatedWorldResource,
-) -> Option<PathBuf> {
+) -> Option<ProjectPath> {
     let path = get_non_clashing_path(dir, stem, Some("asset"));
 
-    let Some(key) = get_asset_key(path.as_os_str(), open_project) else {
+    let Some(key) = get_asset_key(&path, open_project) else {
         eprintln!("failed to create asset {:?}. path is outside of the assets directory", path);
         return None;
     };
@@ -247,7 +243,7 @@ fn create_asset(
         AssetType::AudioClip => serialize_default_metadata::<AudioClipAssetMetadata>(res.as_ref(), imm, asset_type),
         AssetType::AnimationClip => serialize_default_metadata::<AnimationClipAssetMetadata>(res.as_ref(), imm, asset_type),
         AssetType::Prefab => {
-            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or(stem);
+            let name = path.as_path().file_stem().and_then(|s| s.to_str()).unwrap_or(stem);
             create_named_root_prefab(res.as_ref(), imm, name).and_then(|prefab| {
                 register_asset(res.as_mut(), &key, prefab);
                 save_asset_from_world_res(res.as_ref(), imm, &key)
@@ -287,7 +283,7 @@ fn create_asset(
             | AssetType::MaterialTemplate
             | AssetType::AnimationClip
     ) {
-        let assets_dir_path = open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH;
+        let assets_dir_path = open_project.dir_path.as_str().to_string() + PROJECT_ASSETS_SUBPATH;
         load_asset_to_world_res(res.as_mut(), imm, &key, &serialized, asset_type, &assets_dir_path);
     }
 

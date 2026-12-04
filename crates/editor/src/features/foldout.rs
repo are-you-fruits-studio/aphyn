@@ -110,6 +110,34 @@ impl FoldoutResource {
         }
     }
 
+    pub fn rekey_project_entries(&mut self, old_key: &str, new_key: Option<&str>) {
+        let affected = self
+            .expanded
+            .iter()
+            .filter(|key| match key {
+                FoldoutKey::ProjectEntry { path } => path
+                    .strip_prefix(old_key)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+                _ => false,
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+
+        return_if!(affected.is_empty());
+
+        for key in affected {
+            self.expanded.remove(&key);
+
+            if let (FoldoutKey::ProjectEntry { path }, Some(new_key)) = (key, new_key) {
+                self.expanded.insert(FoldoutKey::ProjectEntry {
+                    path: format!("{new_key}{}", &path[old_key.len()..]),
+                });
+            }
+        }
+
+        store_foldouts_file(&self.to_file());
+    }
+
     fn toggle(&mut self, key: &FoldoutKey) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.clone());
@@ -225,7 +253,7 @@ fn store_foldouts_file(file: &FoldoutsFile) {
 fn load_foldouts_system(open_project: Res<OpenProjectResource>, mut foldout_res: ResMut<FoldoutResource>) {
     let project_dir = std::fs::canonicalize(&open_project.dir_path)
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| open_project.dir_path.clone());
+        .unwrap_or_else(|_| open_project.dir_path.as_str().to_string());
 
     *foldout_res = FoldoutResource::from_file(project_dir, load_foldouts_file().unwrap_or_default());
 }

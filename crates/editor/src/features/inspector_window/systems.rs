@@ -1,5 +1,3 @@
-use std::ffi::OsStr;
-
 use aphyn::tree::{TreeBuilder, TreeNode};
 
 use crate::{
@@ -30,7 +28,7 @@ use crate::{
         resources_window::ResourcesWindowContentComponent,
         scene_editing::{
             add_inspected_scene_resource, open_scene_in_edit_world, remove_inspected_scene_resource, restore_edit_world_resources,
-            write_inspected_scene_resource,
+            set_inspected_scene_resource, write_inspected_scene_resource,
         },
         world_preload::{SimulatedWorld, SimulatedWorldResource, SimulationMode},
     },
@@ -148,7 +146,20 @@ pub fn open_component_context_menu_system(
     let position = Vec2::from_array(input_res.mouse.position.map(|v| v as f32));
 
     if is_in_resources_window(ent, ent_component) {
-        let actions = vec![ComponentContextAction::RemoveResource];
+        let mut actions = vec![ComponentContextAction::CopyResource];
+
+        if let Some(clipboard_resource_id) = clipboard
+            .component()
+            .and_then(|value| clipboard_component_type(simulated_world.data.immutable_resources(), value))
+        {
+            match has_resource(simulated_world, clipboard_resource_id) {
+                true if clipboard_resource_id == component_id => actions.push(ComponentContextAction::PasteResourceValues),
+                true => {}
+                false => actions.push(ComponentContextAction::PasteResourceAsNew),
+            }
+        }
+
+        actions.push(ComponentContextAction::RemoveResource);
         context_menu_res.request_id =
             generic_dropdown_res.request(actions.iter().map(|a| FfiString::from(a.label())).collect(), position);
         context_menu_res.component_id = component_id;
@@ -199,8 +210,29 @@ pub fn apply_component_context_menu_system(
     return_if_not!(Some(idx) = generic_dropdown_res.take_selected(&mut context_menu.request_id));
     return_if_not!(Some(simulated_world) = &mut simulated_world.0);
 
-    if let ComponentContextAction::RemoveResource = context_menu.actions[idx as usize] {
-        if remove_resource(simulated_world, context_menu.component_id) {
+    let is_resource_edited = match context_menu.actions[idx as usize] {
+        ComponentContextAction::CopyResource => {
+            match copy_resource(simulated_world, context_menu.component_id) {
+                Some(value) => clipboard.0 = Some(EditorClipboard::Component(EditorValue(value))),
+                None => println!(
+                    "resource type #{} can't be cloned through reflection",
+                    context_menu.component_id.id()
+                ),
+            }
+            Some(false)
+        }
+        ComponentContextAction::PasteResourceValues | ComponentContextAction::PasteResourceAsNew => {
+            Some(paste_resource(simulated_world, &clipboard))
+        }
+        ComponentContextAction::RemoveResource => Some(remove_resource(simulated_world, context_menu.component_id)),
+        ComponentContextAction::Copy
+        | ComponentContextAction::PasteValues
+        | ComponentContextAction::PasteAsNew
+        | ComponentContextAction::Remove => None,
+    };
+
+    if let Some(is_edited) = is_resource_edited {
+        if is_edited {
             asset_edited_evt.push(AssetEditedEvent::OpenedEntitiesAsset);
         }
         return;
@@ -238,7 +270,10 @@ pub fn apply_component_context_menu_system(
             paste_component(sim_imm, sim_ent, inspected_entity.selected_entity, &clipboard)
         }
         ComponentContextAction::Remove => remove_inspected_component(simulated_world, &inspected_entity, context_menu.component_id),
-        ComponentContextAction::RemoveResource => false,
+        ComponentContextAction::CopyResource
+        | ComponentContextAction::PasteResourceValues
+        | ComponentContextAction::PasteResourceAsNew
+        | ComponentContextAction::RemoveResource => false,
     };
 
     if is_edited {
@@ -1102,6 +1137,58 @@ fn remove_resource(simulated_world: &mut SimulatedWorld, id: AnyTypeId) -> bool 
     res.remove_any(info).is_some()
 }
 
+fn has_resource(simulated_world: &SimulatedWorld, id: AnyTypeId) -> bool {
+    match simulated_world.mode {
+        SimulationMode::Play => find_resource_type_info(simulated_world.data.as_ref().resources(), id).is_some(),
+        SimulationMode::Edit => simulated_world
+            .scene
+            .inspected
+            .as_ref()
+            .is_some_and(|inspected| inspected.resources.iter().any(|(r, ..)| *r == id)),
+    }
+}
+
+fn copy_resource(simulated_world: &SimulatedWorld, id: AnyTypeId) -> Option<AnyBox> {
+    let registry = simulated_world
+        .data
+        .immutable_resources()
+        .get::<ReflectionRegistryResource>()?;
+
+    match simulated_world.mode {
+        SimulationMode::Play => {
+            let res = simulated_world.data.as_ref().resources();
+            reflect_clone(registry, res.get_any(find_resource_type_info(res, id)?)?)
+        }
+        SimulationMode::Edit => {
+            let inspected = simulated_world.scene.inspected.as_ref()?;
+            let (_, _, copy) = inspected.resources.iter().find(|(r, ..)| *r == id)?;
+            reflect_clone(registry, copy.0.as_any_ref())
+        }
+    }
+}
+
+// pasted onto the same resource type if there is one, otherwise added
+fn paste_resource(simulated_world: &mut SimulatedWorld, clipboard: &EditorClipboardResource) -> bool {
+    let Some(value) = clipboard.component() else {
+        return false;
+    };
+    let Some(value) = simulated_world
+        .data
+        .immutable_resources()
+        .get::<ReflectionRegistryResource>()
+        .and_then(|registry| reflect_clone(registry, value))
+    else {
+        return false;
+    };
+
+    if simulated_world.mode != SimulationMode::Play {
+        return set_inspected_scene_resource(simulated_world, value);
+    }
+
+    simulated_world.data.as_mut().resources_mut().insert_any(value);
+    true
+}
+
 fn get_inspected_target(
     ent: EntitiesHolderRef,
     ent_value: EntityId,
@@ -1241,7 +1328,7 @@ fn edit_inspected_target(
             inspected_asset.asset_key.as_str(),
             *asset_type,
             edited.0.as_any_ref(),
-            &(open_project.dir_path.to_string() + PROJECT_ASSETS_SUBPATH),
+            &(open_project.dir_path.as_str().to_string() + PROJECT_ASSETS_SUBPATH),
         );
     }
 
@@ -1404,7 +1491,12 @@ pub fn save_inspected_asset_from_simulated_world_to_file_system(
     }
 }
 
-fn save_asset_from_world_res_to_file(res: ResourcesHolderRef, imm: ImmutableResourcesHolderRef, asset_key: &str, path: &OsStr) {
+fn save_asset_from_world_res_to_file(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    asset_key: &str,
+    path: &ProjectPath,
+) {
     return_if_not!(Some(serialized) = save_asset_from_world_res(res, imm, asset_key));
 
     let json_str = serde_json::to_string_pretty(&serialized.to_json()).unwrap();
@@ -1442,7 +1534,7 @@ pub fn open_entities_asset(
     opened_asset: &mut OpenedEntitiesAssetResource,
     inspected_entity: &mut InspectedEntityResource,
     asset_key: &str,
-    path: &OsStr,
+    path: &ProjectPath,
 ) {
     let asset_type = get_asset_type(world.data.as_ref().resources(), asset_key);
 
