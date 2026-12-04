@@ -15,6 +15,7 @@ aphyn_math = { path = "../math" }
 aphyn_ffi = { path = "../ffi" }
 aphyn_transform = { path = "../transform" }
 aphyn_wavefront = { path = "../wavefront" }
+aphyn_gltf = { path = "../gltf" }
 aphyn_render = { path = "../render" }
 aphyn_asset_storage = { path = "../asset_storage" }
 aphyn_audio = { path = "../audio" }

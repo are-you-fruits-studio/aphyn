@@ -135,6 +135,7 @@ pub fn register_asset_loading_serializers(types: &TypesRegistryCache, registry: 
                 has_clockwise_winding: Default::default(),
                 has_inverted_u: Default::default(),
                 has_inverted_v: Default::default(),
+                sub_mesh: Default::default(),
             })
         }),
     );

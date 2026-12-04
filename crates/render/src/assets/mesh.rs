@@ -56,6 +56,7 @@ pub struct StandardMeshAssetMetadata {
     pub has_clockwise_winding: bool,
     pub has_inverted_u: bool,
     pub has_inverted_v: bool,
+    pub sub_mesh: FfiString,
 }
 
 #[repr(C)]

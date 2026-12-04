@@ -11,7 +11,7 @@
 //! directory, of a small JSON *asset file* with the `.asset` extension. The file declares an
 //! `asset_type` (`"texture"`, `"material"`, `"material_template"`, `"shader"`, `"compute_shader"`,
 //! `"mesh"`, `"audio_clip"`, `"animation_clip"`, `"prefab"`, `"multi_prefab"`, `"scene"`, or `"font"`) and the asset's settings, and usually points
-//! at a raw payload (image, `.wgsl`, `.obj`, `.wav`, `.ttf`/`.otf`) by a further `assets/`-relative path; an empty
+//! at a raw payload (image, `.wgsl`, `.obj`/`.glb`, `.wav`, `.ttf`/`.otf`) by a further `assets/`-relative path; an empty
 //! payload path loads a placeholder asset (except for shaders). The module is part of the engine's
 //! default modules (`add_default_modules_to`), which also registers the texture, material, template,
 //! shader, mesh, and audio-clip storages it fills.
@@ -271,13 +271,26 @@
 //!   `RenderApiResource::rebuild_material_gpu` (reconcile the data with the template, build the GPU
 //!   data). Without a render API it only reconciles the data; such a material, or one whose template
 //!   does not resolve, has no GPU data and is skipped (and logged once) by the material render feature.
-//! - **Mesh** — [`MeshLoader`] parses `raw_mesh` as Wavefront `.obj` with `aphyn_wavefront`. It creates
-//!   the mesh in the world's `MeshBatchingResource` mode (`MeshBatchingMode::Cpu` when the resource is missing).
-//!   Faces are flattened into a non-indexed vertex list (a face missing a position, normal, or
-//!   UV fails the load), each face gets a tangent with handedness, and the vertices are fixed
-//!   up per `coordinate_space` (`RightHandZBack` negates Z, `RightHandZUp` swaps Y and Z).
-//!   `has_clockwise_winding` swaps triangle order only for the right-handed spaces, and
-//!   `has_inverted_u` / `has_inverted_v` flip the UVs. Indices are `u32`.
+//! - **Mesh** — [`MeshLoader`] picks the parser by the `raw_mesh` extension (case-insensitive; any other
+//!   extension fails the load). It creates the mesh in the world's `MeshBatchingResource` mode
+//!   (`MeshBatchingMode::Cpu` when the resource is missing). Indices are `u32`.
+//!   - `.obj` is parsed with `aphyn_wavefront`. Faces are flattened into a non-indexed vertex list (a
+//!     face missing a position, normal, or UV fails the load), each face gets a tangent with
+//!     handedness, and the vertices are fixed up per `coordinate_space` (`RightHandZBack` negates Z,
+//!     `RightHandZUp` swaps Y and Z). `has_clockwise_winding` swaps triangle order only for the
+//!     right-handed spaces, and `has_inverted_u` / `has_inverted_v` flip the UVs. `sub_mesh` is ignored.
+//!   - `.glb` is read with `aphyn_gltf`: an empty `sub_mesh` merges every mesh instance of the default
+//!     scene with node transforms baked in, otherwise only the mesh of that name, in its local space.
+//!     Primitives stay indexed and are concatenated. Missing UVs become `[0, 0]` and missing
+//!     `COLOR_0` white; a primitive without normals gets flat normals (its triangles stop sharing
+//!     vertices) and its tangents are ignored. glTF's axes are fixed, so `coordinate_space`, the
+//!     winding and the UV flags are ignored: X is mirrored (positions, normals, tangent directions and
+//!     handedness), which keeps the model's front facing +Z. The triangle order is kept: like an `.obj`
+//!     in `RightHandZBack` without `has_clockwise_winding`, mirrored counter-clockwise faces are front faces
+//!     for the engine's `Ccw` pipelines. Without `TANGENT`,
+//!     the per-face tangents of the `.obj` path are summed per vertex and orthogonalized against the
+//!     normal; triangles with degenerate UVs are skipped and a vertex left without one gets an
+//!     arbitrary tangent perpendicular to its normal. Read or parse errors are printed.
 //! - **Audio clip** — [`AudioClipLoader`] reads the `raw_audio` `.wav` with `hound`. Integer
 //!   samples are normalized to `f32`, the buffer is forced to stereo, and it is resampled to
 //!   the engine's sample rate when the file's rate differs.
@@ -355,7 +368,7 @@
 //! storages that the context borrows from the same holder. A resource with no serializer, or one that
 //! fails to deserialize, is reported and skipped; a world without the asset storages applies nothing.
 //!
-//! The crate root keeps `todo` notes on the asset formats still to be supported (`.obj`/`.fbx` and
+//! The crate root keeps `todo` notes on the asset formats still to be supported (`.fbx` and
 //! image import details), and the `_*_FILE_EXAMPLE` constants are older format
 //! sketches that do not match the current metadata fields.
 
@@ -401,7 +414,7 @@ use aphyn_render_features::RenderFeatureRegistry;
 // todo: specify supported file formats.
 
 // todo: asset types:
-// - mesh (import details of the existing: .obj, .fbx)
+// - mesh (import details of the existing: .fbx)
 // - texture (import details of the existing: .bmp, .png, .jpg)
 
 pub const SYSTEM_GROUP_ASSETS: &'static str = "aphyn_assets";

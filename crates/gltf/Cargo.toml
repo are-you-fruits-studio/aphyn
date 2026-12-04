@@ -1,0 +1,12 @@
+[package]
+name = "aphyn_gltf"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+aphyn_math = { path = "../math" }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }

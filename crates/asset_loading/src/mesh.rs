@@ -1,7 +1,8 @@
-use std::path::Path;
+use std::{ffi::OsStr, path::Path};
 
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{ResourcesHolderMut, ResourcesHolderRef};
+use aphyn_gltf::GltfPrimitive;
 use aphyn_math::{Vec2, Vec3, Vec4};
 use aphyn_render::{
     CoordinateSpaceType, MeshBatchingMode, MeshBatchingResource, RenderApiResource, StandardMesh, StandardMeshAssetMetadata,
@@ -88,85 +89,246 @@ impl<'a> MeshLoader<'a> {
         let mut path = assets_dir_path.as_ref().to_path_buf();
         path.push(value.raw_mesh.as_str());
 
-        let mesh_data = match std::fs::read_to_string(path) {
-            Ok(data) => data,
-            Err(_err) => return None,
-        };
+        let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase);
 
-        let obj = aphyn_wavefront::parse_obj(&mesh_data)?;
-
-        let mut vertices = Vec::new();
-
-        for face in obj.faces {
-            let face = face.map(|vertex| {
-                Some(StandardVertex {
-                    position: obj.positions.get(vertex.v).copied()?,
-                    color: [1.0; 4],
-                    normal: vertex.vn.map(|n| obj.normals.get(n).copied()).flatten()?,
-                    // calculated after the coordinate space and uv adjustments below
-                    tangent: [0.0; 4],
-                    uv: vertex.vt.map(|n| obj.texcoords.get(n).copied()).flatten()?,
-                })
-            });
-            if face.iter().any(|f| f.is_none()) {
+        let (vertices, indices) = match extension.as_deref() {
+            Some("obj") => load_obj_mesh(&path, &value)?,
+            Some("glb") => load_glb_mesh(&path, &value)?,
+            _ => {
+                println!(
+                    "failed to load mesh {}: unsupported mesh format, expected .obj or .glb",
+                    value.raw_mesh.as_str()
+                );
                 return None;
             }
-            vertices.extend(face.map(|o| o.unwrap()));
-        }
-
-        if value.coordinate_space == CoordinateSpaceType::RightHandZBack {
-            for vertex in &mut vertices {
-                vertex.position[2] *= -1.0;
-                vertex.normal[2] *= -1.0;
-            }
-        } else if value.coordinate_space == CoordinateSpaceType::RightHandZUp {
-            for vertex in &mut vertices {
-                (vertex.position[1], vertex.position[2]) = (vertex.position[2], vertex.position[1]);
-                (vertex.normal[1], vertex.normal[2]) = (vertex.normal[2], vertex.normal[1]);
-            }
-        }
-
-        let mut indices = (0..vertices.len()).map(|i| i as u32).collect::<Vec<_>>();
-
-        if value.has_clockwise_winding {
-            if value.coordinate_space == CoordinateSpaceType::RightHandZBack
-                || value.coordinate_space == CoordinateSpaceType::RightHandZUp
-            {
-                for i in 0..(indices.len() / 3) {
-                    let offset = i * 3;
-                    (indices[offset + 1], indices[offset + 2]) = (indices[offset + 2], indices[offset + 1])
-                }
-            }
-        }
-
-        if value.has_inverted_u {
-            for vertex in &mut vertices {
-                vertex.uv[0] = 1.0 - vertex.uv[0];
-            }
-        }
-        if value.has_inverted_v {
-            for vertex in &mut vertices {
-                vertex.uv[1] = 1.0 - vertex.uv[1];
-            }
-        }
-
-        for face in vertices.chunks_exact_mut(3) {
-            let (tangent, bitangent) = calculate_tangent_bitangent(
-                [0, 1, 2].map(|i| Vec3::from_array(face[i].position)),
-                [0, 1, 2].map(|i| Vec2::from_array(face[i].uv)),
-            );
-
-            for vertex in face {
-                vertex.tangent =
-                    calculate_tangent_handedness_by_orthogonalizing(Vec3::from_array(vertex.normal), tangent, bitangent)
-                        .into_array();
-            }
-        }
+        };
 
         let mesh = self.render_api.create_mesh(self.mode, &vertices, &indices, Some(value));
 
         Some(mesh)
     }
+}
+
+fn load_obj_mesh(path: &Path, value: &StandardMeshAssetMetadata) -> Option<(Vec<StandardVertex>, Vec<u32>)> {
+    let mesh_data = match std::fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(_err) => return None,
+    };
+
+    let obj = aphyn_wavefront::parse_obj(&mesh_data)?;
+
+    let mut vertices = Vec::new();
+
+    for face in obj.faces {
+        let face = face.map(|vertex| {
+            Some(StandardVertex {
+                position: obj.positions.get(vertex.v).copied()?,
+                color: [1.0; 4],
+                normal: vertex.vn.map(|n| obj.normals.get(n).copied()).flatten()?,
+                // calculated after the coordinate space and uv adjustments below
+                tangent: [0.0; 4],
+                uv: vertex.vt.map(|n| obj.texcoords.get(n).copied()).flatten()?,
+            })
+        });
+        if face.iter().any(|f| f.is_none()) {
+            return None;
+        }
+        vertices.extend(face.map(|o| o.unwrap()));
+    }
+
+    if value.coordinate_space == CoordinateSpaceType::RightHandZBack {
+        for vertex in &mut vertices {
+            vertex.position[2] *= -1.0;
+            vertex.normal[2] *= -1.0;
+        }
+    } else if value.coordinate_space == CoordinateSpaceType::RightHandZUp {
+        for vertex in &mut vertices {
+            (vertex.position[1], vertex.position[2]) = (vertex.position[2], vertex.position[1]);
+            (vertex.normal[1], vertex.normal[2]) = (vertex.normal[2], vertex.normal[1]);
+        }
+    }
+
+    let mut indices = (0..vertices.len()).map(|i| i as u32).collect::<Vec<_>>();
+
+    if value.has_clockwise_winding {
+        if value.coordinate_space == CoordinateSpaceType::RightHandZBack
+            || value.coordinate_space == CoordinateSpaceType::RightHandZUp
+        {
+            for i in 0..(indices.len() / 3) {
+                let offset = i * 3;
+                (indices[offset + 1], indices[offset + 2]) = (indices[offset + 2], indices[offset + 1])
+            }
+        }
+    }
+
+    if value.has_inverted_u {
+        for vertex in &mut vertices {
+            vertex.uv[0] = 1.0 - vertex.uv[0];
+        }
+    }
+    if value.has_inverted_v {
+        for vertex in &mut vertices {
+            vertex.uv[1] = 1.0 - vertex.uv[1];
+        }
+    }
+
+    for face in vertices.chunks_exact_mut(3) {
+        let (tangent, bitangent) = calculate_tangent_bitangent(
+            [0, 1, 2].map(|i| Vec3::from_array(face[i].position)),
+            [0, 1, 2].map(|i| Vec2::from_array(face[i].uv)),
+        );
+
+        for vertex in face {
+            vertex.tangent =
+                calculate_tangent_handedness_by_orthogonalizing(Vec3::from_array(vertex.normal), tangent, bitangent).into_array();
+        }
+    }
+
+    Some((vertices, indices))
+}
+
+fn load_glb_mesh(path: &Path, value: &StandardMeshAssetMetadata) -> Option<(Vec<StandardVertex>, Vec<u32>)> {
+    let raw_mesh = value.raw_mesh.as_str();
+
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            println!("failed to load mesh {raw_mesh}: {err}");
+            return None;
+        }
+    };
+
+    let sub_mesh = value.sub_mesh.as_str();
+
+    let primitives = match aphyn_gltf::read_glb_primitives(&bytes, (!sub_mesh.is_empty()).then_some(sub_mesh)) {
+        Ok(primitives) => primitives,
+        Err(err) => {
+            println!("failed to load mesh {raw_mesh}: {err}");
+            return None;
+        }
+    };
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+
+    for primitive in primitives {
+        let (mut primitive_vertices, primitive_indices, has_tangents) = glb_primitive_vertices(primitive);
+
+        // mirroring X keeps glTF's +Z front; it also turns glTF's CCW front faces into the engine's, so the winding stays
+        for vertex in &mut primitive_vertices {
+            vertex.position[0] *= -1.0;
+            vertex.normal[0] *= -1.0;
+            vertex.tangent[0] *= -1.0;
+            vertex.tangent[3] *= -1.0;
+        }
+
+        if !has_tangents {
+            generate_vertex_tangents(&mut primitive_vertices, &primitive_indices);
+        }
+
+        let offset = vertices.len() as u32;
+        indices.extend(primitive_indices.into_iter().map(|index| index + offset));
+        vertices.extend(primitive_vertices);
+    }
+
+    Some((vertices, indices))
+}
+
+fn glb_primitive_vertices(primitive: GltfPrimitive) -> (Vec<StandardVertex>, Vec<u32>, bool) {
+    let GltfPrimitive {
+        positions,
+        normals,
+        tangents,
+        uvs,
+        colors,
+        indices,
+    } = primitive;
+
+    // tangents are only meaningful next to the normals they were authored for
+    let tangents = tangents.filter(|_| normals.is_some());
+    let has_tangents = tangents.is_some();
+
+    let vertex = |i: usize| StandardVertex {
+        position: positions[i],
+        normal: normals.as_ref().map_or([0.0; 3], |normals| normals[i]),
+        tangent: tangents.as_ref().map_or([0.0; 4], |tangents| tangents[i]),
+        color: colors.as_ref().map_or([1.0; 4], |colors| colors[i]),
+        uv: uvs.as_ref().map_or([0.0; 2], |uvs| uvs[i]),
+    };
+
+    if normals.is_some() {
+        return ((0..positions.len()).map(vertex).collect(), indices, has_tangents);
+    }
+
+    // the glTF spec requires flat normals when they are missing, so every triangle gets its own vertices
+    let mut vertices = Vec::with_capacity(indices.len());
+
+    for triangle in indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(positions[triangle[i] as usize]));
+        let normal = (b - a).cross(c - a);
+        let normal = if normal.length_sq() > 0.0 {
+            normal.normalized()
+        } else {
+            Vec3::Y
+        };
+
+        for &index in triangle {
+            vertices.push(StandardVertex {
+                normal: normal.into_array(),
+                ..vertex(index as usize)
+            });
+        }
+    }
+
+    let indices = (0..vertices.len() as u32).collect();
+
+    (vertices, indices, false)
+}
+
+// todo: generate MikkTSpace tangents (mikktspace crate)
+fn generate_vertex_tangents(vertices: &mut [StandardVertex], indices: &[u32]) {
+    let mut accumulated = vec![(Vec3::splat(0.0f32), Vec3::splat(0.0f32)); vertices.len()];
+
+    for triangle in indices.chunks_exact(3) {
+        let triangle = [0, 1, 2].map(|i| triangle[i] as usize);
+        let (tangent, bitangent) = calculate_tangent_bitangent(
+            triangle.map(|i| Vec3::from_array(vertices[i].position)),
+            triangle.map(|i| Vec2::from_array(vertices[i].uv)),
+        );
+
+        if !is_finite(tangent) || !is_finite(bitangent) {
+            continue;
+        }
+
+        for i in triangle {
+            accumulated[i].0 += tangent;
+            accumulated[i].1 += bitangent;
+        }
+    }
+
+    for (vertex, (tangent, bitangent)) in vertices.iter_mut().zip(accumulated) {
+        let normal = Vec3::from_array(vertex.normal);
+        let generated = (tangent.length_sq() > 0.0)
+            .then(|| calculate_tangent_handedness_by_orthogonalizing(normal, tangent, bitangent))
+            .filter(|tangent| tangent.into_array().iter().all(|c| c.is_finite()));
+
+        vertex.tangent = generated.unwrap_or_else(|| perpendicular(normal).xyzn(1.0)).into_array();
+    }
+}
+
+fn perpendicular(normal: Vec3<f32>) -> Vec3<f32> {
+    let axis = if normal.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let perpendicular = normal.cross(axis);
+
+    if perpendicular.length_sq() > 0.0 {
+        perpendicular.normalized()
+    } else {
+        Vec3::X
+    }
+}
+
+fn is_finite(v: Vec3<f32>) -> bool {
+    v.into_array().iter().all(|c| c.is_finite())
 }
 
 pub fn calculate_tangent_handedness_by_orthogonalizing(normal: Vec3<f32>, tangent: Vec3<f32>, bitangent: Vec3<f32>) -> Vec4<f32> {
