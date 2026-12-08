@@ -1,6 +1,6 @@
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ffi::{FfiIndexMap, FfiOption, FfiString, FfiVec};
-use aphyn_math::Vec4;
+use aphyn_math::{Color, Vec4};
 use aphyn_reflection::*;
 use aphyn_render_core::{GpuBindingTy, GpuBufferMemberTy, GpuShader, GpuTextureSampleKind, GpuUniformStorageBuffer, RenderApi};
 use aphyn_serialization::*;
@@ -8,12 +8,12 @@ use aphyn_serialization::*;
 use crate::{MaterialTemplate, MaterialTemplatePass, Shader, StandardTexture};
 
 // todo: more input types (integers, vec2/vec3, matrices)
-// todo: a convenient way to author colors in sRGB; Vec4 inputs are always uploaded as is (linear)
 #[repr(C, u8)]
 #[derive(Clone, Debug, PartialEq, Serializable, Reflectable)]
 pub enum MaterialDataValue {
     F32(f32),
     Vec4(Vec4<f32>),
+    Color(Color),
     Texture(AssetHandle<StandardTexture>),
 }
 
@@ -31,27 +31,31 @@ impl MaterialDataValue {
     fn buffer_member_ty(&self) -> Option<GpuBufferMemberTy> {
         match self {
             Self::F32(_) => Some(GpuBufferMemberTy::Float),
-            Self::Vec4(_) => Some(GpuBufferMemberTy::Float4),
+            Self::Vec4(_) | Self::Color(_) => Some(GpuBufferMemberTy::Float4),
             Self::Texture(_) => None,
         }
     }
 
     fn write_bytes(&self, out: &mut [u8]) {
-        match self {
-            Self::F32(value) => out[..4].copy_from_slice(&value.to_le_bytes()),
-            Self::Vec4(value) => {
-                for (i, component) in value.into_array().into_iter().enumerate() {
-                    out[i * 4..i * 4 + 4].copy_from_slice(&component.to_le_bytes());
-                }
+        let float4 = match self {
+            Self::F32(value) => {
+                out[..4].copy_from_slice(&value.to_le_bytes());
+                return;
             }
-            Self::Texture(_) => {}
+            Self::Vec4(value) => value.into_array(),
+            Self::Color(value) => value.into_array(),
+            Self::Texture(_) => return,
+        };
+
+        for (i, component) in float4.into_iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&component.to_le_bytes());
         }
     }
 
     fn byte_size(&self) -> usize {
         match self {
             Self::F32(_) => 4,
-            Self::Vec4(_) => 16,
+            Self::Vec4(_) | Self::Color(_) => 16,
             Self::Texture(_) => 0,
         }
     }
@@ -96,13 +100,18 @@ impl Default for MaterialDataEntry {
     }
 }
 
-impl<S: SerializerCtxState<f32> + SerializerCtxState<Vec4<f32>> + SerializerCtxState<AssetHandle<StandardTexture>>> Serializable<S>
-    for MaterialDataEntry
+impl<
+    S: SerializerCtxState<f32>
+        + SerializerCtxState<Vec4<f32>>
+        + SerializerCtxState<Color>
+        + SerializerCtxState<AssetHandle<StandardTexture>>,
+> Serializable<S> for MaterialDataEntry
 {
     fn serialize(&self, mut ctx: SerializerCtx<S>, path: &str) -> SerializedValue {
         match &self.value {
             MaterialDataValue::F32(value) => ctx.serialize(value, path),
             MaterialDataValue::Vec4(value) => ctx.serialize(value, path),
+            MaterialDataValue::Color(value) => ctx.serialize(value, path),
             MaterialDataValue::Texture(value) => ctx.serialize(value, path),
         }
     }
@@ -111,6 +120,7 @@ impl<S: SerializerCtxState<f32> + SerializerCtxState<Vec4<f32>> + SerializerCtxS
         match &mut self.value {
             MaterialDataValue::F32(value) => ctx.deserialize(value, path, serialized),
             MaterialDataValue::Vec4(value) => ctx.deserialize(value, path, serialized),
+            MaterialDataValue::Color(value) => ctx.deserialize(value, path, serialized),
             MaterialDataValue::Texture(value) => ctx.deserialize(value, path, serialized),
         }
         self.snapshot = next_snapshot(self.snapshot);
@@ -192,6 +202,7 @@ impl MaterialData {
 
     material_data_get_impl!(F32, f32, get_f32, get_f32_mut);
     material_data_get_impl!(Vec4, Vec4<f32>, get_vec4, get_vec4_mut);
+    material_data_get_impl!(Color, Color, get_color, get_color_mut);
     material_data_get_impl!(Texture, AssetHandle<StandardTexture>, get_texture, get_texture_mut);
 }
 
@@ -585,6 +596,7 @@ mod tests {
         let mut registry = TransSerializerRegistryBuilder::new();
         registry.register(&types, "f32", StandardSerializer::<f32>::default());
         registry.register(&types, "aphyn::Vec4<f32>", StandardSerializer::<Vec4<f32>>::default());
+        registry.register(&types, "aphyn::Color", StandardSerializer::<Color>::default());
         registry.register(
             &types,
             "aphyn::MaterialDataEntry",
@@ -597,7 +609,7 @@ mod tests {
     fn sample_data() -> MaterialData {
         let mut data = MaterialData::new();
         data.insert("speed", MaterialDataValue::F32(0.3));
-        data.insert("color", MaterialDataValue::Vec4(Vec4::new(1.0, 0.0, 0.0, 1.0)));
+        data.insert("color", MaterialDataValue::Color(Color::RED));
         data
     }
 
@@ -613,13 +625,13 @@ mod tests {
 
         let serialized = registry.serialize(&local(&registry), &data, "", &mut on_err);
         let mut restored = MaterialData::new();
-        restored.insert("color", MaterialDataValue::Vec4(Vec4::splat(0.0)));
+        restored.insert("color", MaterialDataValue::Color(Color::TRANSPARENT));
         restored.insert("speed", MaterialDataValue::F32(0.0));
         registry.deserialize(&local(&registry), &mut restored, "", &serialized, &mut on_err);
 
         assert_eq!(entry_names(&restored), ["color", "speed"]);
         assert_eq!(restored.get_f32("speed"), Some(&0.3));
-        assert_eq!(restored.get_vec4("color"), Some(&Vec4::new(1.0, 0.0, 0.0, 1.0)));
+        assert_eq!(restored.get_color("color"), Some(&Color::RED));
 
         assert!(matches!(&serialized, SerializedValue::Composite(composite) if composite.is_rigid));
         let json = serialized.to_json();
@@ -627,9 +639,20 @@ mod tests {
             json["speed"],
             registry.serialize(&local(&registry), &0.3_f32, "", &mut on_err).to_json()
         );
-        assert_eq!(json["color"], serde_json::json!({ "x": 1.0, "y": 0.0, "z": 0.0, "w": 1.0 }));
+        assert_eq!(json["color"], serde_json::json!({ "r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0 }));
     }
 
+    #[test]
+    fn color_reads_legacy_vec4_keys() {
+        let registry = registry();
+        let mut on_err = |err: SerializationError| panic!("{err}");
+        let mut data = sample_data();
+
+        let legacy = SerializedValue::from_json(&serde_json::json!({ "color": { "x": 0.25, "y": 0.5, "z": 0.75, "w": 1.0 } }));
+        registry.deserialize(&local(&registry), &mut data, "", &legacy, &mut on_err);
+
+        assert_eq!(data.get_color("color"), Some(&Color::new(0.25, 0.5, 0.75, 1.0)));
+    }
     #[test]
     fn deserialize_keeps_kinds() {
         let registry = registry();
@@ -639,7 +662,7 @@ mod tests {
         let serialized = registry.serialize(&local(&registry), &0.7_f32, "", &mut on_err);
         registry.deserialize(&local(&registry), &mut data, "color", &serialized, &mut on_err);
 
-        assert!(data.get_vec4("color").is_some());
+        assert!(data.get_color("color").is_some());
     }
 
     #[test]
@@ -716,7 +739,7 @@ mod tests {
         let mut template = MaterialTemplate::default();
         template
             .inputs
-            .insert("color".into(), MaterialInput::new(MaterialDataValue::Vec4(Vec4::splat(1.0))));
+            .insert("color".into(), MaterialInput::new(MaterialDataValue::Color(Color::WHITE)));
         template
             .inputs
             .insert("speed".into(), MaterialInput::new(MaterialDataValue::F32(2.0)));
@@ -733,7 +756,7 @@ mod tests {
         data.reconcile(&template);
 
         assert_eq!(entry_names(&data), ["color", "speed", "glow"]);
-        assert_eq!(data.get_vec4("color"), Some(&Vec4::splat(1.0)));
+        assert_eq!(data.get_color("color"), Some(&Color::WHITE));
         assert_eq!(data.get_f32("speed"), Some(&0.4));
         assert_eq!(data.entry("speed").unwrap().snapshot(), 2);
         assert_eq!(data.get_f32("glow"), Some(&0.5));
@@ -758,16 +781,7 @@ impl Reflectable for MaterialData {
             |m| m.0.keys().collect(),
             |m, k| m.0.get(k),
             |m, k| m.0.get_mut(k),
-            Some((
-                |m, k, v| {
-                    if m.0.contains_key(&k) {
-                        return Err((k, v));
-                    }
-                    m.0.insert(k, v);
-                    Ok(())
-                },
-                |m, k| m.0.remove_shift(k),
-            )),
+            None,
         )
         .default_fn(Some(Self::default))
         .clone_fn(Some(Self::clone))

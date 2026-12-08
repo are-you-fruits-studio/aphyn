@@ -136,7 +136,7 @@
 //! are [`MaterialTemplatePass`]es: a [`Shader`] handle, an absolute `u64` order (the render pass
 //! orders of `aphyn_render_features`), a [`MaterialPassTarget`] (`Main`, `Transparent`, `Shadow`: depth only, repeated per shadow map tile,
 //! or `DepthNormals`: the view's depth plus the scene normals texture), and the
-//! pass's mapping from inputs to the shader: a [`MaterialValueBinding`] puts an `F32` / `Vec4` input
+//! pass's mapping from inputs to the shader: a [`MaterialValueBinding`] puts an `F32` / `Vec4` / `Color` input
 //! into the named member of the uniform (or read-only storage) buffer at `(group, binding)`, a
 //! [`MaterialTextureBinding`] binds a texture input's texture and optionally its sampler. Group 0
 //! belongs to the engine (camera, lights and shadows, see [`StandardGlobalBindings`]); material inputs use
@@ -151,11 +151,11 @@
 //!
 //! ```
 //! use aphyn_asset_storage::AssetHandle;
-//! use aphyn_math::Vec4;
+//! use aphyn_math::Color;
 //! use aphyn_render::*;
 //!
 //! let mut template = MaterialTemplate::default();
-//! template.inputs.insert("color".into(), MaterialInput::new(MaterialDataValue::Vec4(Vec4::splat(1.0))));
+//! template.inputs.insert("color".into(), MaterialInput::new(MaterialDataValue::Color(Color::WHITE)));
 //! template.passes.push(MaterialTemplatePass {
 //!     shader: AssetHandle::EMPTY, // the `Shader` asset of this pass
 //!     order: 5_000_000,
@@ -168,15 +168,15 @@
 //! #### Materials
 //!
 //! A [`Material`] references its template and holds a [`MaterialData`]: a map from input name to
-//! [`MaterialDataValue`] (`F32`, `Vec4`, or a texture [`AssetHandle`](aphyn_asset_storage::AssetHandle)),
+//! [`MaterialDataValue`] (`F32`, `Vec4`, `Color`, or a texture [`AssetHandle`](aphyn_asset_storage::AssetHandle)),
 //! plus the material's GPU data. [`create_material`](RenderApiResource::create_material) reconciles the
 //! data with the template (one value per input, in the template's order: unknown entries are dropped,
 //! missing ones and ones of another kind get the default) and builds the GPU data: one uniform buffer
 //! per mapped `(group, binding)` of every pass, sized from the shader's reflected layout. A pass whose
 //! mapping does not match its shader (unknown input or member, wrong type, a material binding left
-//! unmapped) is printed and disabled. `Vec4` values are uploaded as is, so colors are linear.
+//! unmapped) is printed and disabled. `Vec4` and `Color` values are uploaded as is (a `vec4<f32>`), so colors are linear.
 //!
-//! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_texture` and their
+//! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_color`, `get_texture` and their
 //! `*_mut` forms); they return `None` when the name is missing or holds another kind of value. Every
 //! `*_mut` accessor bumps the entry's [`snapshot`](MaterialDataEntry::snapshot), and
 //! [`upload_material_changes`](RenderApiResource::upload_material_changes) rewrites exactly the
@@ -326,7 +326,14 @@
 //!   ambient light from it: diffuse from a low mip along the normal, specular along the reflection at
 //!   `roughness * (levels - 1)`, weighted by `environment_brdf_approx`. `ssr_history`, `ssr_sampler`
 //!   and `ssr_trace_texture` (group 0 bindings 13 to 15) are screen-space reflection inputs
-//!   `aphyn/ssr.wgsl` reads. Includes `ssr_bindings` (and so `standard_types`).
+//!   `aphyn/ssr.wgsl` reads. `scene_depth` (group 0 binding 16, `texture_depth_2d`) is the view's
+//!   depth in the engine's reversed form (1 near, 0 far or nothing drawn). Only shaders created with
+//!   `depth_write: false` (the transparent and blended variants, for example) see the real depth,
+//!   since their pass attaches it read-only; depth-writing shaders get a 1x1 texture holding 0. Read
+//!   it with `scene_depth_load(pixel)` (clamps the pixel, so the fallback reads correctly), convert a
+//!   raw depth at a pixel to linear view depth with `view_depth_from_depth(pixel, depth)` (through
+//!   `matrix_clip_to_view`; pass `in.position.xy` and `in.position.z` for the fragment's own), or
+//!   do both with `scene_view_depth_load(pixel)`. Includes `ssr_bindings` (and so `standard_types`).
 //! - `aphyn/ssr_bindings.wgsl`: the group 0 bindings the SSR march reads, at their standard numbers:
 //!   `global_data` (0), `scene_normals` (7, left out with `DEPTH_NORMALS`), `ssr_data` (11) and
 //!   `ssr_depth` (12, an `R32Float` texture of linear view depth whose mips hold the nearest depth of
@@ -661,9 +668,11 @@
 //! `Material` implements `Serializable` by hand to serialize only `template` and `data` (the derive
 //! has no skip attribute), with the same shape the derive would produce. Inputs and their kinds are
 //! fixed by the template, so the material data carries neither: `MaterialDataEntry` serializes as its
-//! inner value only (a number, an `x`/`y`/`z`/`w` map, or a texture key; no variant, no snapshot), and
-//! `MaterialData` as a rigid map (so the editor inspector offers no variant dropdown and no add/remove
-//! buttons). Deserialization never creates, removes or retypes entries: each existing entry reads its
+//! inner value only (a number, an `x`/`y`/`z`/`w` or `r`/`g`/`b`/`a` map, or a texture key; no variant, no snapshot), and
+//! `MaterialData` as a rigid map. Its reflector is a rigid map too (no insert/remove, so the editor
+//! inspector offers no add/remove buttons), and the inspector shows each `MaterialDataEntry` as its
+//! payload only, without a variant dropdown (the editor special-cases the type); the template's
+//! `MaterialInput::default` keeps its dropdown. Deserialization never creates, removes or retypes entries: each existing entry reads its
 //! value in its current kind, and names without an entry are reported and skipped. A bare
 //! deserialization of a `Material` therefore drops its data; `aphyn_asset_loading` resolves the
 //! template first and seeds the data with [`reconcile`](MaterialData::reconcile). Serialization is
@@ -699,7 +708,7 @@
 //! The engine libraries live in `src/assets/wgsl/` and are embedded with `include_str!`. The
 //! structs in `standard_types.wgsl` and the bindings in `standard_bindings.wgsl` must stay in
 //! sync with [`StandardUniformGlobal`], [`StandardSsrUniform`] (`SsrData`), [`StandardGenericLight`], [`StandardShadowView`], [`StandardVertex::desc`],
-//! [`StandardInstance::desc`], the group 0 bindings the material feature of `aphyn_render_features`
+//! [`StandardInstance::desc`], the group 0 bindings (0 to 16) the material feature of `aphyn_render_features`
 //! passes, and that crate's built-in standard templates. `shader_standard.wgsl` sits next to them
 //! but is not a library ([`STANDARD_SHADER_WGSL`]); it includes `aphyn/standard_bindings.wgsl`,
 //! `aphyn/pbr.wgsl`, `aphyn/shadows.wgsl` and `aphyn/clusters.wgsl`, plus `aphyn/ssr.wgsl` in the `LIT` variants. Its defines are `LIT`,

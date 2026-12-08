@@ -250,7 +250,7 @@ fn buttons_of<C: Component>(ent: EntitiesHolderMut) -> Vec<EntityId> {
     ent.query_filtered::<EntityId, WithFilter<C>>().iter().collect()
 }
 
-fn style_button(mut ent: EntitiesHolderMut, ent_button: EntityId, bg: Vec4<f32>, text: &str, text_color: Vec4<f32>) {
+fn style_button(mut ent: EntitiesHolderMut, ent_button: EntityId, bg: Color, text: &str, text_color: Color) {
     if let Some(image_c) = ent.get_component_mut::<ImageComponent>(ent_button) {
         image_c.color = bg;
     }

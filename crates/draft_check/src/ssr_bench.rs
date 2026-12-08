@@ -167,7 +167,7 @@ fn spawn_scene(mut world: WorldDataMut) {
 
     let material = |res: &ResourcesHolderMut, color: Vec4<f32>, metallic: f32, roughness: f32| {
         let mut data = MaterialData::new();
-        data.insert("color", MaterialDataValue::Vec4(color));
+        data.insert("color", MaterialDataValue::Color(color.into()));
         data.insert("metallic", MaterialDataValue::F32(metallic));
         data.insert("roughness", MaterialDataValue::F32(roughness));
         create_material_from_template_key(res.as_ref(), BUILTIN_TEMPLATE_OPAQUE_LIT, data).unwrap()

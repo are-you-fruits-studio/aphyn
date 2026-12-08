@@ -324,7 +324,7 @@ fn spawn_panel_text(
     ent_parent: EntityId,
     text: FfiString,
     width: f32,
-    color: Vec4<f32>,
+    color: Color,
 ) {
     let ent_label = ent.create_entity();
 
@@ -372,7 +372,7 @@ pub fn init_window_as_game(mut world: WorldDataMut, ent_window: EntityId) {
                 material: assets_res.material_panel.clone(),
             },
             ImageComponent {
-                color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                color: Color::BLACK,
                 ..Default::default()
             },
         ),

@@ -94,7 +94,7 @@ mod tests {
     use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
     use aphyn_audio::AudioClip;
     use aphyn_ffi::FfiString;
-    use aphyn_math::Vec4;
+    use aphyn_math::Color;
     use aphyn_prefab::{MultiPrefab, Prefab, Scene};
     use aphyn_render::{
         ComputeShader, Material, MaterialData, MaterialDataEntry, MaterialDataValue, MaterialInput, MaterialTemplate,
@@ -128,7 +128,7 @@ mod tests {
         );
         registry.register(&types, "aphyn::FfiString", StandardSerializer::<FfiString>::default());
         registry.register(&types, "f32", StandardSerializer::<f32>::default());
-        registry.register(&types, "aphyn::Vec4<f32>", StandardSerializer::<Vec4<f32>>::default());
+        registry.register(&types, "aphyn::Color", StandardSerializer::<Color>::default());
         register_asset_loading_serializers(&types, &mut registry);
         registry.build()
     }
@@ -137,7 +137,7 @@ mod tests {
         let mut template = MaterialTemplate::default();
         template
             .inputs
-            .insert("color".into(), MaterialInput::new(MaterialDataValue::Vec4(Vec4::splat(1.0))));
+            .insert("color".into(), MaterialInput::new(MaterialDataValue::Color(Color::WHITE)));
         template
             .inputs
             .insert("color_tex".into(), MaterialInput::texture(MaterialTextureFallback::White));
@@ -152,7 +152,7 @@ mod tests {
 
     fn red_material(templates: &AssetStorageResource<MaterialTemplate>) -> Material {
         let mut data = MaterialData::new();
-        data.insert("color", MaterialDataValue::Vec4(Vec4::new(1.0, 0.0, 0.0, 1.0)));
+        data.insert("color", MaterialDataValue::Color(Color::RED));
         data.insert("color_tex", MaterialDataValue::Texture(AssetHandle::EMPTY));
         Material::new(templates.get_registered(TEMPLATE_KEY).unwrap().clone(), data)
     }
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(json["template"], TEMPLATE_KEY);
         assert_eq!(
             json["data"]["color"],
-            serde_json::json!({ "x": 1.0, "y": 0.0, "z": 0.0, "w": 1.0 })
+            serde_json::json!({ "r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0 })
         );
         assert_eq!(json["data"]["color_tex"], serde_json::json!(""));
 
@@ -257,7 +257,7 @@ mod tests {
 
         let loaded = materials.get(&handle).unwrap();
         assert_eq!(&loaded.template, templates.get_registered(TEMPLATE_KEY).unwrap());
-        assert_eq!(loaded.data.get_vec4("color"), Some(&Vec4::new(1.0, 0.0, 0.0, 1.0)));
+        assert_eq!(loaded.data.get_color("color"), Some(&Color::RED));
         assert_eq!(loaded.data.get_texture("color_tex"), Some(&AssetHandle::EMPTY));
         assert_eq!(loaded.data.get_f32("speed"), Some(&0.3));
         assert!(!loaded.gpu().is_built());
@@ -310,7 +310,7 @@ mod tests {
 
         assert_eq!(materials.get_registered(KEY), Some(&handle));
         let reloaded = &materials.get(&handle).unwrap().data;
-        assert_eq!(reloaded.get_vec4("color"), Some(&Vec4::new(1.0, 0.0, 0.0, 1.0)));
+        assert_eq!(reloaded.get_color("color"), Some(&Color::RED));
         assert_eq!(reloaded.entry("color").unwrap().snapshot(), 2);
         assert_eq!(reloaded.entry("speed").unwrap().snapshot(), 2);
     }

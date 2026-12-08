@@ -426,7 +426,7 @@ pub(crate) fn spawn_area(
     padding_min: Vec2<f32>,
     padding_max: Vec2<f32>,
     width: Option<f32>,
-    color: Vec4<f32>,
+    color: Color,
 ) -> EntityId {
     let ent_area = ent.create_entity();
 
@@ -468,7 +468,7 @@ pub(crate) fn spawn_lines(
     mut ent: EntitiesHolderMut,
     assets: &StandardAssetsResource,
     ent_parent: EntityId,
-    color: Vec4<f32>,
+    color: Color,
     thickness_px: f32,
 ) -> EntityId {
     let ent_lines = ent.create_entity();

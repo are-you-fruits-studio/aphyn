@@ -64,7 +64,7 @@
 //! compute shader file only its `.wgsl` payload (`{ "asset_type": "compute_shader", "wgsl": ".." }`). A
 //! material template lists its inputs (default value and texture fallback) and passes (shader key,
 //! order, target, and the input-to-binding mappings). A material file is a `Material` as is: a
-//! `template` key and a `data` map from input name to a tagged value (`F32`, `Vec4` in linear space,
+//! `template` key and a `data` map from input name to a tagged value (`F32`, `Vec4`, `Color` in linear space,
 //! or a `Texture` key):
 //!
 //! ```text
@@ -79,7 +79,7 @@
 //! {
 //!     "asset_type": "material_template",
 //!     "inputs": {
-//!         "color": { "default": { "$enum_variant": "Vec4", "0": { "x": 0.1, "y": 0.3, "z": 0.8, "w": 1.0 } } },
+//!         "color": { "default": { "$enum_variant": "Color", "0": { "r": 0.1, "g": 0.3, "b": 0.8, "a": 1.0 } } },
 //!         "foam": { "default": { "$enum_variant": "Texture", "0": "" }, "texture_fallback": { "$enum_variant": "White" } }
 //!     },
 //!     "passes": [{
@@ -99,7 +99,7 @@
 //!     "asset_type": "material",
 //!     "template": "templates/water.asset",
 //!     "data": {
-//!         "color": { "$enum_variant": "Vec4", "0": { "x": 0.0, "y": 0.2, "z": 0.6, "w": 1.0 } },
+//!         "color": { "$enum_variant": "Color", "0": { "r": 0.0, "g": 0.2, "b": 0.6, "a": 1.0 } },
 //!         "foam": { "$enum_variant": "Texture", "0": "textures/foam.asset" }
 //!     }
 //! }

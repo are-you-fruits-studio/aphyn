@@ -20,7 +20,7 @@ use crate::{
 };
 
 // indexed by `ProfileSpanKind`
-pub fn span_colors() -> [Vec4<f32>; ProfileSpanKind::COUNT] {
+pub fn span_colors() -> [Color; ProfileSpanKind::COUNT] {
     [
         PAL.bloom_400,
         PAL.juice_300,

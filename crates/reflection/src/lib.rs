@@ -339,7 +339,8 @@
 //!
 //! `impls.rs` implements [`Reflectable`] for primitives, `String`, `FfiString`, `FfiSmallString`
 //! (values), `Vec`, `FfiVec`, arrays, `Mat` (lists), `FfiIndexMap`, `HashMap`, `BTreeMap` (maps),
-//! `Option`, `FfiOption` (enums) and `Vec2`/`Vec3`/`Vec4`/`Quat` (structs). Generic impls only
+//! `Option`, `FfiOption` (enums) and `Vec2`/`Vec3`/`Vec4`/`Quat`/`Color` (structs; `Color` has both
+//! factories, being concrete). Generic impls only
 //! require `T: 'static` (plus what the map itself needs of its key): a field's target is looked up
 //! by id at run time, so its reflectability is checked by the registry, not by the type system.
 //! Values get both factories; the collections and options get a default factory (it needs no bound

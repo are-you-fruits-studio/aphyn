@@ -1,7 +1,7 @@
 use std::{collections::{BTreeMap, HashMap}, fmt::Write, hash::{BuildHasher, Hash}};
 
 use aphyn_ffi::{FfiIndexMap, FfiOption, FfiSmallString, FfiString, FfiVec};
-use aphyn_math::{Mat, Number, Quat, RotationOrder3D, Vec2, Vec3, Vec4};
+use aphyn_math::{Color, Mat, Number, Quat, RotationOrder3D, Vec2, Vec3, Vec4};
 
 use crate::{Serializable, SerializationError, SerializedComposite, SerializedCompositeValues, SerializedPrimitive, SerializedValue, SerializerCtxState, decompose_serialization_path, normalize_serialization_path, serialization_ctx::SerializerCtx};
 
@@ -740,6 +740,30 @@ impl<S: SerializerCtxState<T>, T> Serializable<S> for Vec4<T>
     }
 }
 
+
+// legacy files store colors as `Vec4` maps, so `x`/`y`/`z`/`w` are read as `r`/`g`/`b`/`a` too
+impl<S: SerializerCtxState<f32>> Serializable<S> for Color {
+    fn serialize(&self, mut ctx: SerializerCtx<S>, path: &str) -> SerializedValue {
+        ctx.serialize_map(path)
+            .with_field("r", &self.r)
+            .with_field("g", &self.g)
+            .with_field("b", &self.b)
+            .with_field("a", &self.a)
+            .finish_as_map(true)
+    }
+
+    fn deserialize(&mut self, mut ctx: SerializerCtx<S>, path: &str, value: &SerializedValue) {
+        ctx.deserialize_map(self, path, value)
+            .with_field("x", &mut self.r)
+            .with_field("y", &mut self.g)
+            .with_field("z", &mut self.b)
+            .with_field("w", &mut self.a)
+            .with_field("r", &mut self.r)
+            .with_field("g", &mut self.g)
+            .with_field("b", &mut self.b)
+            .with_field("a", &mut self.a);
+    }
+}
 // todo
 impl<const C: usize, const R: usize, S: SerializerCtxState<[[T; R]; C]>, T> Serializable<S> for Mat<C, R, T>
     where Self: Default

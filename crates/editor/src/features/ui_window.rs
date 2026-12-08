@@ -336,7 +336,7 @@ pub fn highlit_window_scale_handles_system(
         for ent_handle in group_c.scale_handles() {
             continue_if_not!(Some((hover_c, image_c)) = handle_q.get_mut(ent_handle));
 
-            image_c.color.w = match hover_c.is_hovered {
+            image_c.color.a = match hover_c.is_hovered {
                 true => 1.0,
                 false => 0.0,
             }

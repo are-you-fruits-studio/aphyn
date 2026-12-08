@@ -1,6 +1,6 @@
 use aphyn_ecs::{ImmutableResourcesHolderRef, ResMut, ThreadPoolAccess, WorldDataMut};
 use aphyn_ffi::FfiVec;
-use aphyn_math::{Mat4x4, Vec4};
+use aphyn_math::{Color, Mat4x4, Vec4};
 use aphyn_render::{CurrentRenderingResource, RenderSpace, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuCullMode, GpuPassOps, GpuPrimitiveTopology, GpuRenderPass, GpuRenderPassTarget, GpuShader,
@@ -76,7 +76,7 @@ impl GizmosRenderFeature {
                     GIZMO_LINES_PER_DRAW_MAX * size_of::<[Vec4<f32>; 2]>(),
                 ),
                 color_buffer: core
-                    .create_uniform_storage_buffer(Some("gizmos colors"), GIZMO_LINES_PER_DRAW_MAX * size_of::<Vec4<f32>>()),
+                    .create_uniform_storage_buffer(Some("gizmos colors"), GIZMO_LINES_PER_DRAW_MAX * size_of::<Color>()),
                 transform_buffer,
                 shader: create_engine_shader(
                     core,

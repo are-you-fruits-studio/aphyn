@@ -220,6 +220,33 @@
 //! assert!((a - 128.0 / 255.0).abs() < 1e-6);
 //! ```
 //!
+//! #### Colors
+//!
+//! [`Color`] is the engine's color: linear RGBA `f32` channels `r`, `g`, `b`, `a`, the space
+//! shaders and the UI work in (channels may exceed 1 for HDR values). It is `repr(C)` and
+//! [`AllBitsInit`](aphyn_utils::mem::AllBitsInit), so it can be uploaded to the GPU as a `vec4<f32>`,
+//! and converts to and from `Vec4<f32>` and `[f32; 4]`. `Default` is [`Color::WHITE`].
+//!
+//! Conversions to what an artist sees go through sRGB: [`Color::from_srgb`] / [`Color::to_srgb`]
+//! (alpha is never gamma-encoded, [`linear_to_srgb`] is the inverse of [`srgb_to_linear`]),
+//! [`Color::from_srgba_hex`] (`#RRGGBB` or `#RRGGBBAA`, `#` optional) / [`Color::to_srgba_hex`]
+//! (`#RRGGBBAA`, channels clamped), and [`Color::to_hsv`] / [`Color::from_hsv`] (`[h, s, v, a]`
+//! of the sRGB-encoded color, all in `0..=1`; channels are clamped to `0..=1` first).
+//!
+//! ```
+//! use aphyn_math::Color;
+//!
+//! let orange = Color::from_srgba_hex("#FF8000").unwrap();
+//! assert_eq!(orange.to_srgba_hex(), "#FF8000FF");
+//! assert!((orange.g - 0.2158).abs() < 1e-3);
+//!
+//! let [h, s, v, a] = orange.to_hsv();
+//! assert!((h - 30.0 / 360.0).abs() < 1e-3 && (s - 1.0).abs() < 1e-6 && (v - 1.0).abs() < 1e-6 && a == 1.0);
+//! assert_eq!(Color::from_hsv([h, s, v, a]).to_srgba_hex(), "#FF8000FF");
+//!
+//! assert_eq!(Color::from_srgba_hex("#12"), None);
+//! ```
+//!
 //! #### Solving small equations
 //!
 //! [`eq_linear`] and [`eq_quadratic`] return result enums that distinguish no
@@ -348,7 +375,7 @@
 //!
 //! #### Serialization
 //!
-//! Vectors and quaternions derive [`Serialize`](serde::Serialize)/[`Deserialize`](serde::Deserialize),
+//! Vectors, quaternions and [`Color`] derive [`Serialize`](serde::Serialize)/[`Deserialize`](serde::Deserialize),
 //! but [`Mat`] has hand-written impls that encode the matrix as a sequence of
 //! column sequences, deserializing through a `StackVec`-backed visitor. This crate
 //! does not depend on `aphyn_serialization`; the engine's own `Serializable`

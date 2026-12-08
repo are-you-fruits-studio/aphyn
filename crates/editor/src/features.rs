@@ -4,6 +4,7 @@ pub mod project_settings_window;
 pub mod asset_serialization;
 pub mod background_tasks;
 pub mod clipboard;
+pub mod color_picker;
 pub mod docking;
 pub mod dropdown;
 pub mod editor_drag;

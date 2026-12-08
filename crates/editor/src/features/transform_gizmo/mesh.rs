@@ -50,7 +50,7 @@ struct MeshBuilder {
 }
 
 impl MeshBuilder {
-    fn push_shape(&mut self, shape: &HandleShape, color: Vec4<f32>) {
+    fn push_shape(&mut self, shape: &HandleShape, color: Color) {
         match *shape {
             HandleShape::Cylinder { start, end, radius } => self.push_cylinder(start, end, radius, color),
             HandleShape::Cone { base, tip, radius } => self.push_cone(base, tip, radius, color),
@@ -65,10 +65,10 @@ impl MeshBuilder {
         }
     }
 
-    fn push_vertex(&mut self, position: Vec3<f32>, normal: Vec3<f32>, color: Vec4<f32>) -> u32 {
+    fn push_vertex(&mut self, position: Vec3<f32>, normal: Vec3<f32>, color: Color) -> u32 {
         let index = self.vertices.len() as u32;
         self.vertices.push([
-            position.x, position.y, position.z, normal.x, normal.y, normal.z, color.x, color.y, color.z, color.w,
+            position.x, position.y, position.z, normal.x, normal.y, normal.z, color.r, color.g, color.b, color.a,
         ]);
         index
     }
@@ -77,7 +77,7 @@ impl MeshBuilder {
         self.indices.extend_from_slice(&[a, b, c, a, c, d]);
     }
 
-    fn push_cylinder(&mut self, start: Vec3<f32>, end: Vec3<f32>, radius: f32, color: Vec4<f32>) {
+    fn push_cylinder(&mut self, start: Vec3<f32>, end: Vec3<f32>, radius: f32, color: Color) {
         let (u, v) = perpendicular_basis((end - start).normalized());
         let first = self.vertices.len() as u32;
 
@@ -94,7 +94,7 @@ impl MeshBuilder {
         }
     }
 
-    fn push_cone(&mut self, base: Vec3<f32>, tip: Vec3<f32>, radius: f32, color: Vec4<f32>) {
+    fn push_cone(&mut self, base: Vec3<f32>, tip: Vec3<f32>, radius: f32, color: Color) {
         let axis = (tip - base).normalized();
         let (u, v) = perpendicular_basis(axis);
         let base_center = self.push_vertex(base, -axis, color);
@@ -118,7 +118,7 @@ impl MeshBuilder {
         }
     }
 
-    fn push_cube(&mut self, center: Vec3<f32>, axes: [Vec3<f32>; 3], half: f32, color: Vec4<f32>) {
+    fn push_cube(&mut self, center: Vec3<f32>, axes: [Vec3<f32>; 3], half: f32, color: Color) {
         for face in 0..3 {
             for sign in [-1.0_f32, 1.0] {
                 let normal = axes[face] * sign;
@@ -135,7 +135,7 @@ impl MeshBuilder {
         }
     }
 
-    fn push_quad(&mut self, corner: Vec3<f32>, u: Vec3<f32>, v: Vec3<f32>, color: Vec4<f32>) {
+    fn push_quad(&mut self, corner: Vec3<f32>, u: Vec3<f32>, v: Vec3<f32>, color: Color) {
         let normal = u.cross(v).normalized();
 
         let a = self.push_vertex(corner, normal, color);
@@ -145,7 +145,7 @@ impl MeshBuilder {
         self.push_quad_indices(a, b, c, d);
     }
 
-    fn push_torus(&mut self, center: Vec3<f32>, normal: Vec3<f32>, radius: f32, tube: f32, color: Vec4<f32>) {
+    fn push_torus(&mut self, center: Vec3<f32>, normal: Vec3<f32>, radius: f32, tube: f32, color: Color) {
         let (u, v) = perpendicular_basis(normal);
         let first = self.vertices.len() as u32;
 

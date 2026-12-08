@@ -211,6 +211,24 @@
 //! and `SSR_DEBUG_HALF_TRACE` (opaques traced in a separate pass at the depth's resolution with vertex
 //! normals; with `HALF_DEPTH` a quarter of the pixels).
 //!
+//! #### Reading scene depth
+//!
+//! Material passes whose shader doesn't write depth (`depth_write: false` in its `GpuShaderDesc`, like
+//! the built-in transparent and blended UI variants) can read the view's [`DepthTextureResource`]
+//! through `scene_depth` (group 0 binding 16 in `aphyn/standard_bindings.wgsl`): their depth
+//! attachment is read-only, so the same texture can be sampled. Passes that draw after the opaques
+//! see the depth of every opaque; passes before them only what the depth-normals prepass wrote. Depth-writing
+//! shaders (the opaque variants, the depth-normals prepass) get a 1x1 texture holding 0, the far
+//! value, instead. The built-in templates don't read it; a custom transparent shader can fade where it
+//! meets opaque geometry:
+//!
+//! ```ignore
+//! // in a shader including "aphyn/standard_bindings.wgsl", created with depth_write: false
+//! let scene = scene_view_depth_load(vec2<u32>(in.position.xy));
+//! let own = view_depth_from_depth(in.position.xy, in.position.z);
+//! color.a *= saturate((scene - own) / 0.5);
+//! ```
+//!
 //! #### Materials
 //!
 //! A `Material` (`aphyn_render`) references a `MaterialTemplate` asset and stores a value for every
@@ -223,7 +241,7 @@
 //! [`BUILTIN_TEMPLATE_UI_BLENDED_UNLIT`]. The transparent variants add their color to what is below them;
 //! the blended UI one composites over it by alpha ([`alpha_blended_shader_desc`]), which antialiased text
 //! needs, and like the transparent ones doesn't write depth. Their inputs are
-//! `color`, `emission_color` (`Vec4`, linear), `metallic`, `roughness`, `alpha_threshold`, `reflections` (`F32`) and
+//! `color`, `emission_color` (`Color`, linear), `metallic`, `roughness`, `alpha_threshold`, `reflections` (`F32`) and
 //! the textures `color_tex`, `roughness_tex`, `metallic_tex`, `normal_tex`, `emission_tex`. The UI
 //! variants draw geometry given in window pixels:
 //!
@@ -525,7 +543,7 @@
 //!
 //! A draw binds group 0 to the globals (uniform at 0, lights at 1, shadow views at 2, shadow atlas at
 //! 3, its comparison sampler at 4, cluster grid at 5, cluster light indices at 6, scene normals at 7 except
-//! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11 and [`SsrTexturesResource`] at 12 to 15), the material's uniform buffers
+//! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11, [`SsrTexturesResource`] at 12 to 15, and at 16 [`DepthTextureResource`] when the pass's shader has `depth_write: false` (core then attaches it read-only), else the feature's lazily created 1x1 `Depth32Float` cleared to 0), the material's uniform buffers
 //! at their mapped `(group, binding)`, and every texture input resolved from
 //! `AssetStorageResource<StandardTexture>` on each draw, falling back to the input's
 //! `MaterialTextureFallback` texture of `RenderApiResource`. It draws into the view's target
