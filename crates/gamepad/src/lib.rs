@@ -202,8 +202,14 @@
 //! The host marks every pad it drives with `has_rumble`, and with `has_trigger_rumble` only a Microsoft pad (vendor
 //! 045E) whose product id is not a known Xbox 360 one (028E, 028F, 0291, 02A0, 02A1, 02A9, 0719), since the Xbox 360
 //! and third-party pads have no trigger motors. The logic lives in `xbox/vibration.rs`, generic over a `Device` trait and
-//! tested on any OS; only `xbox/wgi.rs` touches WGI. Off Windows the layer does nothing. The `windows` dependency
-//! stays at the exact version `gilrs-core` resolves, so only one copy is compiled.
+//! tested on any OS; only `xbox/wgi.rs` touches WGI. Off Windows the layer does nothing.
+//!
+//! #### Dependencies
+//!
+//! `gilrs`, `hidapi` and `windows` use caret ranges like the rest of the engine. `windows` stays on the 0.62 line that
+//! `gilrs-core` uses, so Windows compiles one copy. On Linux the newest compatible releases compile two `nix` versions
+//! (`hidapi` 2.6 uses 0.30, `gilrs-core` 0.6.8 uses 0.31); a lock file with `gilrs` 0.11.1 shares 0.30, and no caret
+//! range can avoid it, so it lasts until `hidapi` moves to `nix` 0.31 or the evdev backend replaces `gilrs`.
 
 mod gilrs_backend;
 pub mod host;

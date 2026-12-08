@@ -9,9 +9,8 @@ crate-type = ["lib"]
 
 [dependencies]
 aphyn_ffi = { path = "../ffi" }
-gilrs = { version = "=0.11.1", default-features = false, features = ["wgi"] }
-gilrs-core = { version = "=0.6.7", default-features = false, features = ["wgi"] }
-hidapi = { version = "=2.6.5", default-features = false, features = ["linux-native", "windows-native"] }
+gilrs = { version = "0.11", default-features = false, features = ["wgi"] }
+hidapi = { version = "2.6", default-features = false, features = ["linux-native", "windows-native"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Gaming_Input"] }
+windows = { version = "0.62", features = ["Gaming_Input"] }
