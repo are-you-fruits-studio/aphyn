@@ -126,7 +126,8 @@
 //! [`InputResource`] is inserted into the world before the [`Start`](aphyn_ecs::Schedule::Start) pass and
 //! refreshed every frame. Read it in a system with `Res<InputResource>`. Each device
 //! distinguishes a held state (`is_pressed`) from edge states that are true for a single frame
-//! (`is_just_pressed`, `is_just_released`):
+//! (`is_just_pressed`, `is_just_released`). A gamepad's `press` records an edge only when the button
+//! was not held, unlike the keyboard's, which records one on every call:
 //!
 //! ```ignore
 //! use aphyn::*;
@@ -261,8 +262,8 @@
 //! [`WorldBehaviorBuilder`](aphyn_ecs::WorldBehaviorBuilder) and the `WindowState`, moves through a
 //! transient `Starting` state on the first `resumed` callback, and then stays in a `Polling` state
 //! owning the data, the built [`WorldBehavior`](aphyn_ecs::WorldBehavior), the window, and the
-//! gamepad host ([`GamepadHost`](aphyn_gamepad::GamepadHost)), which frees the pads' effects when it is dropped with the
-//! handler after the event loop returns.
+//! gamepad host ([`GamepadHost`](aphyn_gamepad::host::GamepadHost); only `aphyn_app` creates one),
+//! which frees the pads' effects when it is dropped with the handler after the event loop returns.
 //!
 //! On the first `resumed` the handler creates the window from the window state
 //! (`window_attributes_from_state`: title, inner size, resizable, icon, maximized and fullscreen;
@@ -327,6 +328,9 @@
 //! `FixedUpdate` pass of a frame sees the same whole-frame deltas. Repeated key events emit a
 //! [`TextInputEvent`] (when they carry text) and a [`KeyPressedEvent`] with `is_repeat` set, but
 //! never reach the keyboard storage, so a held key does not re-trigger `is_just_pressed`.
+//! [`GamepadInputStorage`]'s `press` differs from the keyboard's and the mouse's: it records an edge
+//! only when the button was not already held, because the gamepad host writes every pad's full
+//! button state each frame (`GamepadInputStorage::write_pressed`) rather than one event per change.
 //!
 //! #### Window state and change requests
 //!

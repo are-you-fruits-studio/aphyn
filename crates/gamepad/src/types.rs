@@ -132,14 +132,14 @@ pub enum GamepadConnection {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GamepadFeatures {
-    pub analog_triggers: bool,
-    pub rumble: bool,
-    pub trigger_rumble: bool,
-    pub light: bool,
-    pub player_leds: bool,
-    pub trigger_effects: bool,
-    pub motion: bool,
-    pub touchpad: bool,
+    pub has_analog_triggers: bool,
+    pub has_rumble: bool,
+    pub has_trigger_rumble: bool,
+    pub has_light: bool,
+    pub has_player_leds: bool,
+    pub has_trigger_effects: bool,
+    pub has_motion: bool,
+    pub has_touchpad: bool,
 }
 
 #[repr(C)]
@@ -163,7 +163,7 @@ impl GamepadInfo {
     }
 
     pub fn is_limited(&self) -> bool {
-        self.family.is_playstation() && !self.features.light
+        self.family.is_playstation() && !self.features.has_light
     }
 }
 
@@ -178,7 +178,7 @@ pub struct GamepadMotion {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GamepadTouch {
     pub finger: u8,
-    pub down: bool,
+    pub is_down: bool,
     pub position: [f32; 2],
 }
 

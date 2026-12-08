@@ -106,18 +106,16 @@ impl GamepadInputStorage {
         self.commands.push(GamepadCommand::Motion(enabled));
     }
 
-    pub fn take_commands(&mut self) -> Vec<GamepadCommand> {
-        let commands = self.commands.clone_to_vec();
-        self.commands.clear();
-        commands
+    pub fn take_commands(this: &mut Self) -> Vec<GamepadCommand> {
+        std::mem::take(&mut this.commands).into_iter().collect()
     }
 
     pub fn write_axis(&mut self, a: GamepadAxis, v: f32) {
         self.axes.insert(a, v);
     }
 
-    pub fn write_button_value(&mut self, k: GamepadButton, v: f32) {
-        self.values.insert(k, v);
+    pub fn write_button_value(this: &mut Self, k: GamepadButton, v: f32) {
+        this.values.insert(k, v);
     }
 
     pub fn press(&mut self, k: GamepadButton) {
@@ -134,25 +132,25 @@ impl GamepadInputStorage {
         }
     }
 
-    pub fn set_pressed(&mut self, k: GamepadButton, down: bool) {
-        if down {
-            self.press(k);
+    pub fn write_pressed(this: &mut Self, k: GamepadButton, is_down: bool) {
+        if is_down {
+            this.press(k);
         } else {
-            self.release(k);
+            this.release(k);
         }
     }
 
-    pub fn info_mut(&mut self) -> &mut GamepadInfo {
-        &mut self.info
+    pub fn info_mut(this: &mut Self) -> &mut GamepadInfo {
+        &mut this.info
     }
 
-    pub fn write_motion(&mut self, motion: Option<GamepadMotion>) {
-        self.motion = motion.into();
+    pub fn write_motion(this: &mut Self, motion: Option<GamepadMotion>) {
+        this.motion = motion.into();
     }
 
-    pub fn write_touches(&mut self, touches: &[GamepadTouch]) {
-        self.touches.clear();
-        self.touches.extend_from_slice(touches);
+    pub fn write_touches(this: &mut Self, touches: &[GamepadTouch]) {
+        this.touches.clear();
+        this.touches.extend_from_slice(touches);
     }
 
     pub fn clear(&mut self) {

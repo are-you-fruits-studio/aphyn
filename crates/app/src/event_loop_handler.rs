@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Instant};
 use aphyn_ecs::{
     ResourcesHolderMut, Schedule, ThreadPool, ThreadPoolAccess, WorldBehavior, WorldBehaviorBuilder, WorldData, WorldDataMut,
 };
-use aphyn_gamepad::GamepadHost;
+use aphyn_gamepad::host::GamepadHost;
 use aphyn_render::{CurrentRenderingResource, RenderApiResource};
 use aphyn_render_features::CameraComponent;
 use aphyn_render_features::RenderFeatureRegistry;

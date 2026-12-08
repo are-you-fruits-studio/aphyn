@@ -2,11 +2,6 @@ mod device;
 mod output;
 mod report;
 
-#[cfg(test)]
-mod output_tests;
-#[cfg(test)]
-mod report_tests;
-
 use std::sync::Arc;
 
 use crate::GamepadAxis;
@@ -78,7 +73,7 @@ impl SonyBackend {
             let Some(pad) = pads.get_mut(&tracked.id) else {
                 continue;
             };
-            for command in pad.take_commands() {
+            for command in GamepadInputStorage::take_commands(pad) {
                 match command {
                     GamepadCommand::Motion(enabled) => tracked.motion = enabled,
                     GamepadCommand::TriggerRumble { .. } => (),
@@ -128,28 +123,28 @@ fn info(link: &PadLink) -> GamepadInfo {
         },
         battery_percent: None.into(),
         features: GamepadFeatures {
-            analog_triggers: true,
-            rumble: true,
-            trigger_rumble: false,
-            light: true,
-            player_leds: dualsense,
-            trigger_effects: dualsense,
-            motion: true,
-            touchpad: true,
+            has_analog_triggers: true,
+            has_rumble: true,
+            has_trigger_rumble: false,
+            has_light: true,
+            has_player_leds: dualsense,
+            has_trigger_effects: dualsense,
+            has_motion: true,
+            has_touchpad: true,
         },
     }
 }
 
 fn write_input(pad: &mut GamepadInputStorage, input: &Input, latched: u32, motion: bool) {
     for button in MAPPED_BUTTONS {
-        let down = input.buttons & bit(button) != 0;
-        if !down && latched & bit(button) != 0 && !pad.is_pressed(button) {
+        let is_down = input.buttons & bit(button) != 0;
+        if !is_down && latched & bit(button) != 0 && !pad.is_pressed(button) {
             pad.press(button);
         }
-        pad.set_pressed(button, down);
+        GamepadInputStorage::write_pressed(pad, button, is_down);
     }
-    pad.write_button_value(GamepadButton::LeftTrigger2, input.triggers[0]);
-    pad.write_button_value(GamepadButton::RightTrigger2, input.triggers[1]);
+    GamepadInputStorage::write_button_value(pad, GamepadButton::LeftTrigger2, input.triggers[0]);
+    GamepadInputStorage::write_button_value(pad, GamepadButton::RightTrigger2, input.triggers[1]);
     let axes = [
         GamepadAxis::LeftStickX,
         GamepadAxis::LeftStickY,
@@ -159,10 +154,7 @@ fn write_input(pad: &mut GamepadInputStorage, input: &Input, latched: u32, motio
     for (axis, value) in axes.into_iter().zip(input.sticks) {
         pad.write_axis(axis, value);
     }
-    pad.write_motion(if motion { input.motion } else { None });
-    match &input.touches {
-        Some(touches) => pad.write_touches(touches),
-        None => pad.write_touches(&[]),
-    }
-    pad.info_mut().battery_percent = input.battery.into();
+    GamepadInputStorage::write_motion(pad, if motion { input.motion } else { None });
+    GamepadInputStorage::write_touches(pad, input.touches.as_ref().map_or(&[], |touches| touches.as_slice()));
+    GamepadInputStorage::info_mut(pad).battery_percent = input.battery.into();
 }

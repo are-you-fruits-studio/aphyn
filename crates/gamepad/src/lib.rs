@@ -1,8 +1,8 @@
 //! # aphyn_gamepad
 //!
 //! Gamepads for the engine: their state as games read it ([`GamepadInputStorage`]), the commands games send them
-//! (rumble, light, trigger effects, motion) and [`GamepadHost`], which `aphyn_app` runs on the event-loop thread to talk
-//! to the devices.
+//! (rumble, light, trigger effects, motion) and [`GamepadHost`](host::GamepadHost), which `aphyn_app` runs on the
+//! event-loop thread to talk to the devices.
 //!
 //! # How to use
 //!
@@ -18,7 +18,7 @@
 //!
 //! let mut pad = GamepadInputStorage::new();
 //! pad.press(GamepadButton::South);
-//! pad.write_button_value(GamepadButton::RightTrigger2, 0.4);
+//! GamepadInputStorage::write_button_value(&mut pad, GamepadButton::RightTrigger2, 0.4);
 //! pad.write_axis(GamepadAxis::LeftStickY, 1.0);
 //!
 //! assert!(pad.is_just_pressed(GamepadButton::South));
@@ -49,16 +49,18 @@
 //! pad.set_trigger_effect(GamepadSide::Right, TriggerEffect::Feedback { start_zone: 2, strength: 6 });
 //! pad.set_motion_enabled(true);
 //!
-//! assert_eq!(pad.take_commands().len(), 4);
-//! assert!(pad.take_commands().is_empty());
+//! assert_eq!(GamepadInputStorage::take_commands(&mut pad).len(), 4);
+//! assert!(GamepadInputStorage::take_commands(&mut pad).is_empty());
 //! ```
 //!
-//! `set_rumble(strong, weak, duration_ms)` drives the low and high frequency motors (0..1) for the given time; a zero
-//! duration or zero levels stop them. `set_trigger_rumble(left, right, duration_ms)` drives the trigger motors of pads
-//! that have them (Xbox One and Series on Windows). `set_light` sets the light bar colour until the next command or the
-//! end of the app (the light is not restored on exit). A pad with a light that connects while no other pad is connected
-//! starts with Aphyn's berry colour, [`DEFAULT_LIGHT`]. `set_player_leds` takes a mask of the DualSense's five
-//! player LEDs (bit 2 is the middle one). Motion is off until `set_motion_enabled(true)`.
+//! [`set_rumble(strong, weak, duration_ms)`](GamepadInputStorage::set_rumble) drives the low and high frequency motors
+//! (0..1) for the given time; a zero duration or zero levels stop them.
+//! [`set_trigger_rumble(left, right, duration_ms)`](GamepadInputStorage::set_trigger_rumble) drives the trigger motors
+//! of pads that have them (Xbox One and Series on Windows). [`set_light`](GamepadInputStorage::set_light) sets the light
+//! bar color until the next command or the end of the app (the light is not restored on exit); a pad keeps the color
+//! the OS gave it until then, and `set_light(DEFAULT_LIGHT)` uses Aphyn's berry color, [`DEFAULT_LIGHT`].
+//! [`set_player_leds`](GamepadInputStorage::set_player_leds) takes a mask of the DualSense's five player LEDs (bit 2 is
+//! the middle one). Motion is off until [`set_motion_enabled(true)`](GamepadInputStorage::set_motion_enabled).
 //!
 //! [`TriggerEffect`] sets a DualSense adaptive trigger. The travel is ten zones, 0 at the top; strengths and amplitudes
 //! are 1..8 (0 turns the effect off) and the vibration frequency is in Hz. `Feedback` resists from `start_zone` to the
@@ -75,8 +77,8 @@
 //! - Touchpad positions are 0..1 from the top-left corner of the pad's touchpad.
 //! - Ids are assigned on connection and never reused while the app runs; a pad that reconnects gets a new id, and so does
 //!   a PlayStation pad that HID takes over from `gilrs` a moment after it appeared.
-//! - [`GamepadFeatures`] are known on connection, except `analog_triggers` on pads driven by `gilrs`, which turns true on
-//!   the first analog trigger movement.
+//! - [`GamepadFeatures`] are known on connection, except `has_analog_triggers` on pads driven by `gilrs`, which turns
+//!   true on the first analog trigger movement.
 //!
 //! #### Which pads get what
 //!
@@ -106,14 +108,28 @@
 //!
 //! #### The host
 //!
-//! [`GamepadHost`] is created by `aphyn_app` on the event-loop thread and updated once per frame, before the world runs:
-//! the Sony backend first, then `gilrs` (which skips any pad the Sony backend claims by vendor and product id),
-//! then the Xbox layer with the `gilrs` pads in id order, and finally the commands of the `gilrs` pads, each offered to
-//! the Xbox layer before `gilrs` rumble. Backends never block the frame: HID I/O runs on threads. `GamepadHost::release`
-//! (also run by `Drop`, when the event-loop handler is dropped after the loop returns or during a panic) stops rumble and
-//! trigger effects; a killed process cannot do this, so the Sony driver also turns a DualSense's triggers off on connect.
+//! [`GamepadHost`](host::GamepadHost) is created only by `aphyn_app`, on the event-loop thread, and updated once per
+//! frame, before the world runs. It lives in the public `host` module and is not re-exported at the crate root, so the
+//! facade's glob import does not hand it to games. Each frame it runs the Sony backend first, then `gilrs` (which skips
+//! any pad the Sony backend claims by vendor and product id), then the Xbox layer with the `gilrs` pads in id order,
+//! and finally the commands of the `gilrs` pads, each offered to the Xbox layer before `gilrs` rumble. Backends never
+//! block the frame: HID I/O runs on threads. `GamepadHost::release` (also run by `Drop`, when the event-loop handler is
+//! dropped after the loop returns or during a panic) stops rumble and trigger effects; a killed process cannot do this,
+//! so the Sony driver also turns a DualSense's triggers off on connect.
 //! Every public type that crosses into a game is `#[repr(C)]` and uses `aphyn_ffi` containers, because games are
 //! dynamic libraries; `GamepadButton` and `GamepadAxis` keep the variant names of the `gilrs` enums they replaced.
+//!
+//! #### Host-only writes
+//!
+//! [`GamepadInputStorage`] follows `aphyn_window::WindowResource`: what games call is a method (the readers, the `set_*`
+//! commands, and `press`, `release`, `write_axis`, `clear`, `clear_frame` and `new`, which mirror
+//! `aphyn_app::KeyboardInputStorage` so tests and tools can fake input the same way), and what only the host does is an
+//! associated function taking `this: &mut Self` ([`take_commands`](GamepadInputStorage::take_commands),
+//! [`info_mut`](GamepadInputStorage::info_mut), [`write_pressed`](GamepadInputStorage::write_pressed),
+//! [`write_button_value`](GamepadInputStorage::write_button_value), [`write_motion`](GamepadInputStorage::write_motion),
+//! [`write_touches`](GamepadInputStorage::write_touches)), so it does not show up as a method on a game's pad. A new
+//! host-side mutator follows the same rule. Unlike the keyboard's, `press` adds an edge only when the button was not
+//! held, because backends write the full button state every frame.
 //!
 //! #### gilrs
 //!
@@ -156,18 +172,17 @@
 //! `RawGameController::FromGameController`), so identical pads rely on `gilrs` and WGI listing them in the same order.
 //! The WGI list is refreshed when the pad set changes, and at most every 250 ms while the counts differ. `apply` merges
 //! `Rumble` (strong to the left motor, weak to the right) and `TriggerRumble` per pad into one `GamepadVibration`,
-//! sent only on change; each part expires after its own duration, and the host marks the pads it drives with `rumble`
-//! and `trigger_rumble`. The logic lives in `xbox/vibration.rs`, generic over a `Device` trait and tested on any OS;
-//! only `xbox/wgi.rs` touches WGI. Off Windows the layer does nothing. The `windows` dependency stays at the exact version
-//! `gilrs-core` resolves, so only one copy is compiled.
+//! sent only on change; each part expires after its own duration, and the host marks the pads it drives with
+//! `has_rumble` and `has_trigger_rumble`. The logic lives in `xbox/vibration.rs`, generic over a `Device` trait and
+//! tested on any OS; only `xbox/wgi.rs` touches WGI. Off Windows the layer does nothing. The `windows` dependency
+//! stays at the exact version `gilrs-core` resolves, so only one copy is compiled.
 
 mod gilrs_backend;
-mod host;
+pub mod host;
 mod sony;
 mod storage;
 mod types;
 mod xbox;
 
-pub use host::GamepadHost;
 pub use storage::*;
 pub use types::*;

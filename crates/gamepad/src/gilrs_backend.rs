@@ -67,9 +67,9 @@ impl GilrsBackend {
                 EventType::ButtonChanged(button, value, _) => {
                     let button = button_from_gilrs(button);
                     if button.is_analog_trigger() {
-                        pad.info_mut().features.analog_triggers = true;
+                        GamepadInputStorage::info_mut(pad).features.has_analog_triggers = true;
                     }
-                    pad.write_button_value(button, value)
+                    GamepadInputStorage::write_button_value(pad, button, value)
                 }
                 EventType::AxisChanged(axis, value, _) => pad.write_axis(axis_from_gilrs(axis), value),
                 _ => (),
@@ -114,7 +114,7 @@ impl GilrsBackend {
             connection,
             battery_percent: battery_percent.into(),
             features: GamepadFeatures {
-                rumble: !cfg!(windows) && gamepad.is_ff_supported(),
+                has_rumble: !cfg!(windows) && gamepad.is_ff_supported(),
                 ..Default::default()
             },
         };

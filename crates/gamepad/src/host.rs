@@ -1,8 +1,5 @@
-use std::collections::HashSet;
-
 use aphyn_ffi::FfiIndexMap;
 
-use crate::DEFAULT_LIGHT;
 use crate::GamepadCommand;
 use crate::GamepadInputStorage;
 use crate::gilrs_backend::GilrsBackend;
@@ -24,7 +21,6 @@ impl Ids {
 
 pub struct GamepadHost {
     ids: Ids,
-    seen: HashSet<usize>,
     gilrs: Option<GilrsBackend>,
     sony: SonyBackend,
     xbox: XboxBackend,
@@ -41,7 +37,6 @@ impl GamepadHost {
         };
         Self {
             ids: Ids::default(),
-            seen: HashSet::new(),
             gilrs,
             sony: SonyBackend::new(),
             xbox: XboxBackend::new(),
@@ -49,26 +44,6 @@ impl GamepadHost {
     }
 
     pub fn update(&mut self, pads: &mut FfiIndexMap<usize, GamepadInputStorage>) {
-        self.update_backends(pads);
-        self.light_first_pad(pads);
-    }
-
-    fn light_first_pad(&mut self, pads: &mut Pads) {
-        let ids: Vec<usize> = pads.keys().copied().collect();
-        let count = ids.len();
-        for id in ids {
-            if !self.seen.insert(id) {
-                continue;
-            }
-            if let Some(pad) = pads.get_mut(&id)
-                && lights_by_default(count, pad.info().features.light)
-            {
-                pad.set_light(DEFAULT_LIGHT);
-            }
-        }
-    }
-
-    fn update_backends(&mut self, pads: &mut Pads) {
         self.sony.update(pads, &mut self.ids);
 
         let Some(gilrs) = &mut self.gilrs else {
@@ -93,11 +68,11 @@ impl GamepadHost {
                 continue;
             };
             if self.xbox.drives(id) {
-                let features = &mut pad.info_mut().features;
-                features.rumble = true;
-                features.trigger_rumble = true;
+                let features = &mut GamepadInputStorage::info_mut(pad).features;
+                features.has_rumble = true;
+                features.has_trigger_rumble = true;
             }
-            for command in pad.take_commands() {
+            for command in GamepadInputStorage::take_commands(pad) {
                 if self.xbox.apply(id, command) {
                     continue;
                 }
@@ -122,10 +97,6 @@ impl GamepadHost {
     }
 }
 
-fn lights_by_default(connected: usize, has_light: bool) -> bool {
-    connected == 1 && has_light
-}
-
 impl Default for GamepadHost {
     fn default() -> Self {
         Self::new()
@@ -135,17 +106,5 @@ impl Default for GamepadHost {
 impl Drop for GamepadHost {
     fn drop(&mut self) {
         self.release();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::lights_by_default;
-
-    #[test]
-    fn only_a_lone_pad_with_a_light_gets_the_default_colour() {
-        assert!(lights_by_default(1, true));
-        assert!(!lights_by_default(1, false));
-        assert!(!lights_by_default(2, true));
     }
 }
