@@ -154,11 +154,13 @@
 //!     let [_, wheel_lines] = input.mouse.scroll_delta_lines;
 //!     let [_, wheel_pixels] = input.mouse.scroll_delta_pixels;
 //!
-//!     // Gamepads are keyed by id; an analog stick reads back as an axis value.
-//!     if let Some(pad) = input.gamepads.get(&0) {
+//!     // Gamepads are keyed by id; an analog stick reads back as an axis value and an analog trigger as a
+//!     // button value 0..1 (`aphyn_gamepad` describes the rest: info, motion, touchpad, rumble, light).
+//!     if let Some(pad) = input.gamepads.values().next() {
 //!         let throttle = pad.read_axis(GamepadAxis::LeftStickY);
 //!         let jumping = pad.is_just_pressed(GamepadButton::South);
-//!         let _ = (throttle, jumping);
+//!         let brake = pad.read_button_value(GamepadButton::LeftTrigger2);
+//!         let _ = (throttle, jumping, brake);
 //!     }
 //!
 //!     let _ = (strafing, x, y, look_x, look_y, wheel_lines, wheel_pixels);
@@ -259,7 +261,8 @@
 //! [`WorldBehaviorBuilder`](aphyn_ecs::WorldBehaviorBuilder) and the `WindowState`, moves through a
 //! transient `Starting` state on the first `resumed` callback, and then stays in a `Polling` state
 //! owning the data, the built [`WorldBehavior`](aphyn_ecs::WorldBehavior), the window, and the
-//! optional gamepad host.
+//! gamepad host ([`GamepadHost`](aphyn_gamepad::GamepadHost)), which frees the pads' effects when it is dropped with the
+//! handler after the event loop returns.
 //!
 //! On the first `resumed` the handler creates the window from the window state
 //! (`window_attributes_from_state`: title, inner size, resizable, icon, maximized and fullscreen;
@@ -268,16 +271,15 @@
 //! re-reads fullscreen mode and size from it, builds the renderer's `RenderApiResource`, inserts
 //! [`InputResource`], [`TimeResource`](aphyn_time::TimeResource) and [`WindowResource`](aphyn_window::WindowResource) into the world,
 //! builds the behavior, runs the [`Schedule::Start`](aphyn_ecs::Schedule) pass once, applies the
-//! window state it requested, and initializes `gilrs` for gamepad support. A `gilrs` failure is
-//! logged and leaves gamepads disabled rather than aborting.
+//! window state it requested, and creates the gamepad host. A backend that fails to start is
+//! logged and leaves its gamepads out rather than aborting.
 //!
 //! #### The frame
 //!
 //! Each `RedrawRequested` is one frame. Before the world runs, the window state is read back from
-//! the real window, and every gamepad `gilrs` currently reports gets an entry in
-//! [`InputResource`], then pending `gilrs` events are drained into it: connect/disconnect
-//! maintain the per-id gamepad map, and button/axis events update the matching
-//! [`GamepadInputStorage`]. Then [`run_frame_schedules`] advances [`TimeResource`](aphyn_time::TimeResource) by the real time
+//! the real window, and the gamepad host updates [`InputResource`]`::gamepads`: it adds and removes
+//! pads, writes their buttons, axes, motion and touches into the matching [`GamepadInputStorage`], and sends the
+//! commands games queued on them in the previous frame. Then [`run_frame_schedules`] advances [`TimeResource`](aphyn_time::TimeResource) by the real time
 //! since the previous redraw (measured by the handler's `last_frame` instant) and runs the due
 //! `FixedUpdate` passes and one `Update` pass. Fixed catch-up steps are not clamped yet, so a very long
 //! frame runs many fixed steps. Then the render core system runs, after which the handler clears the frame's events, calls

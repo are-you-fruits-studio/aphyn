@@ -22,6 +22,7 @@ members = [
     "crates/asset_loading",
     "crates/asset_storage",
     "crates/wavefront",
+    "crates/gamepad",
     "crates/gltf",
     "crates/control_flow_macros",
     "crates/transform",
@@ -92,5 +93,6 @@ aphyn_file_storage = { path = "./crates/file_storage" }
 aphyn_window = { path = "./crates/window" }
 aphyn_noise = { path = "./crates/noise" }
 aphyn_time = { path = "./crates/time" }
+aphyn_gamepad = { path = "./crates/gamepad" }
 aphyn_animation = { path = "./crates/animation" }
 aphyn_project_settings = { path = "./crates/project_settings" }
