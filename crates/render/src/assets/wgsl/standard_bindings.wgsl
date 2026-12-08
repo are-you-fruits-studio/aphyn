@@ -12,6 +12,23 @@
 @group(0) @binding(13) var ssr_history: texture_2d<f32>;
 @group(0) @binding(14) var ssr_sampler: sampler;
 @group(0) @binding(15) var ssr_trace_texture: texture_2d<f32>;
+@group(0) @binding(16) var scene_depth: texture_depth_2d;
+
+// reversed depth: 1 near, 0 far or nothing drawn
+fn scene_depth_load(pixel: vec2<u32>) -> f32 {
+    return textureLoad(scene_depth, min(pixel, textureDimensions(scene_depth) - 1u), 0);
+}
+
+fn view_depth_from_depth(pixel: vec2<f32>, depth: f32) -> f32 {
+    let uv = pixel / global_data.target_size;
+    let view = global_data.matrix_clip_to_view * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+
+    return view.z / view.w;
+}
+
+fn scene_view_depth_load(pixel: vec2<u32>) -> f32 {
+    return view_depth_from_depth(vec2<f32>(pixel) + 0.5, scene_depth_load(pixel));
+}
 
 @group(1) @binding(0) var<uniform> material_data: MaterialData;
 @group(1) @binding(1) var color_texture: texture_2d<f32>;

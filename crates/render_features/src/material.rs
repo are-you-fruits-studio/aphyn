@@ -14,7 +14,7 @@ use aphyn_render::{
 };
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuColorWrites, GpuIndexBuffer, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget,
-    GpuShader, GpuShaderDesc, GpuUniformStorageBuffer, GpuVertexBuffer,
+    GpuShader, GpuShaderDesc, GpuTexture, GpuTextureFormat, GpuUniformStorageBuffer, GpuVertexBuffer,
 };
 use aphyn_transform::{GlobalDisabledComponent, GlobalTransform};
 use aphyn_utils::mem::as_bytes_slice;
@@ -226,6 +226,7 @@ pub struct MaterialRenderFeature {
     is_batch_overflow_logged: bool,
     applied_mode: FfiOption<MeshBatchingMode>,
     transparent_composite: FfiOption<GpuShader>,
+    depth_fallback: FfiOption<GpuTexture>,
 }
 
 // Safety. The batched mesh pointers in `items` are only dereferenced during `add_passes`, and the vec is cleared before reuse.
@@ -747,6 +748,15 @@ impl MaterialRenderFeature {
             return;
         };
 
+        if self.depth_fallback.is_none() {
+            let fallback = core.create_texture(Some("scene depth fallback"), [1, 1], GpuTextureFormat::Depth32Float, 1);
+            core.clear_depth_texture(Some("clear scene depth fallback"), &fallback, 0, 0.0);
+            self.depth_fallback = FfiOption::Some(fallback);
+        }
+        let FfiOption::Some(depth_fallback) = &self.depth_fallback else {
+            return;
+        };
+
         let mesh_buffers = {
             let arena = render_api.mesh_arena();
             arena
@@ -820,6 +830,13 @@ impl MaterialRenderFeature {
                     groups[0].push((13, texture_binding(&ssr.history)));
                     groups[0].push((14, GpuBinding::Sampler(&ssr.sampler)));
                     groups[0].push((15, texture_binding(&ssr.trace)));
+
+                    // only a pass that doesn't write depth gets a read-only attachment it can also sample
+                    let scene_depth = match shader.desc().depth_write {
+                        true => depth_fallback,
+                        false => depth.texture.texture(),
+                    };
+                    groups[0].push((16, texture_binding(scene_depth)));
                 }
 
                 for uniform in gpu_pass.uniforms() {

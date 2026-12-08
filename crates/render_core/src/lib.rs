@@ -54,7 +54,8 @@
 //! default, records everything into one shared command encoder. wgpu validates its passes only when
 //! it is finished, at the flush, so a draw or dispatch then returns `false` only for what the API
 //! checks before encoding (missing resources, mismatched bindings or vertex layouts, failed pipelines,
-//! a buffer smaller than the binding the shader declares, a texture both bound and rendered into, a
+//! a buffer smaller than the binding the shader declares, a texture both bound and rendered into
+//! (except a read-only depth attachment, see below), a
 //! scissor outside the target). Any other error is printed
 //! at the flush and drops everything pending. `false` encodes every operation into its own command
 //! buffer inside an error scope, so each returns `false` on its own validation error, and flushes
@@ -72,7 +73,13 @@
 //! `@location` output of `vs_main` with the same type. Extra outputs are allowed. Pipeline errors,
 //! such as a fragment output that does not fit the target format, only show at the first draw.
 //! [`GpuShaderDesc`]'s `depth_compare` defaults to `GreaterEqual`, matching the engine's reversed
-//! depth (1 is near, 0 is far, depth textures clear to 0).
+//! depth (1 is near, 0 is far, depth textures clear to 0). [`GpuShader::desc`] returns the desc a
+//! shader was created with.
+//!
+//! A pass whose shader has `depth_write: false` and whose [`GpuRenderPassDepth`] loads
+//! (`GpuPassOps::Load`) attaches its depth texture read-only, so the same pass may also bind that
+//! texture and sample it (`texture_depth_2d`). With a depth-writing shader or a `Clear` op, binding
+//! the depth attachment fails like any other texture that is both bound and rendered into.
 //!
 //! Draws and clears work on one mip level at a time: [`GpuRenderPassTarget`] and
 //! [`GpuRenderPassDepth`] name the `mip_level` they render into. A [`GpuBinding::Texture`] samples

@@ -326,7 +326,14 @@
 //!   ambient light from it: diffuse from a low mip along the normal, specular along the reflection at
 //!   `roughness * (levels - 1)`, weighted by `environment_brdf_approx`. `ssr_history`, `ssr_sampler`
 //!   and `ssr_trace_texture` (group 0 bindings 13 to 15) are screen-space reflection inputs
-//!   `aphyn/ssr.wgsl` reads. Includes `ssr_bindings` (and so `standard_types`).
+//!   `aphyn/ssr.wgsl` reads. `scene_depth` (group 0 binding 16, `texture_depth_2d`) is the view's
+//!   depth in the engine's reversed form (1 near, 0 far or nothing drawn). Only shaders created with
+//!   `depth_write: false` (the transparent and blended variants, for example) see the real depth,
+//!   since their pass attaches it read-only; depth-writing shaders get a 1x1 texture holding 0. Read
+//!   it with `scene_depth_load(pixel)` (clamps the pixel, so the fallback reads correctly), convert a
+//!   raw depth at a pixel to linear view depth with `view_depth_from_depth(pixel, depth)` (through
+//!   `matrix_clip_to_view`; pass `in.position.xy` and `in.position.z` for the fragment's own), or
+//!   do both with `scene_view_depth_load(pixel)`. Includes `ssr_bindings` (and so `standard_types`).
 //! - `aphyn/ssr_bindings.wgsl`: the group 0 bindings the SSR march reads, at their standard numbers:
 //!   `global_data` (0), `scene_normals` (7, left out with `DEPTH_NORMALS`), `ssr_data` (11) and
 //!   `ssr_depth` (12, an `R32Float` texture of linear view depth whose mips hold the nearest depth of
@@ -699,7 +706,7 @@
 //! The engine libraries live in `src/assets/wgsl/` and are embedded with `include_str!`. The
 //! structs in `standard_types.wgsl` and the bindings in `standard_bindings.wgsl` must stay in
 //! sync with [`StandardUniformGlobal`], [`StandardSsrUniform`] (`SsrData`), [`StandardGenericLight`], [`StandardShadowView`], [`StandardVertex::desc`],
-//! [`StandardInstance::desc`], the group 0 bindings the material feature of `aphyn_render_features`
+//! [`StandardInstance::desc`], the group 0 bindings (0 to 16) the material feature of `aphyn_render_features`
 //! passes, and that crate's built-in standard templates. `shader_standard.wgsl` sits next to them
 //! but is not a library ([`STANDARD_SHADER_WGSL`]); it includes `aphyn/standard_bindings.wgsl`,
 //! `aphyn/pbr.wgsl`, `aphyn/shadows.wgsl` and `aphyn/clusters.wgsl`, plus `aphyn/ssr.wgsl` in the `LIT` variants. Its defines are `LIT`,

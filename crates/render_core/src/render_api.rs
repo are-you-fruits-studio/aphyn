@@ -1303,13 +1303,14 @@ impl RenderApiInner {
         let id = self.state.lock().unwrap().resources.shaders.insert(ShaderResource::new(
             label.map(str::to_owned),
             module,
-            desc,
+            desc.clone(),
             bind_group_layouts.clone(),
             vertex_attributes,
         ));
 
         Some(GpuShader {
             id,
+            desc,
             bind_group_layouts,
             _guard: self.create_guard(ResourceKey::Shader(id)),
         })
@@ -2064,12 +2065,21 @@ impl RenderApiInner {
             return false;
         }
 
+        // a depth attachment the shader doesn't write and the pass doesn't clear is attached read-only, so it can also be bound
+        let is_depth_read_only =
+            !shader_handle.desc.depth_write && pass_depth.is_some_and(|depth| matches!(depth.ops, GpuPassOps::Load));
+
         // wgpu reports these only when the encoder is finished, which for a batched encoder would drop the whole batch
         let attachments = pass_target
             .map(|target| (target.view, target.mip_level))
             .into_iter()
             .chain(pass_depth.map(|depth| (depth.view, depth.mip_level)));
-        let is_attachment_bound = attachments.clone().any(|(attachment, attachment_mip_level)| {
+        let mut writable_attachments = pass_target.map(|target| (target.view, target.mip_level)).into_iter().chain(
+            pass_depth
+                .filter(|_| !is_depth_read_only)
+                .map(|depth| (depth.view, depth.mip_level)),
+        );
+        let is_attachment_bound = writable_attachments.any(|(attachment, attachment_mip_level)| {
             bind_group_entries.iter().any(|entry| match entry.resource {
                 FfiBinding::Texture { texture, mip_level } => {
                     texture.id == attachment.id && mip_level.into_option().is_none_or(|level| level == attachment_mip_level)
@@ -2222,7 +2232,7 @@ impl RenderApiInner {
             .as_ref()
             .map(|&(ref view, _, ops)| wgpu::RenderPassDepthStencilAttachment {
                 view,
-                depth_ops: Some(wgpu::Operations {
+                depth_ops: (!is_depth_read_only).then(|| wgpu::Operations {
                     load: ops.to_wgpu(),
                     store: wgpu::StoreOp::Store,
                 }),
@@ -3231,6 +3241,7 @@ impl RenderApi {
 #[derive(Clone)]
 pub struct GpuShader {
     id: VersionIndex,
+    desc: GpuShaderDesc,
     bind_group_layouts: FfiArc<GpuBindGroupLayouts>,
     _guard: SharedResourceGuard,
 }
@@ -3238,6 +3249,10 @@ pub struct GpuShader {
 impl GpuShader {
     pub fn id(&self) -> GpuResourceId {
         GpuResourceId(ResourceKey::Shader(self.id))
+    }
+
+    pub fn desc(&self) -> &GpuShaderDesc {
+        &self.desc
     }
 
     pub fn bind_group_layouts(&self) -> &[FfiVec<GpuBindGroupLayoutEntry>] {
@@ -4488,6 +4503,93 @@ mod tests {
         };
 
         assert!(api.draw(&pass, 0..3, 0..1));
+    }
+
+    const SAMPLE_DEPTH_WGSL: &str = r#"
+        @group(0) @binding(0) var depth_texture: texture_depth_2d;
+
+        @vertex
+        fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            let uv = vec2f(f32((index << 1) & 2), f32(index & 2));
+            return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+        }
+
+        @fragment
+        fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
+            return vec4f(textureLoad(depth_texture, vec2<u32>(position.xy), 0));
+        }
+    "#;
+
+    fn draw_sampling_own_depth(
+        api: &RenderApi,
+        shader: &GpuShader,
+        target: &GpuTexture,
+        depth: &GpuTexture,
+        ops: GpuPassOps<f32>,
+    ) -> bool {
+        let entries = [(
+            0,
+            GpuBinding::Texture {
+                texture: depth,
+                mip_level: None,
+            },
+        )];
+        let groups = [entries.as_slice()];
+
+        api.draw(
+            &GpuRenderPass {
+                label: None,
+                target: Some(GpuRenderPassTarget {
+                    view: target,
+                    mip_level: 0,
+                    ops: GpuPassOps::Clear([0.0; 4]),
+                }),
+                depth: Some(GpuRenderPassDepth {
+                    view: depth,
+                    mip_level: 0,
+                    ops,
+                }),
+                bind_groups: &groups,
+                ..pass_without_target(shader)
+            },
+            0..3,
+            0..1,
+        )
+    }
+
+    #[test]
+    fn samples_its_depth_attachment_when_the_shader_does_not_write_depth() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+        api.set_should_batch_command_buffers(false);
+
+        let writing = GpuShaderDesc {
+            depth_compare: GpuCompareFunction::Always,
+            ..Default::default()
+        };
+        let read_only = GpuShaderDesc {
+            depth_write: false,
+            ..writing.clone()
+        };
+        let shader = api.create_shader(None, SAMPLE_DEPTH_WGSL, read_only).unwrap();
+        let writing = api.create_shader(None, SAMPLE_DEPTH_WGSL, writing).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+
+        assert!(api.clear_depth_texture(None, &depth, 0, 1.0));
+
+        assert!(draw_sampling_own_depth(&api, &shader, &target, &depth, GpuPassOps::Load));
+        assert_eq!(read_texture_rgba8(&api, &target, 0), [255; 4].repeat(16));
+
+        assert!(!draw_sampling_own_depth(&api, &writing, &target, &depth, GpuPassOps::Load));
+        assert!(!draw_sampling_own_depth(
+            &api,
+            &shader,
+            &target,
+            &depth,
+            GpuPassOps::Clear(0.0)
+        ));
     }
 
     #[test]
