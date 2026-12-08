@@ -32,17 +32,17 @@ fn hue_srgb(hue: f32) -> vec3<f32> {
     return 1.0 - clamp(min(k, 4.0 - k), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// uv.y is 0 at the bottom edge of a UI image
+// uv.y is 0 at the top edge of the picker images
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 #ifdef PICKER_SV
     // the hue comes in the red channel; saturation grows to the right, value to the top
-    let srgb = mix(vec3<f32>(1.0), hue_srgb(in.color.x), in.uv.x) * in.uv.y;
+    let srgb = mix(vec3<f32>(1.0), hue_srgb(in.color.x), in.uv.x) * (1.0 - in.uv.y);
     return vec4<f32>(srgb_to_linear3(srgb), 1.0);
 #endif
 #ifdef PICKER_HUE
     // hue 0 at the top
-    return vec4<f32>(srgb_to_linear3(hue_srgb(1.0 - in.uv.y)), 1.0);
+    return vec4<f32>(srgb_to_linear3(hue_srgb(in.uv.y)), 1.0);
 #endif
 #ifdef PICKER_ALPHA
     // the linear color comes in rgb; alpha grows to the right, over a checkerboard
