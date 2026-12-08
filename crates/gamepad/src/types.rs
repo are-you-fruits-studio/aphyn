@@ -1,9 +1,8 @@
-use aphyn_ffi::FfiOption;
-use aphyn_ffi::FfiString;
+use aphyn_ffi::{FfiOption, FfiString};
 
 pub const DEFAULT_LIGHT: [u8; 3] = [0x78, 0x70, 0xc4];
 
-#[repr(u16)]
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GamepadButton {
     South,
@@ -69,7 +68,7 @@ impl GamepadButton {
     }
 }
 
-#[repr(u16)]
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GamepadAxis {
     LeftStickX,

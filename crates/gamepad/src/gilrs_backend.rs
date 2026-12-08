@@ -1,22 +1,9 @@
 use std::collections::HashMap;
 
-use gilrs::Axis;
-use gilrs::Button;
-use gilrs::EventType;
-use gilrs::GamepadId;
-use gilrs::Gilrs;
-use gilrs::GilrsBuilder;
-use gilrs::PowerInfo;
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, GilrsBuilder, PowerInfo};
 
-use crate::GamepadAxis;
-use crate::GamepadButton;
-use crate::GamepadConnection;
-use crate::GamepadFamily;
-use crate::GamepadFeatures;
-use crate::GamepadInfo;
-use crate::GamepadInputStorage;
-use crate::host::Ids;
-use crate::host::Pads;
+use crate::host::{Ids, Pads};
+use crate::{GamepadAxis, GamepadButton, GamepadConnection, GamepadFamily, GamepadFeatures, GamepadInfo, GamepadInputStorage};
 
 pub(crate) type Key = (u16, u16);
 

@@ -3,8 +3,7 @@ use aphyn_ffi::FfiIndexMap;
 use crate::GamepadInputStorage;
 use crate::gilrs_backend::GilrsBackend;
 use crate::sony::SonyBackend;
-use crate::xbox::XboxBackend;
-use crate::xbox::has_trigger_motors;
+use crate::xbox::{XboxBackend, has_trigger_motors};
 
 pub(crate) type Pads = FfiIndexMap<usize, GamepadInputStorage>;
 
@@ -80,11 +79,6 @@ impl GamepadHost {
             }
         }
     }
-
-    pub fn release(&mut self) {
-        self.sony.release();
-        self.xbox.release();
-    }
 }
 
 impl Default for GamepadHost {
@@ -95,6 +89,7 @@ impl Default for GamepadHost {
 
 impl Drop for GamepadHost {
     fn drop(&mut self) {
-        self.release();
+        self.sony.release();
+        self.xbox.release();
     }
 }

@@ -1,33 +1,17 @@
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
-use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
-use std::sync::mpsc::Receiver;
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::Sender;
-use std::sync::mpsc::TryRecvError;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use hidapi::BusType;
-use hidapi::HidApi;
-use hidapi::HidDevice;
+use hidapi::{BusType, HidApi, HidDevice};
 
 use crate::GamepadCommand;
-use crate::sony::output;
-use crate::sony::output::OutputState;
-use crate::sony::output::Target;
-use crate::sony::report;
-use crate::sony::report::Calibration;
-use crate::sony::report::Input;
-use crate::sony::report::Link;
-use crate::sony::report::Model;
+use crate::sony::output::{OutputState, Target};
+use crate::sony::report::{Calibration, Input, Link, Model};
+use crate::sony::{output, report};
 
 const DISCOVERY_PERIOD: Duration = Duration::from_secs(2);
 const READ_TIMEOUT_MS: i32 = 8;

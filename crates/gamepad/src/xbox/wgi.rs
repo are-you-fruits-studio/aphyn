@@ -1,13 +1,8 @@
 use std::time::Instant;
 
-use windows::Gaming::Input::Gamepad;
-use windows::Gaming::Input::GamepadVibration;
-use windows::Gaming::Input::RawGameController;
+use windows::Gaming::Input::{Gamepad, GamepadVibration, RawGameController};
 
-use super::vibration::Device;
-use super::vibration::Key;
-use super::vibration::Vibration;
-use super::vibration::Vibrations;
+use super::vibration::{Device, Key, Vibration, Vibrations};
 use crate::GamepadCommand;
 
 #[derive(PartialEq)]

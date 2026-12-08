@@ -1,16 +1,6 @@
-use aphyn_ffi::FfiIndexMap;
-use aphyn_ffi::FfiIndexSet;
-use aphyn_ffi::FfiOption;
-use aphyn_ffi::FfiVec;
+use aphyn_ffi::{FfiIndexMap, FfiIndexSet, FfiOption, FfiVec};
 
-use crate::GamepadAxis;
-use crate::GamepadButton;
-use crate::GamepadCommand;
-use crate::GamepadInfo;
-use crate::GamepadMotion;
-use crate::GamepadSide;
-use crate::GamepadTouch;
-use crate::TriggerEffect;
+use crate::{GamepadAxis, GamepadButton, GamepadCommand, GamepadInfo, GamepadMotion, GamepadSide, GamepadTouch, TriggerEffect};
 
 #[repr(C)]
 #[derive(Clone, Default)]

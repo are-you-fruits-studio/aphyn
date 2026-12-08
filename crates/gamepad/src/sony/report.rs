@@ -1,8 +1,6 @@
 use std::f32::consts::PI;
 
-use crate::GamepadButton;
-use crate::GamepadMotion;
-use crate::GamepadTouch;
+use crate::{GamepadButton, GamepadMotion, GamepadTouch};
 
 pub(crate) const SONY: u16 = 0x054c;
 pub(crate) const PRODUCTS: [u16; 5] = [0x05c4, 0x09cc, 0x0ba0, 0x0ce6, 0x0df2];

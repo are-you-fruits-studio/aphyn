@@ -1,5 +1,4 @@
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const CLAIM_GRACE: Duration = Duration::from_secs(2);
 

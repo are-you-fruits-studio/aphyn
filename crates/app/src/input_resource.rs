@@ -1,10 +1,7 @@
 use aphyn_ecs::Resource;
-use aphyn_ffi::FfiIndexMap;
-use aphyn_ffi::FfiIndexSet;
+use aphyn_ffi::{FfiIndexMap, FfiIndexSet};
 
-pub use aphyn_gamepad::GamepadAxis;
-pub use aphyn_gamepad::GamepadButton;
-pub use aphyn_gamepad::GamepadInputStorage;
+pub use aphyn_gamepad::{GamepadAxis, GamepadButton, GamepadInputStorage};
 pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;
 

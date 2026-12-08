@@ -116,8 +116,8 @@
 //! facade's glob import does not hand it to games (the `host` module name itself does come along). Each frame it runs
 //! the Sony backend first, then `gilrs`, then the Xbox layer with the `gilrs` pads in id order, and finally hands the
 //! commands of the `gilrs` pads to the Xbox layer (other commands on them are dropped). Backends never block the frame:
-//! HID I/O runs on threads. `GamepadHost::release` (also run by `Drop`, when the event-loop handler is dropped after the
-//! loop returns or during a panic) stops rumble and trigger effects and waits at most 500 ms for the HID threads, then
+//! HID I/O runs on threads. Dropping the `GamepadHost` (when the event-loop handler is dropped after the loop returns or
+//! during a panic) stops rumble and trigger effects and waits at most 500 ms for the HID threads, then
 //! leaves the rest running, so exit never hangs on a pad that stopped answering; a killed process cannot do this, so the
 //! Sony driver also stops rumble and turns a DualSense's triggers off in its first report to a pad.
 //!

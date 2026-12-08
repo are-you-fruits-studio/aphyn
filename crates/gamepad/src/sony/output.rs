@@ -1,11 +1,7 @@
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::GamepadCommand;
-use crate::GamepadSide;
-use crate::TriggerEffect;
-use crate::sony::report::Link;
-use crate::sony::report::Model;
+use crate::sony::report::{Link, Model};
+use crate::{GamepadCommand, GamepadSide, TriggerEffect};
 
 pub(crate) const DS5_USB_LEN: usize = 63;
 pub(crate) const DS4_USB_LEN: usize = 32;

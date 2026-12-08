@@ -4,28 +4,15 @@ mod output;
 mod report;
 
 use std::sync::Arc;
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::GamepadAxis;
-use crate::GamepadButton;
-use crate::GamepadCommand;
-use crate::GamepadConnection;
-use crate::GamepadFamily;
-use crate::GamepadFeatures;
-use crate::GamepadInfo;
-use crate::GamepadInputStorage;
-use crate::host::Ids;
-use crate::host::Pads;
+use crate::host::{Ids, Pads};
 use crate::sony::claims::Claims;
-use crate::sony::device::Discovery;
-use crate::sony::device::Out;
-use crate::sony::device::PadLink;
-use crate::sony::device::Registry;
-use crate::sony::report::Input;
-use crate::sony::report::Link;
-use crate::sony::report::MAPPED_BUTTONS;
-use crate::sony::report::bit;
+use crate::sony::device::{Discovery, Out, PadLink, Registry};
+use crate::sony::report::{Input, Link, MAPPED_BUTTONS, bit};
+use crate::{
+    GamepadAxis, GamepadButton, GamepadCommand, GamepadConnection, GamepadFamily, GamepadFeatures, GamepadInfo, GamepadInputStorage,
+};
 
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
 

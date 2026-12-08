@@ -5,8 +5,7 @@ use aphyn_ecs::{
 };
 use aphyn_gamepad::host::GamepadHost;
 use aphyn_render::{CurrentRenderingResource, RenderApiResource};
-use aphyn_render_features::CameraComponent;
-use aphyn_render_features::RenderFeatureRegistry;
+use aphyn_render_features::{CameraComponent, RenderFeatureRegistry};
 use aphyn_transform::GlobalTransform;
 use winit::{
     application::ApplicationHandler,
