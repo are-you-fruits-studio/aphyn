@@ -1,0 +1,16 @@
+[package]
+name = "aphyn_gamepad"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+aphyn_ffi = { path = "../ffi" }
+gilrs = { version = "0.11", default-features = false, features = ["wgi"] }
+hidapi = { version = "2.6", default-features = false, features = ["linux-native", "windows-native"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Gaming_Input"] }

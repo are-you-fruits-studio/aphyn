@@ -3,11 +3,10 @@ use std::{sync::Arc, time::Instant};
 use aphyn_ecs::{
     ResourcesHolderMut, Schedule, ThreadPool, ThreadPoolAccess, WorldBehavior, WorldBehaviorBuilder, WorldData, WorldDataMut,
 };
+use aphyn_gamepad::host::GamepadHost;
 use aphyn_render::{CurrentRenderingResource, RenderApiResource};
-use aphyn_render_features::CameraComponent;
-use aphyn_render_features::RenderFeatureRegistry;
+use aphyn_render_features::{CameraComponent, RenderFeatureRegistry};
 use aphyn_transform::GlobalTransform;
-use gilrs::Gilrs;
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
@@ -19,7 +18,7 @@ use winit::{
 use aphyn_time::TimeResource;
 
 use crate::{
-    GamepadInputStorage, InputResource, KeyPressedEvent, TextInputEvent, WindowFocusChangedEvent,
+    InputResource, KeyPressedEvent, TextInputEvent, WindowFocusChangedEvent,
     render_target::RenderTarget,
     run_frame_schedules,
     window_resources::{
@@ -41,7 +40,7 @@ enum EventLoopHandlerState {
         data: WorldData,
         behavior: WorldBehavior,
         window: Arc<Window>,
-        gamepad_host: Option<Gilrs>,
+        gamepad_host: GamepadHost,
         render_target: RenderTarget,
         cursor_position: [f64; 2],
         render: RenderFeatureRegistry,
@@ -129,17 +128,13 @@ impl ApplicationHandler for EventLoopHandler {
         );
         core_system_update_window(data.as_mut(), &window);
 
-        let gamepad_host = Gilrs::new();
-
-        if let Err(err) = &gamepad_host {
-            eprintln!("ayf: Failed to init Gilrs(gamepad). {}", err);
-        }
+        let gamepad_host = GamepadHost::new();
 
         self.0 = EventLoopHandlerState::Polling {
             data,
             behavior,
             window,
-            gamepad_host: gamepad_host.ok(),
+            gamepad_host,
             render_target,
             cursor_position: [0.0; 2],
             render,
@@ -289,34 +284,9 @@ impl ApplicationHandler for EventLoopHandler {
 
 //
 
-fn core_system_gamepad(mut res: ResourcesHolderMut, gamepad_host: &mut Option<Gilrs>) {
+fn core_system_gamepad(mut res: ResourcesHolderMut, gamepad_host: &mut GamepadHost) {
     let input = res.get_mut::<InputResource>().unwrap();
-
-    if let Some(gamepad_host) = gamepad_host {
-        fn get_or_create_gamepad(input: &mut InputResource, gamepad_id: usize) -> &mut GamepadInputStorage {
-            input.gamepads.entry(gamepad_id).or_insert_with(|| GamepadInputStorage::new())
-        }
-
-        for (gamepad_id, _) in gamepad_host.gamepads() {
-            get_or_create_gamepad(input, gamepad_id.into());
-        }
-
-        while let Some(gamepad_evt) = gamepad_host.next_event() {
-            let gamepad_id: usize = gamepad_evt.id.into();
-
-            match gamepad_evt.event {
-                gilrs::EventType::Connected => _ = get_or_create_gamepad(input, gamepad_id),
-                gilrs::EventType::Disconnected => _ = input.gamepads.remove_swap(&gamepad_id),
-                gilrs::EventType::ButtonPressed(button, _) => get_or_create_gamepad(input, gamepad_id).press(button),
-                gilrs::EventType::ButtonReleased(button, _) => get_or_create_gamepad(input, gamepad_id).release(button),
-                gilrs::EventType::AxisChanged(axis, axis_value, _) => {
-                    get_or_create_gamepad(input, gamepad_id).write_axis(axis, axis_value)
-                }
-                // todo: handle other gamepad events
-                _ => (),
-            }
-        }
-    }
+    gamepad_host.update(&mut input.gamepads);
 }
 
 fn core_system_render(
