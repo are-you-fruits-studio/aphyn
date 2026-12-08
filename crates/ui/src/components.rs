@@ -1,7 +1,7 @@
 use aphyn_asset_storage::AssetHandle;
 use aphyn_ecs::Component;
 use aphyn_ffi::{FfiString, FfiVec};
-use aphyn_math::{Vec2, Vec4};
+use aphyn_math::{Color, Vec2};
 use aphyn_reflection::*;
 use aphyn_serialization::*;
 use aphyn_transform::UiVal;
@@ -18,7 +18,7 @@ pub struct TextComponent {
     pub vertical_align: VerticalAlign,
     pub is_y_inverted: bool,
     pub horizontal_spacing: UiVal,
-    pub color: Vec4<f32>,
+    pub color: Color,
 }
 impl Default for TextComponent {
     fn default() -> Self {
@@ -30,7 +30,7 @@ impl Default for TextComponent {
             vertical_align: VerticalAlign::Middle,
             is_y_inverted: true,
             horizontal_spacing: UiVal::px(0.0),
-            color: Vec4::splat(1.0),
+            color: Color::WHITE,
         }
     }
 }
@@ -39,7 +39,7 @@ impl Default for TextComponent {
 #[derive(Component, Serializable, Reflectable)]
 pub struct ImageComponent {
     pub is_y_inverted: bool,
-    pub color: Vec4<f32>,
+    pub color: Color,
     pub fill_amt: f32,
     pub fill_settings: ImageFillSettings,
 }
@@ -47,7 +47,7 @@ impl Default for ImageComponent {
     fn default() -> Self {
         Self {
             is_y_inverted: true,
-            color: Vec4::splat(1.0),
+            color: Color::WHITE,
             fill_amt: 1.0,
             fill_settings: ImageFillSettings::RadialCenter,
         }
@@ -92,7 +92,7 @@ pub struct UiLineComponent {
     pub thickness_px: f32,
     // draws points as separate (start, end) pairs instead of one connected strip
     pub is_segments: bool,
-    pub color: Vec4<f32>,
+    pub color: Color,
 }
 impl Default for UiLineComponent {
     fn default() -> Self {
@@ -100,7 +100,7 @@ impl Default for UiLineComponent {
             points: FfiVec::new(),
             thickness_px: 1.0,
             is_segments: false,
-            color: Vec4::splat(1.0),
+            color: Color::WHITE,
         }
     }
 }

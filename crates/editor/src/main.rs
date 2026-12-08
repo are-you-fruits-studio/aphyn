@@ -112,6 +112,7 @@ fn run_editor_app(project_path: &str) {
     features::world_preload::register_feature(ctx.feature_ctx());
     features::background_tasks::register_feature(ctx.feature_ctx());
     features::clipboard::register_feature(ctx.feature_ctx());
+    features::color_picker::register_feature(ctx.feature_ctx());
     features::project_reload::register_feature(ctx.feature_ctx());
     features::scroll::register_feature(ctx.feature_ctx());
     features::ui_interaction::register_feature(ctx.feature_ctx());

@@ -3,10 +3,10 @@
   "template": "aphyn/templates/opaque_lit",
   "data": {
     "color": {
-      "x": 0.45,
-      "y": 0.47,
-      "z": 0.5,
-      "w": 1.0
+      "r": 0.45,
+      "g": 0.47,
+      "b": 0.5,
+      "a": 1.0
     },
     "roughness": 0.9,
     "metallic": 0.0

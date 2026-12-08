@@ -63,7 +63,7 @@ pub fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResou
     let ent_source = ent.create_entity();
     let ent_badge = ent.create_entity();
 
-    let panel = |color: Vec4<f32>| {
+    let panel = |color: Color| {
         (
             BatchedMeshComponent::default(),
             MaterialComponent {
@@ -75,7 +75,7 @@ pub fn spawn_source_row(mut ent: EntitiesHolderMut, assets: &StandardAssetsResou
             },
         )
     };
-    let text = |horizontal_align: HorizontalAlign, color: Vec4<f32>| {
+    let text = |horizontal_align: HorizontalAlign, color: Color| {
         (
             BatchedMeshComponent::default(),
             MaterialComponent {

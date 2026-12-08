@@ -43,6 +43,13 @@ pub enum InspectorValue {
         enum_variants: Option<InspectorEnum>,
         entries: Vec<(FfiString, InspectorValue)>,
     },
+    // linear rgba, shown as a swatch that opens the color picker
+    Color([f32; 4]),
+    // shown as `inner`, which lives at the parent path joined with `suffix`
+    Flattened {
+        suffix: Vec<ReflectPathSegment>,
+        inner: Box<InspectorValue>,
+    },
 }
 
 impl InspectorValue {
@@ -55,13 +62,14 @@ impl InspectorValue {
 
     pub fn is_single_line(&self) -> bool {
         match self {
-            Self::Leaf { .. } | Self::Container { is_inline: true, .. } => true,
+            Self::Leaf { .. } | Self::Color(_) | Self::Container { is_inline: true, .. } => true,
             // a variant without fields is just its dropdown
             Self::Container {
                 enum_variants: Some(_),
                 entries,
                 ..
             } => entries.is_empty(),
+            Self::Flattened { inner, .. } => inner.is_single_line(),
             _ => false,
         }
     }
@@ -103,6 +111,7 @@ static MATRIX_TYPE_NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 
 const EULER_ORDER: RotationOrder3D = RotationOrder3D::Zxy;
 const QUAT_FIELDS: [&str; 4] = ["x", "y", "z", "w"];
+pub const COLOR_FIELDS: [&str; 4] = ["r", "g", "b", "a"];
 
 fn is_float_quat(name: &str) -> bool {
     name == type_name::<Quat<f32>>() || name == type_name::<Quat<f64>>()
@@ -113,6 +122,7 @@ pub enum InspectorEdit {
     Variant(FfiString),
     AddElement,
     RemoveLastElement,
+    Color([f32; 4]),
     Replace(AnyBox),
 }
 
@@ -128,6 +138,22 @@ pub fn build_inspector_value(registry: &ReflectionRegistry, state: TransSerializ
         Some(value) => build_inspector_value(registry, state, value),
         None => InspectorValue::read_only("<inaccessible>"),
     };
+
+    if type_name == std::any::type_name::<Color>()
+        && let Some(r) = reflector.as_struct()
+    {
+        return match read_color(r, state, value) {
+            Some(rgba) => InspectorValue::Color(rgba),
+            None => InspectorValue::read_only("<inaccessible>"),
+        };
+    }
+
+    if type_name == std::any::type_name::<MaterialDataEntry>()
+        && let Some(r) = reflector.as_struct()
+        && let Some(flattened) = flatten_material_entry(registry, state, r, value)
+    {
+        return flattened;
+    }
 
     match &**reflector {
         Reflector::Value(_) => {
@@ -335,7 +361,51 @@ pub fn apply_inspector_edit(
             _ => false,
         },
         InspectorEdit::Replace(new_value) => value.replace(new_value).is_ok(),
+        InspectorEdit::Color(rgba) => {
+            let Some(r) = reflector.as_struct() else {
+                return false;
+            };
+            for (name, channel) in COLOR_FIELDS.into_iter().zip(rgba) {
+                if let Some(field) = r.field(name).and_then(|f| f.get_mut(value.reborrow())) {
+                    write_leaf(state, field, SerializedPrimitive::Float(channel as f64));
+                }
+            }
+            true
+        }
     }
+}
+
+// a material's input kinds are fixed by its template, so an entry shows only its active variant's payload
+fn flatten_material_entry(
+    registry: &ReflectionRegistry,
+    state: TransSerializerCtxState,
+    r: &StructReflector,
+    entry: AnyRef,
+) -> Option<InspectorValue> {
+    let value_field = r.field("value")?;
+    let value = value_field.get(entry)?;
+    let variant = registry.get_for(value)?.as_enum()?.active_variant(value)?;
+    let mut fields = variant.fields();
+    let (payload_field, None) = (fields.next()?, fields.next()) else {
+        return None;
+    };
+    let payload = payload_field.get(value)?;
+
+    Some(InspectorValue::Flattened {
+        suffix: vec![
+            ReflectPathSegment::Field(value_field.name().into()),
+            ReflectPathSegment::Field(payload_field.name().into()),
+        ],
+        inner: Box::new(build_inspector_value(registry, state, payload)),
+    })
+}
+
+fn read_color(r: &StructReflector, state: TransSerializerCtxState, value: AnyRef) -> Option<[f32; 4]> {
+    let [r, g, b, a] = COLOR_FIELDS.map(|name| {
+        let field = r.field(name)?.get(value)?;
+        leaf_text(state, field).0.as_str().parse::<f32>().ok()
+    });
+    Some([r?, g?, b?, a?])
 }
 
 fn read_float_quat(r: &StructReflector, state: TransSerializerCtxState, value: AnyRef) -> Option<Quat<f64>> {

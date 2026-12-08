@@ -149,14 +149,14 @@ pub enum HandleShape {
 pub struct HandlePart {
     pub handle: GizmoHandle,
     pub shape: HandleShape,
-    pub color: Vec4<f32>,
+    pub color: Color,
 }
 
 pub fn handle_parts(tool: GizmoTool, frame: &GizmoFrame, active: Option<GizmoHandle>) -> Vec<HandlePart> {
     let s = frame.size;
     let mut parts = Vec::new();
 
-    let mut push = |handle: GizmoHandle, base_color: Vec4<f32>, shape: HandleShape| {
+    let mut push = |handle: GizmoHandle, base_color: Color, shape: HandleShape| {
         let color = if active == Some(handle) { PAL.resin_300 } else { base_color };
         parts.push(HandlePart { handle, shape, color });
     };

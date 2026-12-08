@@ -377,7 +377,7 @@ pub struct ViewCamera {
     pub camera: Camera,
     pub light: Option<StandardLight>,
     pub ambient_light: Option<Vec3<f32>>,
-    pub clear_color: Option<Vec4<f32>>,
+    pub clear_color: Option<Color>,
 }
 
 pub fn render_simulated_view(

@@ -308,7 +308,7 @@ fn highlight_generic_dropdown_entries_system(
 }
 
 // todo: handle dropdowns bigger than the window
-fn fit_dropdown_into_window(cursor: Vec2<f32>, size: Vec2<f32>, window_size: Vec2<f32>) -> Vec2<f32> {
+pub fn fit_dropdown_into_window(cursor: Vec2<f32>, size: Vec2<f32>, window_size: Vec2<f32>) -> Vec2<f32> {
     Vec2::from_fn(|i| {
         let pos = match cursor[i] + size[i] <= window_size[i] {
             true => cursor[i],

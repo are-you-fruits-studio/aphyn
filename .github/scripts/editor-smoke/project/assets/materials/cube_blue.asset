@@ -3,12 +3,25 @@
   "template": "aphyn/templates/opaque_lit",
   "data": {
     "color": {
-      "x": 0.1,
-      "y": 0.35,
-      "z": 0.9,
-      "w": 1.0
+      "r": 0.006252163555473089,
+      "g": 0.004480957519263029,
+      "b": 0.031065484508872032,
+      "a": 1.0
     },
-    "roughness": 0.3,
-    "metallic": 0.0
+    "emission_color": {
+      "r": 0.0,
+      "g": 0.0,
+      "b": 0.0,
+      "a": 0.0
+    },
+    "metallic": 0.0,
+    "roughness": 0.30000001192092896,
+    "alpha_threshold": 0.5,
+    "reflections": 1.0,
+    "color_tex": "",
+    "roughness_tex": "",
+    "metallic_tex": "",
+    "normal_tex": "",
+    "emission_tex": ""
   }
 }

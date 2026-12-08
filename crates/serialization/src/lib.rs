@@ -397,7 +397,8 @@
 //! `FfiString`, `FfiSmallString`, `&'static str` (serialize only; deserializing reports an
 //! error), `()`, `Vec`, `FfiVec`, `Option`, `FfiOption` (as enums with `None` / `Some`),
 //! fixed-size arrays, `FfiIndexMap`, `HashMap`, `BTreeMap`, and the `aphyn_math` vectors and
-//! quaternion (as maps keyed `x`/`y`/`z`/`w`). `u128` values above `i128::MAX` are clamped.
+//! quaternion (as maps keyed `x`/`y`/`z`/`w`), and `Color` (a rigid map keyed `r`/`g`/`b`/`a`; it also
+//! reads `x`/`y`/`z`/`w`, the keys colors had as `Vec4`). `u128` values above `i128::MAX` are clamped.
 //!
 //! Maps serialize as non-rigid maps whose field names encode the keys. The key is serialized
 //! through the same context; a string result is used verbatim (unless it is itself a JSON string

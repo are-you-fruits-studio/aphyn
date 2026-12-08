@@ -66,7 +66,7 @@ pub fn spawn_hierarchy_window_entry(
                 material: material_panel.clone(),
             },
             ImageComponent {
-                color: Vec4::splat(0.0),
+                color: Color::TRANSPARENT,
                 ..Default::default()
             },
         ),
@@ -141,6 +141,18 @@ pub fn spawn_inspector_value(
             *is_inline,
             enum_variants.as_ref(),
             entries,
+            material_panel,
+            material_text,
+            font,
+        ),
+        InspectorValue::Color(rgba) => spawn_inspector_color(ent, ent_last, ent_parent, path, *rgba, material_panel),
+        InspectorValue::Flattened { suffix, inner } => spawn_inspector_value(
+            ent,
+            ent_last,
+            ent_parent,
+            ent_selected_input,
+            suffix.iter().fold(path, |path, segment| path.join(segment.clone())),
+            inner,
             material_panel,
             material_text,
             font,
@@ -270,7 +282,7 @@ fn spawn_inspector_checkbox(
     );
     set_parent(ent.as_mut(), ent_root, ent_parent);
 
-    let panel = |color: Vec4<f32>| {
+    let panel = |color: Color| {
         (
             MaterialComponent {
                 material: material_panel.clone(),
@@ -315,6 +327,146 @@ fn spawn_inspector_checkbox(
     }
     ent.set_components(ent_mark, panel(PAL.accent_fg));
     set_parent(ent.as_mut(), ent_mark, ent_background);
+
+    ent_root
+}
+
+const COLOR_ALPHA_STRIP_HEIGHT: f32 = 3.0;
+
+// the panel material is opaque, so the swatch shows the color without alpha and a strip under it shows the alpha
+fn swatch_colors(rgba: [f32; 4]) -> (Color, f32) {
+    let [r, g, b, a] = rgba;
+    (Color::rgb(r, g, b), a.clamp(0.0, 1.0))
+}
+
+fn spawn_inspector_color(
+    mut ent: EntitiesHolderMut,
+    ent_last: EntityId,
+    ent_parent: EntityId,
+    path: ReflectPath,
+    rgba: [f32; 4],
+    material_panel: AssetHandle<Material>,
+) -> EntityId {
+    let (swatch_color, alpha) = swatch_colors(rgba);
+
+    if let Some(value_c) = ent.get_component_mut::<InspectorValueComponent>(ent_last)
+        && let InspectorValueComponentTy::Color {
+            swatch,
+            alpha_fill,
+            rgba: last_rgba,
+            ..
+        } = &mut value_c.ty
+    {
+        *last_rgba = rgba;
+        let (swatch, alpha_fill) = (*swatch, *alpha_fill);
+        value_c.path = path;
+
+        if let Some(image_c) = ent.get_component_mut::<ImageComponent>(swatch) {
+            image_c.color = swatch_color;
+        }
+        if let Some(rect_c) = ent.get_component_mut::<LocalRectComponent>(alpha_fill) {
+            rect_c.scale.x = UiVal::pw(alpha).into();
+        }
+        return ent_last;
+    }
+
+    destroy_entity_and_children(ent.as_mut(), ent_last);
+
+    let ent_root = ent.create_entity();
+    let ent_box = ent.create_entity();
+    let ent_swatch = ent.create_entity();
+    let ent_alpha_track = ent.create_entity();
+    let ent_alpha_fill = ent.create_entity();
+
+    ent.set_components(
+        ent_root,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                scale: Vec2::new(UiVal::pd(1.0).into(), FIELD_HEIGHT.into()),
+                ..Default::default()
+            },
+            InspectorValueComponent {
+                path,
+                ty: InspectorValueComponentTy::Color {
+                    button: ent_box,
+                    swatch: ent_swatch,
+                    alpha_fill: ent_alpha_fill,
+                    rgba,
+                    picker_request_id: 0,
+                },
+            },
+        ),
+    );
+    set_parent(ent.as_mut(), ent_root, ent_parent);
+
+    let panel = |color: Color| {
+        (
+            MaterialComponent {
+                material: material_panel.clone(),
+            },
+            BatchedMeshComponent::default(),
+            ImageComponent {
+                color,
+                ..Default::default()
+            },
+        )
+    };
+
+    ent.set_components(
+        ent_box,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent::default(),
+            ButtonComponent::default(),
+        ),
+    );
+    ent.set_components(ent_box, panel(PAL.border_default));
+    set_parent(ent.as_mut(), ent_box, ent_root);
+
+    ent.set_components(
+        ent_swatch,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                parent_padding_min: Vec2::splat(UiVal::px(1.0)),
+                parent_padding_max: Vec2::splat(UiVal::px(1.0)),
+                ..Default::default()
+            },
+        ),
+    );
+    ent.set_components(ent_swatch, panel(swatch_color));
+    set_parent(ent.as_mut(), ent_swatch, ent_box);
+
+    ent.set_components(
+        ent_alpha_track,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                anchor: Vec2::new(0.0, 1.0),
+                pivot: Vec2::new(0.0, 1.0),
+                scale: Vec2::new(UiVal::pw(1.0).into(), UiVal::px(COLOR_ALPHA_STRIP_HEIGHT).into()),
+                ..Default::default()
+            },
+        ),
+    );
+    ent.set_components(ent_alpha_track, panel(Color::BLACK));
+    set_parent(ent.as_mut(), ent_alpha_track, ent_swatch);
+
+    ent.set_components(
+        ent_alpha_fill,
+        (
+            GlobalRectComponent::default(),
+            LocalRectComponent {
+                anchor: Vec2::new(0.0, 0.5),
+                pivot: Vec2::new(0.0, 0.5),
+                scale: Vec2::new(UiVal::pw(alpha).into(), UiVal::ph(1.0).into()),
+                ..Default::default()
+            },
+        ),
+    );
+    ent.set_components(ent_alpha_fill, panel(Color::WHITE));
+    set_parent(ent.as_mut(), ent_alpha_fill, ent_alpha_track);
 
     ent_root
 }
@@ -786,7 +938,7 @@ pub fn spawn_text_ent(
     ent.add_component(
         ent_root,
         ImageComponent {
-            color: Vec4::splat(0.0),
+            color: Color::TRANSPARENT,
             ..Default::default()
         },
     )
@@ -1124,7 +1276,7 @@ pub fn spawn_hierarchy_entry(
                 material: material_panel.clone(),
             },
             ImageComponent {
-                color: Vec4::splat(0.0),
+                color: Color::TRANSPARENT,
                 ..Default::default()
             },
         ),

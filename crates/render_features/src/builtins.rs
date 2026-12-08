@@ -1,7 +1,7 @@
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ecs::{ResourcesHolderMut, ResourcesHolderRef, WorldDataMut};
 use aphyn_ffi::FfiOption;
-use aphyn_math::Vec4;
+use aphyn_math::Color;
 use aphyn_render::{
     Material, MaterialData, MaterialDataValue, MaterialInput, MaterialPassTarget, MaterialTemplate, MaterialTemplatePass,
     MaterialTextureBinding, MaterialTextureFallback, MaterialValueBinding, RenderApiResource, SHADOW_CASTER_SHADER_WGSL,
@@ -151,8 +151,8 @@ pub fn shadow_caster_template_pass(shadow_caster: AssetHandle<Shader>) -> Materi
 }
 
 const STANDARD_VALUES: [(&str, MaterialDataValue); 6] = [
-    ("color", MaterialDataValue::Vec4(Vec4::splat(1.0))),
-    ("emission_color", MaterialDataValue::Vec4(Vec4::splat(0.0))),
+    ("color", MaterialDataValue::Color(Color::WHITE)),
+    ("emission_color", MaterialDataValue::Color(Color::TRANSPARENT)),
     ("metallic", MaterialDataValue::F32(0.0)),
     ("roughness", MaterialDataValue::F32(0.5)),
     ("alpha_threshold", MaterialDataValue::F32(0.5)),

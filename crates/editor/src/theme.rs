@@ -21,83 +21,70 @@ pub const BORDER: f32 = 1.0;
 
 pub static PAL: LazyLock<Palette> = LazyLock::new(Palette::dark);
 
-pub fn srgb(hex: &str) -> Vec4<f32> {
-    Vec4::from_array(parse_color_srgba_to_linear_f32(hex).unwrap())
+pub fn srgb(hex: &str) -> Color {
+    Color::from_srgba_hex(hex).unwrap()
 }
 
 // the opaque UI template discards fragments below the alpha threshold, so translucent design tokens are pre-blended;
 // in sRGB, as the design tool (a browser) composites them
-pub fn blend(top: Vec4<f32>, bottom: Vec4<f32>, alpha: f32) -> Vec4<f32> {
+pub fn blend(top: Color, bottom: Color, alpha: f32) -> Color {
     let channel = |t: f32, b: f32| {
         let (t, b) = (linear_to_srgb(t), linear_to_srgb(b));
         srgb_to_linear(b + (t - b) * alpha)
     };
-    Vec4::new(
-        channel(top.x, bottom.x),
-        channel(top.y, bottom.y),
-        channel(top.z, bottom.z),
-        1.0,
-    )
-}
-
-fn linear_to_srgb(v: f32) -> f32 {
-    if v <= 0.0031308 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    }
+    Color::rgb(channel(top.r, bottom.r), channel(top.g, bottom.g), channel(top.b, bottom.b))
 }
 
 pub struct Palette {
-    pub night_950: Vec4<f32>,
-    pub night_600: Vec4<f32>,
-    pub night_500: Vec4<f32>,
-    pub night_300: Vec4<f32>,
+    pub night_950: Color,
+    pub night_600: Color,
+    pub night_500: Color,
+    pub night_300: Color,
 
-    pub bg_app: Vec4<f32>,
-    pub bg_sunken: Vec4<f32>,
-    pub bg_viewport: Vec4<f32>,
+    pub bg_app: Color,
+    pub bg_sunken: Color,
+    pub bg_viewport: Color,
 
-    pub surface_panel: Vec4<f32>,
-    pub surface_raised: Vec4<f32>,
-    pub surface_overlay: Vec4<f32>,
-    pub surface_input: Vec4<f32>,
-    pub surface_hover: Vec4<f32>,
-    pub surface_selected: Vec4<f32>,
+    pub surface_panel: Color,
+    pub surface_raised: Color,
+    pub surface_overlay: Color,
+    pub surface_input: Color,
+    pub surface_hover: Color,
+    pub surface_selected: Color,
 
-    pub border_subtle: Vec4<f32>,
-    pub border_default: Vec4<f32>,
-    pub border_strong: Vec4<f32>,
-    pub border_focus: Vec4<f32>,
+    pub border_subtle: Color,
+    pub border_default: Color,
+    pub border_strong: Color,
+    pub border_focus: Color,
 
-    pub text_1: Vec4<f32>,
-    pub text_2: Vec4<f32>,
-    pub text_3: Vec4<f32>,
-    pub text_disabled: Vec4<f32>,
-    pub text_on_accent: Vec4<f32>,
+    pub text_1: Color,
+    pub text_2: Color,
+    pub text_3: Color,
+    pub text_disabled: Color,
+    pub text_on_accent: Color,
 
-    pub accent: Vec4<f32>,
-    pub accent_hover: Vec4<f32>,
-    pub accent_fg: Vec4<f32>,
-    pub highlight: Vec4<f32>,
-    pub danger: Vec4<f32>,
-    pub danger_soft_on_hover: Vec4<f32>,
-    pub warning: Vec4<f32>,
-    pub warning_soft_on_panel: Vec4<f32>,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_fg: Color,
+    pub highlight: Color,
+    pub danger: Color,
+    pub danger_soft_on_hover: Color,
+    pub warning: Color,
+    pub warning_soft_on_panel: Color,
 
-    pub axis_x: Vec4<f32>,
-    pub axis_y: Vec4<f32>,
-    pub axis_z: Vec4<f32>,
+    pub axis_x: Color,
+    pub axis_y: Color,
+    pub axis_z: Color,
 
-    pub bilberry_500: Vec4<f32>,
-    pub bloom_400: Vec4<f32>,
-    pub bloom_600: Vec4<f32>,
-    pub juice_300: Vec4<f32>,
-    pub resin_300: Vec4<f32>,
-    pub leaf_200: Vec4<f32>,
-    pub leaf_400: Vec4<f32>,
+    pub bilberry_500: Color,
+    pub bloom_400: Color,
+    pub bloom_600: Color,
+    pub juice_300: Color,
+    pub resin_300: Color,
+    pub leaf_200: Color,
+    pub leaf_400: Color,
 
-    pub transparent: Vec4<f32>,
+    pub transparent: Color,
 }
 
 impl Palette {
@@ -170,7 +157,7 @@ impl Palette {
             leaf_200: srgb("#C3D8BFff"),
             leaf_400: srgb("#6E9B67ff"),
 
-            transparent: Vec4::splat(0.0),
+            transparent: Color::TRANSPARENT,
         }
     }
 }

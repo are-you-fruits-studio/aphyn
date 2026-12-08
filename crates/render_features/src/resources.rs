@@ -1,7 +1,7 @@
 use aphyn_asset_storage::AssetHandle;
 use aphyn_ecs::Resource;
 use aphyn_ffi::*;
-use aphyn_math::{Vec3, Vec4};
+use aphyn_math::{Color, Vec3};
 use aphyn_render::{CLUSTER_PAIRS_CAPACITY_DEFAULT, RenderSpace, Shader, StandardGlobalBindings, StandardTexture};
 use aphyn_render_core::{GpuBindingOwned, GpuSampler, GpuTexture};
 
@@ -11,7 +11,7 @@ pub struct GizmoLine {
     pub start: Vec3<f32>,
     pub end: Vec3<f32>,
     // todo: transparency.
-    pub color: Vec4<f32>,
+    pub color: Color,
 }
 
 #[repr(C)]

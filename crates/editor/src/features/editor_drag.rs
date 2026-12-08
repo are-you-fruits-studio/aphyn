@@ -180,12 +180,7 @@ pub fn update_drag_ghost_system(
                 material: assets.material_panel.clone(),
             },
             ImageComponent {
-                color: Vec4::new(
-                    PAL.surface_overlay.x,
-                    PAL.surface_overlay.y,
-                    PAL.surface_overlay.z,
-                    GHOST_ALPHA,
-                ),
+                color: PAL.surface_overlay.with_alpha(GHOST_ALPHA),
                 is_y_inverted: true,
                 ..Default::default()
             },

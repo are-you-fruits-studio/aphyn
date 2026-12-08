@@ -136,7 +136,7 @@
 //! are [`MaterialTemplatePass`]es: a [`Shader`] handle, an absolute `u64` order (the render pass
 //! orders of `aphyn_render_features`), a [`MaterialPassTarget`] (`Main`, `Transparent`, `Shadow`: depth only, repeated per shadow map tile,
 //! or `DepthNormals`: the view's depth plus the scene normals texture), and the
-//! pass's mapping from inputs to the shader: a [`MaterialValueBinding`] puts an `F32` / `Vec4` input
+//! pass's mapping from inputs to the shader: a [`MaterialValueBinding`] puts an `F32` / `Vec4` / `Color` input
 //! into the named member of the uniform (or read-only storage) buffer at `(group, binding)`, a
 //! [`MaterialTextureBinding`] binds a texture input's texture and optionally its sampler. Group 0
 //! belongs to the engine (camera, lights and shadows, see [`StandardGlobalBindings`]); material inputs use
@@ -151,11 +151,11 @@
 //!
 //! ```
 //! use aphyn_asset_storage::AssetHandle;
-//! use aphyn_math::Vec4;
+//! use aphyn_math::Color;
 //! use aphyn_render::*;
 //!
 //! let mut template = MaterialTemplate::default();
-//! template.inputs.insert("color".into(), MaterialInput::new(MaterialDataValue::Vec4(Vec4::splat(1.0))));
+//! template.inputs.insert("color".into(), MaterialInput::new(MaterialDataValue::Color(Color::WHITE)));
 //! template.passes.push(MaterialTemplatePass {
 //!     shader: AssetHandle::EMPTY, // the `Shader` asset of this pass
 //!     order: 5_000_000,
@@ -168,15 +168,15 @@
 //! #### Materials
 //!
 //! A [`Material`] references its template and holds a [`MaterialData`]: a map from input name to
-//! [`MaterialDataValue`] (`F32`, `Vec4`, or a texture [`AssetHandle`](aphyn_asset_storage::AssetHandle)),
+//! [`MaterialDataValue`] (`F32`, `Vec4`, `Color`, or a texture [`AssetHandle`](aphyn_asset_storage::AssetHandle)),
 //! plus the material's GPU data. [`create_material`](RenderApiResource::create_material) reconciles the
 //! data with the template (one value per input, in the template's order: unknown entries are dropped,
 //! missing ones and ones of another kind get the default) and builds the GPU data: one uniform buffer
 //! per mapped `(group, binding)` of every pass, sized from the shader's reflected layout. A pass whose
 //! mapping does not match its shader (unknown input or member, wrong type, a material binding left
-//! unmapped) is printed and disabled. `Vec4` values are uploaded as is, so colors are linear.
+//! unmapped) is printed and disabled. `Vec4` and `Color` values are uploaded as is (a `vec4<f32>`), so colors are linear.
 //!
-//! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_texture` and their
+//! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_color`, `get_texture` and their
 //! `*_mut` forms); they return `None` when the name is missing or holds another kind of value. Every
 //! `*_mut` accessor bumps the entry's [`snapshot`](MaterialDataEntry::snapshot), and
 //! [`upload_material_changes`](RenderApiResource::upload_material_changes) rewrites exactly the
@@ -668,9 +668,11 @@
 //! `Material` implements `Serializable` by hand to serialize only `template` and `data` (the derive
 //! has no skip attribute), with the same shape the derive would produce. Inputs and their kinds are
 //! fixed by the template, so the material data carries neither: `MaterialDataEntry` serializes as its
-//! inner value only (a number, an `x`/`y`/`z`/`w` map, or a texture key; no variant, no snapshot), and
-//! `MaterialData` as a rigid map (so the editor inspector offers no variant dropdown and no add/remove
-//! buttons). Deserialization never creates, removes or retypes entries: each existing entry reads its
+//! inner value only (a number, an `x`/`y`/`z`/`w` or `r`/`g`/`b`/`a` map, or a texture key; no variant, no snapshot), and
+//! `MaterialData` as a rigid map. Its reflector is a rigid map too (no insert/remove, so the editor
+//! inspector offers no add/remove buttons), and the inspector shows each `MaterialDataEntry` as its
+//! payload only, without a variant dropdown (the editor special-cases the type); the template's
+//! `MaterialInput::default` keeps its dropdown. Deserialization never creates, removes or retypes entries: each existing entry reads its
 //! value in its current kind, and names without an entry are reported and skipped. A bare
 //! deserialization of a `Material` therefore drops its data; `aphyn_asset_loading` resolves the
 //! template first and seeds the data with [`reconcile`](MaterialData::reconcile). Serialization is

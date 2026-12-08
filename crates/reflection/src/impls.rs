@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use aphyn_ffi::{FfiIndexMap, FfiOption, FfiSmallString, FfiString, FfiVec};
-use aphyn_math::{Mat, Quat, Vec2, Vec3, Vec4};
+use aphyn_math::{Color, Mat, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
     EnumReflectorBuilder, ListReflectorBuilder, MapReflectorBuilder, Reflectable, Reflector, StructReflectorBuilder,
@@ -234,6 +234,19 @@ impl<T: 'static> Reflectable for Vec4<T> {
             .field("y", |v| Some(&v.y), |v| Some(&mut v.y))
             .field("z", |v| Some(&v.z), |v| Some(&mut v.z))
             .field("w", |v| Some(&v.w), |v| Some(&mut v.w))
+            .build()
+    }
+}
+
+impl Reflectable for Color {
+    fn reflector() -> Reflector {
+        StructReflectorBuilder::<Self>::new()
+            .field("r", |v| Some(&v.r), |v| Some(&mut v.r))
+            .field("g", |v| Some(&v.g), |v| Some(&mut v.g))
+            .field("b", |v| Some(&v.b), |v| Some(&mut v.b))
+            .field("a", |v| Some(&v.a), |v| Some(&mut v.a))
+            .default_fn(Some(Self::default))
+            .clone_fn(Some(Self::clone))
             .build()
     }
 }

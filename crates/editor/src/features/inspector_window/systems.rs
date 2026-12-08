@@ -4,6 +4,7 @@ use crate::{
     features::{
         asset_serialization::get_asset_type,
         clipboard::{EditorClipboard, EditorClipboardResource},
+        color_picker::ColorPickerResource,
         foldout::{FOLDOUT_WIDTH, FoldoutButtonComponent, FoldoutKey, FoldoutResource, FoldoutToggledEvent, spawn_foldout_arrow},
         game_window::GameViewFocusResource,
         generic_dropdown::{GenericDropdownResource, GenericDropdownStateTy},
@@ -1066,6 +1067,86 @@ pub fn toggle_inspector_checkbox_system(
         );
 
         push_inspector_edit(edited, &mut asset_edited_evt, &mut field_edited_evt);
+    }
+}
+
+pub fn open_inspector_color_picker_system(mut ent: EntitiesHolderMut, mut picker_res: ResMut<ColorPickerResource>) {
+    let clicked = ent
+        .query::<(EntityId, &InspectorValueComponent)>()
+        .iter()
+        .filter_map(|(ent_value, value_c)| match value_c.ty {
+            InspectorValueComponentTy::Color { button, rgba, .. } => ent
+                .get_component::<ButtonComponent>(button)
+                .filter(|button_c| button_c.was_clicked_this_frame)
+                .and_then(|_| ent.get_component::<GlobalRectComponent>(button))
+                .map(|rect| (ent_value, rgba, rect.center + Vec2::new(-0.5, 0.5) * rect.scale)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    for (ent_value, rgba, below_swatch) in clicked {
+        let id = picker_res.request(Color::from_array(rgba), below_swatch);
+        if let Some(value_c) = ent.get_component_mut::<InspectorValueComponent>(ent_value)
+            && let InspectorValueComponentTy::Color { picker_request_id, .. } = &mut value_c.ty
+        {
+            *picker_request_id = id;
+        }
+    }
+}
+
+pub fn apply_inspector_color_picker_system(
+    ent: EntitiesHolderRef,
+    mut picker_res: ResMut<ColorPickerResource>,
+    mut simulated_world: ResMut<SimulatedWorldResource>,
+    inspected_entity: Res<InspectedEntityResource>,
+    mut inspected_asset: ResMut<InspectedAssetResource>,
+    open_project: Res<OpenProjectResource>,
+    mut asset_edited_evt: EvtMut<AssetEditedEvent>,
+    mut field_edited_evt: EvtMut<EntityFieldEditedEvent>,
+) {
+    let owner = ent
+        .query::<(EntityId, &InspectorValueComponent)>()
+        .iter()
+        .find_map(|(ent_value, value_c)| match value_c.ty {
+            InspectorValueComponentTy::Color { picker_request_id, .. } if picker_res.is_open(picker_request_id) => {
+                Some((ent_value, picker_request_id))
+            }
+            _ => None,
+        });
+
+    // the edited value left the inspector (another selection, or it was rebuilt as another kind)
+    let Some((ent_value, id)) = owner else {
+        if picker_res.is_any_open() {
+            picker_res.close();
+        }
+        return;
+    };
+
+    return_if_not!(Some(simulated_world) = &mut simulated_world.0);
+    return_if_not!(Some(color) = picker_res.take_changed(id));
+
+    let edited = apply_inspector_edit_to_simulated_world(
+        ent,
+        ent_value,
+        InspectorEdit::Color(color.into_array()),
+        simulated_world,
+        &inspected_entity,
+        &mut inspected_asset,
+        &open_project,
+    );
+
+    // one event per channel, so animation recording keys plain f32 tracks
+    let Some((asset_edited, field_edited)) = edited else {
+        return;
+    };
+    asset_edited_evt.push(asset_edited);
+    if let Some(field_edited) = field_edited {
+        for channel in COLOR_FIELDS {
+            field_edited_evt.push(EntityFieldEditedEvent {
+                path: field_edited.path.join(ReflectPathSegment::Field(channel.into())),
+                ..field_edited.clone()
+            });
+        }
     }
 }
 

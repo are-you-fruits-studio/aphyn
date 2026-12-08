@@ -51,6 +51,13 @@ pub enum InspectorValueComponentTy {
         mark: EntityId,
         is_checked: bool,
     },
+    Color {
+        button: EntityId,
+        swatch: EntityId,
+        alpha_fill: EntityId,
+        rgba: [f32; 4],
+        picker_request_id: u64,
+    },
 }
 
 #[derive(Component, Clone)]

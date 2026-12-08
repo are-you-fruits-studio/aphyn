@@ -163,7 +163,7 @@ use aphyn_collision::{
 use aphyn_app::FeatureInitCtx;
 use aphyn_ecs::{EntityId, Schedule, TypesRegistryCache};
 use aphyn_ffi::{FfiIndexMap, FfiOption, FfiSmallString, FfiString, FfiVec};
-use aphyn_math::{Mat, Mat3x3, Quat, Vec2, Vec3, Vec4};
+use aphyn_math::{Color, Mat, Mat3x3, Quat, Vec2, Vec3, Vec4};
 use aphyn_physics::{
     PhysicsMaterial, PhysicsMaterialComponent, RigidbodyComponent, RigidbodyForces, RigidbodyInterpolationComponent,
     RigidbodyInterpolationState, RigidbodyType,
@@ -324,6 +324,11 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     register_transserializer::<FfiVec<Vec2<f32>>>(types, "aphyn::FfiVec<aphyn::Vec2<f32>>", serializer);
     register_transserializer::<Vec3<f32>>(types, "aphyn::Vec3<f32>", serializer);
     register_transserializer::<Vec4<f32>>(types, "aphyn::Vec4<f32>", serializer);
+    register_transserializer::<Color>(types, "aphyn::Color", serializer);
+    register_transserializer::<Option<Color>>(types, "Option<aphyn::Color>", serializer);
+    register_transserializer::<FfiOption<Color>>(types, "aphyn::FfiOption<aphyn::Color>", serializer);
+    register_transserializer::<Vec<Color>>(types, "Vec<aphyn::Color>", serializer);
+    register_transserializer::<FfiVec<Color>>(types, "aphyn::FfiVec<aphyn::Color>", serializer);
     register_transserializer::<[Vec3<f32>; 3]>(types, "[aphyn::Vec3<f32>; 3]", serializer);
     register_transserializer::<Mat3x3<f32>>(types, "aphyn::Mat<3, 3, f32>", serializer);
     register_transserializer::<Quat<f32>>(types, "aphyn::Quat<f32>", serializer);
@@ -448,6 +453,11 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register_with_factories::<FfiVec<Vec2<f32>>>(types)
         .register_with_factories::<Vec3<f32>>(types)
         .register_with_factories::<Vec4<f32>>(types)
+        .register_with_factories::<Color>(types)
+        .register_with_factories::<Option<Color>>(types)
+        .register_with_factories::<FfiOption<Color>>(types)
+        .register_with_factories::<Vec<Color>>(types)
+        .register_with_factories::<FfiVec<Color>>(types)
         .register_with_factories::<[Vec3<f32>; 3]>(types)
         .register_with_factories::<Mat3x3<f32>>(types)
         .register_with_factories::<Quat<f32>>(types)

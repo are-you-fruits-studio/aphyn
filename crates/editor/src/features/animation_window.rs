@@ -1255,7 +1255,7 @@ pub fn preview_animation_system(mut window: ResMut<AnimationWindowResource>, mut
 
 // drawing
 
-pub(crate) fn set_text(ent: &mut EntitiesHolderMut, entity: EntityId, text: &str, color: Vec4<f32>) {
+pub(crate) fn set_text(ent: &mut EntitiesHolderMut, entity: EntityId, text: &str, color: Color) {
     if let Some(text_c) = ent.get_component_mut::<TextComponent>(entity) {
         if text_c.text.as_str() != text {
             text_c.text.clear();
@@ -1281,7 +1281,7 @@ fn button_entities<C: 'static + Component>(ent: &EntitiesHolderMut) -> Vec<Entit
     ent.query_filtered::<EntityId, WithFilter<C>>().iter().collect()
 }
 
-pub(crate) fn style_buttons<C: 'static + Component>(ent: &mut EntitiesHolderMut, color: Vec4<f32>, text: Option<&str>) {
+pub(crate) fn style_buttons<C: 'static + Component>(ent: &mut EntitiesHolderMut, color: Color, text: Option<&str>) {
     for ent_button in button_entities::<C>(ent) {
         if let Some(image_c) = ent.get_component_mut::<ImageComponent>(ent_button) {
             image_c.color = color;
