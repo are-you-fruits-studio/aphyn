@@ -29,6 +29,7 @@ pub(crate) const DS5_RUMBLE_V2_FIRMWARE: u16 = 0x0224;
 
 const DS4_FLAG_RUMBLE: u8 = 0x01;
 const DS4_FLAG_LIGHTBAR: u8 = 0x02;
+const RUMBLE_RESEND: Duration = Duration::from_secs(2);
 
 const EFFECT_OFF: u8 = 0x05;
 const EFFECT_FEEDBACK: u8 = 0x21;
@@ -256,10 +257,11 @@ pub(crate) struct OutputState {
     model: Model,
     rumble: [u8; 2],
     rumble_until: Option<Instant>,
+    rumble_sent_at: Option<Instant>,
     light: Option<[u8; 3]>,
     player_leds: Option<u8>,
     triggers: [TriggerEffect; 2],
-    sent_rumble: [u8; 2],
+    sent_rumble: Option<[u8; 2]>,
     sent_light: Option<[u8; 3]>,
     sent_player_leds: Option<u8>,
     sent_triggers: [Option<TriggerEffect>; 2],
@@ -272,10 +274,11 @@ impl OutputState {
             model,
             rumble: [0; 2],
             rumble_until: None,
+            rumble_sent_at: None,
             light: None,
             player_leds: None,
             triggers: [TriggerEffect::Off; 2],
-            sent_rumble: [0; 2],
+            sent_rumble: None,
             sent_light: None,
             sent_player_leds: None,
             sent_triggers: [None; 2],
@@ -312,25 +315,32 @@ impl OutputState {
             self.rumble = [0; 2];
             self.rumble_until = None;
         }
+        if self.sent_rumble != Some(self.rumble) {
+            self.rumble_sent_at = Some(now);
+        } else if self.rumble != [0; 2] && self.rumble_sent_at.is_some_and(|at| now.duration_since(at) >= RUMBLE_RESEND) {
+            self.sent_rumble = None;
+            self.rumble_sent_at = Some(now);
+        }
     }
 
     pub fn pending(&mut self, lights_ready: bool) -> Option<Output> {
-        let mut output = Output::default();
-        if self.rumble != self.sent_rumble {
-            output.rumble = Some(self.rumble);
-            self.sent_rumble = self.rumble;
+        if self.model == Model::DualShock4 {
+            return self.pending_ds4();
         }
-        if self.model.is_dualsense() {
-            for side in 0..2 {
-                if self.sent_triggers[side] != Some(self.triggers[side]) {
-                    output.triggers[side] = Some(trigger_effect(self.triggers[side]));
-                    self.sent_triggers[side] = Some(self.triggers[side]);
-                }
+        let mut output = Output::default();
+        if self.sent_rumble != Some(self.rumble) {
+            output.rumble = Some(self.rumble);
+            self.sent_rumble = Some(self.rumble);
+        }
+        for side in 0..2 {
+            if self.sent_triggers[side] != Some(self.triggers[side]) {
+                output.triggers[side] = Some(trigger_effect(self.triggers[side]));
+                self.sent_triggers[side] = Some(self.triggers[side]);
             }
         }
         let lights_changed = self.light != self.sent_light || self.player_leds != self.sent_player_leds;
         if lights_changed && lights_ready {
-            if self.model.is_dualsense() && !self.lights_reset {
+            if !self.lights_reset {
                 self.lights_reset = true;
                 output.reset_lights = true;
                 return Some(output);
@@ -347,20 +357,30 @@ impl OutputState {
         (output != Output::default()).then_some(output)
     }
 
+    fn pending_ds4(&mut self) -> Option<Output> {
+        if self.sent_rumble == Some(self.rumble) && self.sent_light == self.light {
+            return None;
+        }
+        self.sent_rumble = Some(self.rumble);
+        self.sent_light = self.light;
+        Some(Output {
+            rumble: Some(self.rumble),
+            light: self.light,
+            ..Default::default()
+        })
+    }
+
     pub fn release(&mut self) -> Output {
         self.rumble = [0; 2];
         self.rumble_until = None;
         self.triggers = [TriggerEffect::Off; 2];
-        self.sent_rumble = [0; 2];
+        self.sent_rumble = Some([0; 2]);
         self.sent_triggers = [Some(TriggerEffect::Off); 2];
-        let triggers = if self.model.is_dualsense() {
-            [Some(off()); 2]
-        } else {
-            [None; 2]
-        };
+        let dualsense = self.model.is_dualsense();
         Output {
             rumble: Some([0; 2]),
-            triggers,
+            light: if dualsense { None } else { self.sent_light },
+            triggers: if dualsense { [Some(off()); 2] } else { [None; 2] },
             ..Default::default()
         }
     }
@@ -631,7 +651,7 @@ mod tests {
         let mut state = OutputState::new(Model::DualSense);
         let first = state.pending(true).unwrap();
         assert_eq!(first.triggers, [Some(OFF); 2], "triggers are freed on connect");
-        assert_eq!(first.rumble, None);
+        assert_eq!(first.rumble, Some([0, 0]), "rumble is stopped on connect");
         assert_eq!(state.pending(true), None);
 
         state.apply(GamepadCommand::Light([1, 2, 3]), now);
@@ -703,7 +723,13 @@ mod tests {
             },
             now,
         );
-        assert_eq!(state.pending(true), None);
+        assert_eq!(
+            state.pending(true),
+            Some(Output {
+                rumble: Some([0, 0]),
+                ..Default::default()
+            })
+        );
         state.apply(GamepadCommand::Light([4, 5, 6]), now);
         assert_eq!(
             state.pending(true).unwrap().light,
@@ -711,6 +737,91 @@ mod tests {
             "no LED reset on a DualShock 4"
         );
         assert_eq!(state.release().triggers, [None; 2]);
+    }
+
+    fn rumble(strong: f32, weak: f32, duration_ms: u32) -> GamepadCommand {
+        GamepadCommand::Rumble {
+            strong,
+            weak,
+            duration_ms,
+        }
+    }
+
+    #[test]
+    fn the_first_report_stops_rumble_on_every_model() {
+        for model in [Model::DualShock4, Model::DualSense, Model::DualSenseEdge] {
+            let mut state = OutputState::new(model);
+            assert_eq!(state.pending(false).unwrap().rumble, Some([0, 0]), "{model:?}");
+            assert_eq!(state.pending(false), None, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn every_dualshock4_report_carries_rumble_and_the_light() {
+        let now = Instant::now();
+        let mut state = OutputState::new(Model::DualShock4);
+        state.pending(true);
+        state.apply(GamepadCommand::Light([9, 8, 7]), now);
+        let out = state.pending(true).unwrap();
+        assert_eq!((out.rumble, out.light), (Some([0, 0]), Some([9, 8, 7])));
+
+        state.apply(rumble(1.0, 0.0, 1000), now);
+        let out = state.pending(true).unwrap();
+        assert_eq!(
+            (out.rumble, out.light),
+            (Some([255, 0]), Some([9, 8, 7])),
+            "a rumble does not drop the light"
+        );
+        let usb = Target {
+            model: Model::DualShock4,
+            link: Link::Usb,
+            rumble_v2: false,
+        };
+        assert_eq!(report(usb, &out, 0)[..9], [0x05, 0x03, 0, 0, 0, 255, 9, 8, 7]);
+
+        let released = state.release();
+        assert_eq!((released.rumble, released.light), (Some([0, 0]), Some([9, 8, 7])));
+    }
+
+    #[test]
+    fn a_repeated_rumble_extends_its_deadline_without_a_new_report() {
+        let start = Instant::now();
+        let mut state = OutputState::new(Model::DualShock4);
+        state.pending(true);
+        for frame in 0..30u64 {
+            let now = start + Duration::from_millis(16 * frame);
+            state.apply(rumble(0.5, 0.5, 100), now);
+            state.expire(now);
+            let out = state.pending(true);
+            assert_eq!(out.is_some(), frame == 0, "frame {frame}");
+        }
+        let last = start + Duration::from_millis(16 * 29);
+        state.expire(last + Duration::from_millis(99));
+        assert_eq!(state.pending(true), None);
+        state.expire(last + Duration::from_millis(100));
+        assert_eq!(state.pending(true).unwrap().rumble, Some([0, 0]));
+    }
+
+    #[test]
+    fn an_active_rumble_is_sent_again_every_two_seconds() {
+        let start = Instant::now();
+        let mut state = OutputState::new(Model::DualSense);
+        state.pending(true);
+        state.apply(rumble(1.0, 1.0, 10_000), start);
+        state.expire(start);
+        assert_eq!(state.pending(true).unwrap().rumble, Some([255, 255]));
+        state.expire(start + Duration::from_millis(1999));
+        assert_eq!(state.pending(true), None);
+        state.expire(start + RUMBLE_RESEND);
+        assert_eq!(state.pending(true).unwrap().rumble, Some([255, 255]));
+        state.expire(start + RUMBLE_RESEND + Duration::from_millis(1999));
+        assert_eq!(state.pending(true), None);
+
+        state.apply(rumble(0.0, 0.0, 0), start + RUMBLE_RESEND * 2);
+        state.expire(start + RUMBLE_RESEND * 2);
+        assert_eq!(state.pending(true).unwrap().rumble, Some([0, 0]));
+        state.expire(start + RUMBLE_RESEND * 5);
+        assert_eq!(state.pending(true), None, "a stopped rumble is not resent");
     }
 
     #[test]

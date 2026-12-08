@@ -254,6 +254,10 @@ pub(crate) fn bt_crc_ok(data: &[u8]) -> bool {
     crc == le32(data, BT_INPUT_LEN - 4)
 }
 
+pub(crate) fn dongle_status(data: &[u8]) -> Option<bool> {
+    (data.first() == Some(&0x01) && data.len() >= 64).then(|| data[31] & 0x04 == 0)
+}
+
 pub(crate) fn parse_input(model: Model, link: Link, data: &[u8]) -> Option<RawState> {
     match (data.first()?, model) {
         (0x01, _) if link == Link::Usb && data.len() >= 64 => Some(match model {
@@ -400,6 +404,21 @@ mod tests {
     use crate::GamepadInputStorage;
     use crate::sony::output::crc32;
     use crate::sony::write_input;
+
+    #[test]
+    fn the_ds4_adapter_reports_a_pad_only_while_one_is_paired() {
+        let mut data = [0u8; 64];
+        data[0] = 0x01;
+        assert_eq!(dongle_status(&data), Some(true));
+        data[31] = 0x04;
+        assert_eq!(dongle_status(&data), Some(false));
+        data[31] = 0xfb;
+        assert_eq!(dongle_status(&data), Some(true), "only bit 2 counts");
+        assert_eq!(dongle_status(&data[..10]), None, "simple report");
+        data[0] = 0x11;
+        assert_eq!(dongle_status(&data), None);
+        assert_eq!(dongle_status(&[]), None);
+    }
 
     fn mask(buttons: &[GamepadButton]) -> u32 {
         buttons.iter().fold(0, |mask, button| mask | bit(*button))

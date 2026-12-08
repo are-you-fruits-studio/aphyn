@@ -1,8 +1,11 @@
+mod claims;
 mod device;
 mod output;
 mod report;
 
 use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::GamepadAxis;
 use crate::GamepadButton;
@@ -14,6 +17,7 @@ use crate::GamepadInfo;
 use crate::GamepadInputStorage;
 use crate::host::Ids;
 use crate::host::Pads;
+use crate::sony::claims::Claims;
 use crate::sony::device::Discovery;
 use crate::sony::device::Out;
 use crate::sony::device::PadLink;
@@ -23,9 +27,11 @@ use crate::sony::report::Link;
 use crate::sony::report::MAPPED_BUTTONS;
 use crate::sony::report::bit;
 
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
+
 struct Tracked {
     link: Arc<PadLink>,
-    id: usize,
+    id: Option<usize>,
     motion: bool,
 }
 
@@ -33,7 +39,7 @@ pub(crate) struct SonyBackend {
     registry: Arc<Registry>,
     discovery: Option<Discovery>,
     tracked: Vec<Tracked>,
-    claimed: Vec<(u16, u16)>,
+    claims: Claims,
     released: bool,
 }
 
@@ -44,7 +50,7 @@ impl SonyBackend {
             discovery: Discovery::start(registry.clone()),
             registry,
             tracked: Vec::new(),
-            claimed: Vec::new(),
+            claims: Claims::default(),
             released: false,
         }
     }
@@ -53,24 +59,43 @@ impl SonyBackend {
         if self.released {
             return;
         }
+        let now = Instant::now();
+        let claims = &mut self.claims;
         self.tracked.retain(|tracked| {
-            let alive = tracked.link.is_alive();
-            if !alive {
-                pads.remove_swap(&tracked.id);
+            if tracked.link.is_alive() {
+                return true;
             }
-            alive
+            if let Some(id) = tracked.id {
+                pads.remove_swap(&id);
+            }
+            claims.lost((tracked.link.vendor_id, tracked.link.product_id), now);
+            false
         });
         self.registry.prune();
         for link in self.registry.pads() {
-            if self.tracked.iter().any(|tracked| Arc::ptr_eq(&tracked.link, &link)) {
-                continue;
+            if link.is_ready() && !self.tracked.iter().any(|tracked| Arc::ptr_eq(&tracked.link, &link)) {
+                self.tracked.push(Tracked {
+                    link,
+                    id: None,
+                    motion: false,
+                });
             }
-            let id = ids.next();
-            pads.insert(id, GamepadInputStorage::with_info(info(&link)));
-            self.tracked.push(Tracked { link, id, motion: false });
         }
         for tracked in &mut self.tracked {
-            let Some(pad) = pads.get_mut(&tracked.id) else {
+            match (tracked.link.is_connected(), tracked.id) {
+                (true, None) => {
+                    let id = ids.next();
+                    pads.insert(id, GamepadInputStorage::with_info(info(&tracked.link)));
+                    tracked.id = Some(id);
+                    tracked.motion = false;
+                }
+                (false, Some(id)) => {
+                    pads.remove_swap(&id);
+                    tracked.id = None;
+                }
+                _ => (),
+            }
+            let Some(pad) = tracked.id.and_then(|id| pads.get_mut(&id)) else {
                 continue;
             };
             for command in GamepadInputStorage::take_commands(pad) {
@@ -83,15 +108,21 @@ impl SonyBackend {
             let (input, latched) = tracked.link.take_input();
             write_input(pad, &input, latched, tracked.motion);
         }
-        self.claimed = self
-            .tracked
-            .iter()
-            .map(|tracked| (tracked.link.vendor_id, tracked.link.product_id))
-            .collect();
+        self.claims.set_open(
+            self.tracked
+                .iter()
+                .map(|tracked| (tracked.link.vendor_id, tracked.link.product_id))
+                .collect(),
+        );
+        self.claims.expire(now);
     }
 
-    pub fn claims(&self, vendor_id: u16, product_id: u16) -> bool {
-        self.claimed.contains(&(vendor_id, product_id))
+    pub fn claims(&self, vendor_id: u16, product_id: u16) -> usize {
+        self.claims.count((vendor_id, product_id))
+    }
+
+    pub fn gilrs_disconnected(&mut self, vendor_id: u16, product_id: u16) {
+        self.claims.released_by_gilrs((vendor_id, product_id));
     }
 
     pub fn release(&mut self) {
@@ -99,12 +130,13 @@ impl SonyBackend {
             return;
         }
         self.released = true;
+        let deadline = Instant::now() + RELEASE_TIMEOUT;
         if let Some(discovery) = &mut self.discovery {
-            discovery.stop();
+            discovery.stop(deadline);
         }
-        self.registry.stop_all();
+        self.registry.stop_all(deadline);
         self.tracked.clear();
-        self.claimed.clear();
+        self.claims = Claims::default();
     }
 }
 

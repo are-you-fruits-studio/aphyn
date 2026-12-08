@@ -1,10 +1,10 @@
 use aphyn_ffi::FfiIndexMap;
 
-use crate::GamepadCommand;
 use crate::GamepadInputStorage;
 use crate::gilrs_backend::GilrsBackend;
 use crate::sony::SonyBackend;
 use crate::xbox::XboxBackend;
+use crate::xbox::has_trigger_motors;
 
 pub(crate) type Pads = FfiIndexMap<usize, GamepadInputStorage>;
 
@@ -51,9 +51,12 @@ impl GamepadHost {
             return;
         };
         let sony = &self.sony;
-        gilrs.update(pads, &mut self.ids, &|vendor_id, product_id| {
+        let disconnected = gilrs.update(pads, &mut self.ids, &|(vendor_id, product_id)| {
             sony.claims(vendor_id, product_id)
         });
+        for (vendor_id, product_id) in disconnected {
+            self.sony.gilrs_disconnected(vendor_id, product_id);
+        }
 
         let mut owned: Vec<(usize, u16, u16)> = gilrs
             .owned()
@@ -63,27 +66,17 @@ impl GamepadHost {
         owned.sort_unstable();
         self.xbox.update(&owned);
 
-        for (id, ..) in owned {
+        for (id, vendor_id, product_id) in owned {
             let Some(pad) = pads.get_mut(&id) else {
                 continue;
             };
             if self.xbox.drives(id) {
                 let features = &mut GamepadInputStorage::info_mut(pad).features;
                 features.has_rumble = true;
-                features.has_trigger_rumble = true;
+                features.has_trigger_rumble = has_trigger_motors(vendor_id, product_id);
             }
             for command in GamepadInputStorage::take_commands(pad) {
-                if self.xbox.apply(id, command) {
-                    continue;
-                }
-                if let GamepadCommand::Rumble {
-                    strong,
-                    weak,
-                    duration_ms,
-                } = command
-                {
-                    gilrs.rumble(id, strong, weak, duration_ms);
-                }
+                self.xbox.apply(id, command);
             }
         }
     }
@@ -91,9 +84,6 @@ impl GamepadHost {
     pub fn release(&mut self) {
         self.sony.release();
         self.xbox.release();
-        if let Some(gilrs) = &mut self.gilrs {
-            gilrs.release();
-        }
     }
 }
 

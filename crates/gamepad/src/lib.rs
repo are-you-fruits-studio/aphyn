@@ -54,7 +54,8 @@
 //! ```
 //!
 //! [`set_rumble(strong, weak, duration_ms)`](GamepadInputStorage::set_rumble) drives the low and high frequency motors
-//! (0..1) for the given time; a zero duration or zero levels stop them.
+//! (0..1) for the given time; a zero duration or zero levels stop them. Sending the same levels again before the time
+//! runs out extends it, so a game can repeat a short rumble every frame to hold it.
 //! [`set_trigger_rumble(left, right, duration_ms)`](GamepadInputStorage::set_trigger_rumble) drives the trigger motors
 //! of pads that have them (Xbox One and Series on Windows). [`set_light`](GamepadInputStorage::set_light) sets the light
 //! bar color until the next command or the end of the app (the light is not restored on exit); a pad keeps the color
@@ -76,25 +77,27 @@
 //!   +Y up (a pad lying flat reads about +9.81 on Y), +Z towards the player, counter-clockwise rotation positive.
 //! - Touchpad positions are 0..1 from the top-left corner of the pad's touchpad.
 //! - Ids are assigned on connection and never reused while the app runs; a pad that reconnects gets a new id, and so does
-//!   a PlayStation pad that HID takes over from `gilrs` a moment after it appeared.
+//!   a PlayStation pad that HID takes over from `gilrs` a moment after it appeared. A DualShock 4 on Sony's wireless
+//!   adapter appears only while a pad is paired with the adapter, and gets a new id each time one pairs.
 //! - [`GamepadFeatures`] are known on connection, except `has_analog_triggers` on pads driven by `gilrs`, which turns
 //!   true on the first analog trigger movement.
 //!
 //! #### Which pads get what
 //!
-//! Every pad the OS exposes works through `gilrs`: buttons, analog triggers, sticks, rumble where the platform
-//! supports it (not on Windows, where the Xbox layer drives it), name, ids and battery. PlayStation pads (DualShock 4,
-//! DualSense, DualSense Edge) are driven directly over HID when the process can open them, which adds motion, touchpad,
-//! light bar, player LEDs and DualSense trigger effects. On Windows, Xbox pads get rumble and trigger rumble. On exit
-//! the host stops rumble and turns trigger effects off.
+//! Every pad the OS exposes works through `gilrs`: buttons, analog triggers, sticks, name, ids and battery, but no
+//! rumble. PlayStation pads (DualShock 4, DualSense, DualSense Edge) are driven directly over HID when the process can
+//! open them, which adds rumble, motion, touchpad, light bar, player LEDs and DualSense trigger effects. On Windows,
+//! Xbox and compatible pads (those Windows.Gaming.Input lists as a `Gamepad`) get rumble, and Xbox One and Series pads
+//! also trigger rumble. Other pads have no rumble yet; on Linux it comes with the planned evdev backend that replaces
+//! `gilrs`. On exit the host stops rumble and turns trigger effects off.
 //!
 //! #### Device access on Linux
 //!
 //! HID goes through `/dev/hidraw*`, which only root can open unless a udev rule grants it to the logged-in user. Steam's
 //! `steam-devices` package ships such rules for USB and Bluetooth, so most players have them. Without access a
-//! PlayStation pad still works through `gilrs` with buttons, sticks, analog triggers and rumble, and
-//! [`GamepadInfo::is_limited`] is true, so a game can tell the player why the light bar, motion and trigger effects are
-//! missing. A game shipped outside Steam can install a rule like this one, for example as
+//! PlayStation pad still works through `gilrs` with buttons, sticks and analog triggers, and
+//! [`GamepadInfo::is_limited`] is true, so a game can tell the player why rumble, the light bar, motion and trigger
+//! effects are missing. A game shipped outside Steam can install a rule like this one, for example as
 //! `/etc/udev/rules.d/70-sony-gamepads.rules`:
 //!
 //! ```text
@@ -110,12 +113,20 @@
 //!
 //! [`GamepadHost`](host::GamepadHost) is created only by `aphyn_app`, on the event-loop thread, and updated once per
 //! frame, before the world runs. It lives in the public `host` module and is not re-exported at the crate root, so the
-//! facade's glob import does not hand it to games. Each frame it runs the Sony backend first, then `gilrs` (which skips
-//! any pad the Sony backend claims by vendor and product id), then the Xbox layer with the `gilrs` pads in id order,
-//! and finally the commands of the `gilrs` pads, each offered to the Xbox layer before `gilrs` rumble. Backends never
-//! block the frame: HID I/O runs on threads. `GamepadHost::release` (also run by `Drop`, when the event-loop handler is
-//! dropped after the loop returns or during a panic) stops rumble and trigger effects; a killed process cannot do this,
-//! so the Sony driver also turns a DualSense's triggers off on connect.
+//! facade's glob import does not hand it to games (the `host` module name itself does come along). Each frame it runs
+//! the Sony backend first, then `gilrs`, then the Xbox layer with the `gilrs` pads in id order, and finally hands the
+//! commands of the `gilrs` pads to the Xbox layer (other commands on them are dropped). Backends never block the frame:
+//! HID I/O runs on threads. `GamepadHost::release` (also run by `Drop`, when the event-loop handler is dropped after the
+//! loop returns or during a panic) stops rumble and trigger effects and waits at most 500 ms for the HID threads, then
+//! leaves the rest running, so exit never hangs on a pad that stopped answering; a killed process cannot do this, so the
+//! Sony driver also stops rumble and turns a DualSense's triggers off in its first report to a pad.
+//!
+//! The two backends see the same PlayStation pad, so `gilrs` skips the ones the Sony backend claims. Claims are counts
+//! per vendor and product id: `gilrs` skips, in its own id order, as many pads with those ids as the Sony backend has
+//! open, so a pad HID could not open stays on `gilrs`. HID and `gilrs` give no common serial, so with identical pads
+//! which physical pad `gilrs` skips is not guaranteed: when only some of them open over HID, one may show up twice and
+//! another not at all. When a HID pad's thread ends, its claim stays for 2 s or until `gilrs` reports a disconnect of a
+//! pad with the same ids, so an unplugged pad does not flash up as a `gilrs` pad for a frame.
 //! Every public type that crosses into a game is `#[repr(C)]` and uses `aphyn_ffi` containers, because games are
 //! dynamic libraries; `GamepadButton` and `GamepadAxis` keep the variant names of the `gilrs` enums they replaced.
 //!
@@ -133,20 +144,30 @@
 //!
 //! #### gilrs
 //!
-//! `gilrs` (pinned with `gilrs-core`) gives every pad its buttons, axes, `ButtonChanged` trigger values, name, ids and
-//! power state. It is built with force feedback off on Windows, where its thread rewrites every Windows.Gaming.Input
-//! pad's vibration every 50 ms with the trigger motors at 0.
+//! `gilrs` gives every pad its buttons, axes, `ButtonChanged` trigger values, name, ids and power state. A trigger value
+//! strictly between 0 and 1 sets `has_analog_triggers`; digital triggers send exactly 0 and 1. It is built with force
+//! feedback off on every platform, because its force feedback thread writes every pad that supports it every 50 ms,
+//! with zero when nothing plays, including the pads it skips: on Windows that rewrites every Windows.Gaming.Input pad's
+//! vibration with the trigger motors at 0, and on Linux the kernel's `hid-playstation` driver turns each write into an
+//! output report with the motors and its own light bar color, which stops our rumble and resets a DualShock 4's light.
 //!
 //! #### Sony pads (`sony/`)
 //!
 //! `SonyBackend` talks to DualShock 4 (054C:05C4, 09CC, dongle 0BA0), DualSense (0CE6) and DualSense Edge (0DF2) over
-//! HID (`hidapi`), on USB and Bluetooth. A discovery thread lists these ids every 2 s and opens new paths; each open pad
-//! gets its own thread that owns the `HidDevice`, reads the calibration feature report (DS4 USB 0x02, otherwise 0x05; on
-//! Bluetooth this also switches the pad from the simple 0x01 report to the full one) and, on a DualSense, the firmware
-//! report 0x20, then loops: apply queued commands, expire rumble, write an output report if anything changed,
-//! `read_timeout` 8 ms, parse, publish. `update()` only copies published state and forwards commands. A pad whose thread
-//! fails a read or write is removed; `claims(vid, pid)` is true only while such a pad is open, so `gilrs` keeps any pad
-//! HID cannot open and drops its duplicate otherwise.
+//! HID (`hidapi`), on USB and Bluetooth. A discovery thread lists these ids every 2 s and opens new paths; a path that
+//! fails to open, or whose pad thread ends within 10 s, waits before the next try (2 s, doubling up to 32 s). Each open
+//! pad gets its own thread that owns the `HidDevice`, reads the calibration feature report (DS4 USB 0x02, otherwise
+//! 0x05; on Bluetooth this also switches the pad from the simple 0x01 report to the full one) and, on a DualSense, the
+//! firmware report 0x20, marks the pad ready, then loops: apply queued commands, expire rumble, write an output report
+//! if anything changed, `read_timeout` 8 ms, parse, publish. `update()` only copies published state and forwards
+//! commands; it publishes and claims a pad only once it is ready, so a pad stuck in a feature report (hidapi's Windows
+//! backend can wait forever there) stays on `gilrs` and blocks neither discovery nor the frame. A drop guard clears the
+//! pad's alive flag when its thread ends, also by a panic; a pad whose thread ended is removed.
+//!
+//! The wireless adapter (0BA0) is open even with no pad paired. Like SDL, its pad counts as connected while the 64-byte
+//! 0x01 report has bit 2 of byte 31 clear, and as gone after such a report has it set or after 500 ms without a report
+//! saying it is connected. Only then is it published (calibration is read again and the output state starts over); the
+//! adapter itself stays claimed, so `gilrs` does not show it as an empty pad either.
 //!
 //! Input reports: DS4 USB 0x01 (state at byte 1), DS4 Bluetooth 0x11 (byte 3), DualSense USB 0x01 (byte 1), DualSense
 //! Bluetooth 0x31 (byte 2), and the 10-byte simple 0x01 report on Bluetooth (sticks, buttons, triggers only). 78-byte
@@ -155,11 +176,16 @@
 //! Button taps between frames are latched by the pad thread and reported as a press and a release in the same frame.
 //!
 //! Output: DualSense USB 0x02 / Bluetooth 0x31 (sequence nibble, tag 0x10, CRC-32 seeded 0xA2) share a 47-byte part;
-//! DS4 USB 0x05 / Bluetooth 0x11 (byte 1 0xC4, CRC as above). Only the valid flags of the fields that changed are set,
-//! so the OS keeps control of the rest. From DualSense firmware 0x0224 rumble uses the second rumble flag, as SDL does.
+//! DS4 USB 0x05 / Bluetooth 0x11 (byte 1 0xC4, CRC as above). On a DualSense only the valid flags of the fields that
+//! changed are set, so the OS keeps control of the rest. A DualShock 4 report always carries the motors and, once a
+//! game set one, the light (flags 0x01 and 0x02), because setting one may cancel the other, as SDL and `hid-playstation`
+//! note. The first report to a pad stops its rumble. A rumble refreshed with the same levels only moves its deadline;
+//! one that stays on is written again every 2 s, since a DualShock 4 stops rumbling after about 5 s (SDL does the same).
+//! From DualSense firmware 0x0224 rumble uses the second rumble flag, as SDL does.
 //! Trigger effects follow Nielk1's MIT trigger effect generator (Off 0x05, Feedback and Slope as multi-zone 0x21, Weapon
 //! 0x25, Vibration 0x26). DualSense lights wait for the Bluetooth connection animation and start with an LED reset.
-//! `release()` stops discovery, sends rumble 0 and triggers Off to every pad, and joins the threads; it is idempotent.
+//! `release()` stops discovery, sends rumble 0 and triggers Off to every pad, and joins the threads within 500 ms; it is
+//! idempotent.
 //! Do not call `HidApi::disable_device_discovery()`: it panics if another part of the process created a `HidApi` first.
 //! Protocol facts come from SDL's HIDAPI drivers (zlib) and public descriptions of the Linux `hid-playstation` driver;
 //! no code is copied from either.
@@ -172,8 +198,10 @@
 //! `RawGameController::FromGameController`), so identical pads rely on `gilrs` and WGI listing them in the same order.
 //! The WGI list is refreshed when the pad set changes, and at most every 250 ms while the counts differ. `apply` merges
 //! `Rumble` (strong to the left motor, weak to the right) and `TriggerRumble` per pad into one `GamepadVibration`,
-//! sent only on change; each part expires after its own duration, and the host marks the pads it drives with
-//! `has_rumble` and `has_trigger_rumble`. The logic lives in `xbox/vibration.rs`, generic over a `Device` trait and
+//! sent only on change; each part expires after its own duration, and the same levels again only move the deadline.
+//! The host marks every pad it drives with `has_rumble`, and with `has_trigger_rumble` only a Microsoft pad (vendor
+//! 045E) whose product id is not a known Xbox 360 one (028E, 028F, 0291, 02A0, 02A1, 02A9, 0719), since the Xbox 360
+//! and third-party pads have no trigger motors. The logic lives in `xbox/vibration.rs`, generic over a `Device` trait and
 //! tested on any OS; only `xbox/wgi.rs` touches WGI. Off Windows the layer does nothing. The `windows` dependency
 //! stays at the exact version `gilrs-core` resolves, so only one copy is compiled.
 
