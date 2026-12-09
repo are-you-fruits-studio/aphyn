@@ -74,10 +74,11 @@ enum ProjectEntryCreateKind {
     Mesh,
     AudioClip,
     AnimationClip,
+    StructAsset,
 }
 
 impl ProjectEntryCreateKind {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Folder,
         Self::Material,
         Self::MaterialTemplate,
@@ -90,6 +91,7 @@ impl ProjectEntryCreateKind {
         Self::Mesh,
         Self::AudioClip,
         Self::AnimationClip,
+        Self::StructAsset,
     ];
 
     fn label(self) -> &'static str {
@@ -106,6 +108,7 @@ impl ProjectEntryCreateKind {
             Self::Mesh => "Mesh",
             Self::AudioClip => "Audio clip",
             Self::AnimationClip => "Animation clip",
+            Self::StructAsset => "Struct asset...",
         }
     }
 
@@ -123,12 +126,13 @@ impl ProjectEntryCreateKind {
             Self::Mesh => "New Mesh",
             Self::AudioClip => "New Audio Clip",
             Self::AnimationClip => "New Animation Clip",
+            Self::StructAsset => "New Struct Asset",
         }
     }
 
     fn asset_type(self) -> Option<AssetType> {
         match self {
-            Self::Folder => None,
+            Self::Folder | Self::StructAsset => None,
             Self::Material => Some(AssetType::Material),
             Self::MaterialTemplate => Some(AssetType::MaterialTemplate),
             Self::Shader => Some(AssetType::Shader),
@@ -147,6 +151,9 @@ impl ProjectEntryCreateKind {
 #[derive(Resource, Default)]
 pub struct ProjectEntryCreateMenuResource {
     request_id: u64,
+    struct_request_id: u64,
+    struct_types: FfiVec<FfiString>,
+    position: Vec2<f32>,
     dir: ProjectPath,
 }
 
@@ -157,12 +164,14 @@ impl ProjectEntryCreateMenuResource {
             .map(|k| FfiString::from(k.label()))
             .collect();
         self.request_id = generic_dropdown.request(labels, position);
+        self.struct_request_id = 0;
+        self.position = position;
         self.dir = dir;
     }
 }
 
 pub fn apply_project_entry_create_menu_system(
-    generic_dropdown_res: Res<GenericDropdownResource>,
+    mut generic_dropdown_res: ResMut<GenericDropdownResource>,
     open_project: Res<OpenProjectResource>,
     mut create_menu_res: ResMut<ProjectEntryCreateMenuResource>,
     mut simulated_world: ResMut<SimulatedWorldResource>,
@@ -170,19 +179,34 @@ pub fn apply_project_entry_create_menu_system(
     mut select_evt: EvtMut<FileSelectedEvent>,
     mut rename_res: ResMut<ProjectEntryRenameResource>,
 ) {
-    return_if_not!(Some(idx) = generic_dropdown_res.take_selected(&mut create_menu_res.request_id));
-
-    let kind = ProjectEntryCreateKind::ALL[idx as usize];
-
-    let path = match kind.asset_type() {
-        None => create_folder(&create_menu_res.dir, kind.default_stem()),
-        Some(asset_type) => create_asset(
+    let path = if let Some(idx) = generic_dropdown_res.take_selected(&mut create_menu_res.struct_request_id) {
+        return_if_not!(Some(struct_type) = create_menu_res.struct_types.get(idx).cloned());
+        create_struct_asset(
             &create_menu_res.dir,
-            kind.default_stem(),
-            asset_type,
+            struct_type.as_str(),
             &open_project,
             &mut simulated_world,
-        ),
+        )
+    } else {
+        return_if_not!(Some(idx) = generic_dropdown_res.take_selected(&mut create_menu_res.request_id));
+
+        let kind = ProjectEntryCreateKind::ALL[idx as usize];
+
+        match (kind, kind.asset_type()) {
+            (ProjectEntryCreateKind::StructAsset, _) => {
+                request_struct_types_dropdown(&mut create_menu_res, &mut generic_dropdown_res, &simulated_world);
+                return;
+            }
+            (_, None) => create_folder(&create_menu_res.dir, kind.default_stem()),
+            (_, Some(asset_type)) => create_asset(
+                &create_menu_res.dir,
+                kind.default_stem(),
+                asset_type,
+                "",
+                &open_project,
+                &mut simulated_world,
+            ),
+        }
     };
     return_if_not!(Some(path) = path);
 
@@ -208,6 +232,7 @@ fn create_asset(
     dir: &ProjectPath,
     stem: &str,
     asset_type: AssetType,
+    struct_type: &str,
     open_project: &OpenProjectResource,
     simulated_world: &mut SimulatedWorldResource,
 ) -> Option<ProjectPath> {
@@ -257,6 +282,7 @@ fn create_asset(
             register_asset(res.as_mut(), &key, Scene::empty());
             save_asset_from_world_res(res.as_ref(), imm, &key)
         }
+        AssetType::Struct => serialize_default_struct(res.as_ref(), imm, struct_type),
         AssetType::Font => None,
     };
 
@@ -282,6 +308,7 @@ fn create_asset(
             | AssetType::ComputeShader
             | AssetType::MaterialTemplate
             | AssetType::AnimationClip
+            | AssetType::Struct
     ) {
         let assets_dir_path = open_project.dir_path.as_str().to_string() + PROJECT_ASSETS_SUBPATH;
         load_asset_to_world_res(res.as_mut(), imm, &key, &serialized, asset_type, &assets_dir_path);
@@ -341,4 +368,58 @@ fn serialize_with_world_serializers<T: 'static>(
 fn register_asset<T: 'static + Send + Sync>(res: ResourcesHolderMut, key: &str, asset: T) {
     return_if_not!(Some(storage) = res.into_get_mut::<AssetStorageResource<T>>());
     storage.insert_and_register(asset, key.into());
+}
+
+fn request_struct_types_dropdown(
+    create_menu_res: &mut ProjectEntryCreateMenuResource,
+    generic_dropdown_res: &mut GenericDropdownResource,
+    simulated_world: &SimulatedWorldResource,
+) {
+    let struct_types = simulated_world
+        .0
+        .as_ref()
+        .and_then(|w| w.data.immutable_resources().get::<StructAssetTypesResource>())
+        .map(|types| types.all().iter().map(|t| t.name.clone()).collect::<FfiVec<_>>())
+        .unwrap_or_default();
+
+    if struct_types.is_empty() {
+        eprintln!("failed to create struct asset. no struct asset types are registered");
+        return;
+    }
+
+    create_menu_res.struct_request_id = generic_dropdown_res.request(struct_types.clone(), create_menu_res.position);
+    create_menu_res.struct_types = struct_types;
+}
+
+fn create_struct_asset(
+    dir: &ProjectPath,
+    struct_type: &str,
+    open_project: &OpenProjectResource,
+    simulated_world: &mut SimulatedWorldResource,
+) -> Option<ProjectPath> {
+    let short_name = struct_type.rsplit("::").next().unwrap_or(struct_type);
+    let stem = format!("New {short_name}");
+
+    create_asset(dir, &stem, AssetType::Struct, struct_type, open_project, simulated_world)
+}
+
+fn serialize_default_struct(
+    res: ResourcesHolderRef,
+    imm: ImmutableResourcesHolderRef,
+    struct_type: &str,
+) -> Option<SerializedValue> {
+    let serializers = imm.get::<SerializersResource>()?;
+    let Some(entry) = serializers.get_by_name(struct_type) else {
+        eprintln!("failed to create struct asset. no serializer is registered as {struct_type}");
+        return None;
+    };
+    let value = unsafe { entry.serializer().serializable_default_any(serializers.types()) };
+
+    let mut err_handler = |err| eprintln!("[{}:{}] {err}", file!(), line!());
+
+    let mut serialized = save_load_with_asset_serializers_from_world(res, imm, EntityIdCtx::default(), |serializer_ctx_state| {
+        serialize_struct_asset(serializer_ctx_state.into_ctx(&mut err_handler), &value)
+    })?;
+    enrich_serialized_with_asset_type(&mut serialized, AssetType::Struct);
+    Some(serialized)
 }

@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Mutex};
 
 use aphyn_animation::{AnimationClip, AnimationClipAssetMetadata};
-use aphyn_asset_storage::AssetStorageResource;
+use aphyn_asset_storage::{AssetStorageResource, StructAssetsStorage};
 use aphyn_audio::{AudioClip, AudioStateResource};
 use aphyn_ecs::{ImmutableResourcesHolderRef, ResourcesHolderMut, TypesRegistryCache};
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
@@ -14,9 +14,10 @@ use aphyn_serialization_ecs::SerializersResource;
 use aphyn_ui::{Font, FontAssetMetadata};
 
 use crate::{
-    AssetHandleCtx, AssetHandleCtxKey, AudioClipLoader, ComputeShaderLoader, DirectAssetLoadCtx, DirectAssetLoadCtxKey, EntityIdCtx,
-    EntityIdCtxKey, FontLoader, MaterialLoader, MeshLoader, MultiPrefabLoader, PrefabLoader, SceneLoader, ShaderLoader,
-    TextureLoader, asset_loader, deserialize_material,
+    AssetHandleCtx, AssetHandleCtxKey, AudioClipLoader, ComputeShaderLoader, DirectAssetLoadCtx, DirectAssetLoadCtxKey,
+    DirectStructAssetLoadCtx, DirectStructAssetLoadCtxKey, EntityIdCtx, EntityIdCtxKey, FontLoader, MaterialLoader, MeshLoader,
+    MultiPrefabLoader, PrefabLoader, SceneLoader, ShaderLoader, StructAssetHandleCtx, StructAssetHandleCtxKey, TextureLoader,
+    asset_loader, deserialize_material,
 };
 
 pub fn load_asset_single_from_world<R>(
@@ -48,6 +49,7 @@ pub fn load_asset_single_from_world<R>(
             &mut *res.get_ptr::<AssetStorageResource<ComputeShader>>()?,
             &mut *res.get_ptr::<AssetStorageResource<MaterialTemplate>>()?,
             &mut *res.get_ptr::<AssetStorageResource<AnimationClip>>()?,
+            &mut *res.get_ptr::<StructAssetsStorage>()?,
             // optional: worlds without the ui module have no fonts
             res.get_ptr::<AssetStorageResource<Font>>().map(|fonts| &mut *fonts),
             assets_dir_path,
@@ -76,6 +78,7 @@ pub fn load_asset_single<R>(
     compute_shaders: &mut AssetStorageResource<ComputeShader>,
     templates: &mut AssetStorageResource<MaterialTemplate>,
     animation_clips: &mut AssetStorageResource<AnimationClip>,
+    structs: &mut StructAssetsStorage,
     fonts: Option<&mut AssetStorageResource<Font>>,
     assets_dir_path: impl AsRef<Path>,
     asset_key: &str,
@@ -96,6 +99,7 @@ pub fn load_asset_single<R>(
     let compute_shaders = Mutex::new(&mut *compute_shaders);
     let templates = Mutex::new(&mut *templates);
     let animation_clips = Mutex::new(&mut *animation_clips);
+    let structs = Mutex::new(&mut *structs);
     let fonts = fonts.map(Mutex::new);
 
     let texture_loader = asset_loader(|mut ctx, value, assets_dir_path| {
@@ -231,7 +235,15 @@ pub fn load_asset_single<R>(
         loader: &scene_loader,
     };
 
+    let struct_handle_entry = StructAssetHandleCtx::RegisteredLocked(&structs);
+    let struct_direct_entry = DirectStructAssetLoadCtx {
+        assets: &structs,
+        asset_key,
+    };
+
     let context = ContextData::new()
+        .with::<StructAssetHandleCtxKey>(&struct_handle_entry)
+        .with::<DirectStructAssetLoadCtxKey>(&struct_direct_entry)
         .with::<EntityIdCtxKey>(&entity_ids)
         .with::<AssetHandleCtxKey<StandardTexture>>(&handle_entries.0)
         .with::<AssetHandleCtxKey<Material>>(&handle_entries.1)

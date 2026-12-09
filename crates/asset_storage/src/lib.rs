@@ -64,6 +64,36 @@
 //! }
 //! ```
 //!
+//! #### Struct assets
+//!
+//! Plain game data shared as one asset (enemy stats, level configs) lives in the single
+//! [`StructAssetsStorage`] resource, whatever its type, and is referenced by a typed
+//! [`StructAssetHandle<T>`]. Typed reads take `T`'s id in the world's types registry (in a system:
+//! `res.types().type_id_of()`); a handle read as another type resolves to `None`.
+//!
+//! ```
+//! use aphyn_asset_storage::StructAssetsStorage;
+//! use aphyn_ecs::{TypesRegistryAccessFfi, TypesRegistryCache};
+//!
+//! #[derive(Default)]
+//! struct EnemyStats {
+//!     hp: f32,
+//! }
+//!
+//! let types = TypesRegistryCache::new(TypesRegistryAccessFfi::new());
+//! let mut structs = StructAssetsStorage::new();
+//!
+//! let handle = structs.insert(EnemyStats { hp: 10.0 }, &types);
+//! structs.register("stats/goblin.asset".into(), handle);
+//!
+//! assert_eq!(structs.get(&handle, types.type_id_of()).map(|s| s.hp), Some(10.0));
+//! assert!(structs.get(&handle.cast::<u32>(), types.type_id_of()).is_none());
+//! assert_eq!(structs.get_registered("stats/goblin.asset"), Some(handle.untyped()));
+//! ```
+//!
+//! Loading struct assets from files and registering their types is done by
+//! `aphyn_asset_loading` (`register_struct_asset`).
+//!
 //! # How to maintain
 //!
 //! #### Handles and stale-handle safety
@@ -117,6 +147,22 @@
 //! `AssetStorageResource<T>` directly as its own ECS resource (see `aphyn_render_ecs`
 //! and `aphyn_audio`), so the container is the alternative aggregate entry point
 //! rather than the path the engine wires up by default.
+//!
+//! #### Struct asset storage
+//!
+//! [`StructAssetsStorage`] and [`StructAssetHandle<T>`] are deliberately separate from
+//! `AssetStorageResource` / `AssetHandle`: one storage holds the values of every struct type as
+//! [`AnyBox`](aphyn_ecs::AnyBox)es, so loading and saving need no per-type storage or context entry.
+//! The storage keeps the same key/handle bookkeeping as `AssetStorageResource` (a key maps to at
+//! most one asset and an asset has at most one key; re-registering an asset under a new key also
+//! drops its old key). A handle's `T` is not checked when it is created
+//! ([`cast`](StructAssetHandle::cast) is free); it is checked on every typed read, against the
+//! value's registry id or, across registries, its type info. Erased access (`*_any`,
+//! [`UntypedStructAssetHandle`]) is for loaders, serializers and the editor.
+
+mod struct_assets;
+
+pub use struct_assets::*;
 
 use std::{
     any::{Any, TypeId}, collections::HashMap, fmt::Debug, hash::{Hash, Hasher}, marker::PhantomData, sync::Arc

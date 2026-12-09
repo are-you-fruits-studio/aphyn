@@ -62,6 +62,7 @@ pub fn load_asset_to_world_res(
                 AssetType::MaterialTemplate => {
                     _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<MaterialTemplate>>("", value)
                 }
+                AssetType::Struct => _ = serializer_ctx.deserialize_default::<DirectDeserializedStructAsset>("", value),
                 AssetType::AnimationClip => {
                     _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<AnimationClip>>("", value)
                 }

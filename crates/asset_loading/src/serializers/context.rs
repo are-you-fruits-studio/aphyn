@@ -86,6 +86,16 @@ impl ContextDataKey for EntityIdCtxKey {
 
 pub fn register_asset_loading_serializers(types: &TypesRegistryCache, registry: &mut TransSerializerRegistryBuilder) {
     registry.register(types, "aphyn::EntityId", EntityIdSerializer);
+    registry.register(
+        types,
+        "aphyn::DirectSerializableStructAsset",
+        crate::DirectStructAssetSaveSerializer,
+    );
+    registry.register(
+        types,
+        "aphyn::DirectDeserializedStructAsset",
+        crate::DirectStructAssetLoadSerializer,
+    );
 
     register_asset_serializers::<StandardTexture>(types, "aphyn::StandardTexture", registry);
     register_asset_serializers::<Material>(types, "aphyn::Material", registry);
@@ -307,7 +317,7 @@ impl<'x, T: 'static> Serializer<TransSerializerCtxState<'x>> for AssetHandleSeri
     }
 }
 
-fn try_read_serialized_from_file(assets_dir_path: impl AsRef<Path>, key: &str) -> Option<SerializedValue> {
+pub(crate) fn try_read_serialized_from_file(assets_dir_path: impl AsRef<Path>, key: &str) -> Option<SerializedValue> {
     let mut path = assets_dir_path.as_ref().to_path_buf();
     path.push(key);
 

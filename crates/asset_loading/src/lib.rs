@@ -10,7 +10,7 @@
 //! Every asset is identified by a **key**: the `/`-separated path, relative to the `assets/`
 //! directory, of a small JSON *asset file* with the `.asset` extension. The file declares an
 //! `asset_type` (`"texture"`, `"material"`, `"material_template"`, `"shader"`, `"compute_shader"`,
-//! `"mesh"`, `"audio_clip"`, `"animation_clip"`, `"prefab"`, `"multi_prefab"`, `"scene"`, or `"font"`) and the asset's settings, and usually points
+//! `"mesh"`, `"audio_clip"`, `"animation_clip"`, `"prefab"`, `"multi_prefab"`, `"scene"`, `"font"`, or `"struct"`) and the asset's settings, and usually points
 //! at a raw payload (image, `.wgsl`, `.obj`/`.glb`, `.wav`, `.ttf`/`.otf`) by a further `assets/`-relative path; an empty
 //! payload path loads a placeholder asset (except for shaders). The module is part of the engine's
 //! default modules (`add_default_modules_to`), which also registers the texture, material, template,
@@ -178,12 +178,56 @@
 //! references are resolved through the given local-id-to-entity map. The editor uses it to apply a
 //! scene's resources to its edit world.
 //!
+//! #### Struct assets
+//!
+//! A struct asset shares one value of a game type `T` (like a Unity ScriptableObject). Register the
+//! type once during init, next to its own serializer and reflector, with [`register_struct_asset`]
+//! (it registers the `StructAssetHandle<T>` serializer and reflector and lists the type for the
+//! editor's create menu):
+//!
+//! ```ignore
+//! use aphyn::*;
+//!
+//! #[derive(Clone, Default, Serializable, Reflectable)]
+//! struct EnemyStats {
+//!     hp: f32,
+//!     texture: AssetHandle<StandardTexture>,
+//! }
+//!
+//! fn setup(ctx: AppInitCtx) {
+//!     let AppInitCtx { mut data, types, .. } = ctx;
+//!     let mut imm = data.immutable_resources();
+//!     imm.get_mut::<SerializersResourceBuilder>().unwrap()
+//!         .register(types, "my_game::EnemyStats", StandardSerializer::<EnemyStats>::default());
+//!     imm.get_mut::<ReflectionRegistryResourceBuilder>().unwrap().register::<EnemyStats>(types);
+//!
+//!     register_struct_asset::<EnemyStats>(data.as_mut(), types, "my_game::EnemyStats");
+//! }
+//! ```
+//!
+//! The file names the type by that serialized name and nests the value under `data`:
+//!
+//! ```text
+//! // assets/stats/goblin.asset
+//! { "asset_type": "struct", "struct_type": "my_game::EnemyStats", "data": { "hp": 10.0, "texture": "textures/goblin.asset" } }
+//! ```
+//!
+//! A field of type `StructAssetHandle<EnemyStats>` (in a component, prefab, scene resource, material
+//! or another struct asset) is written as the struct asset's key and resolved like an
+//! `AssetHandle`. Read the value from the `StructAssetsStorage` resource:
+//!
+//! ```ignore
+//! let structs = res.get::<StructAssetsStorage>().unwrap();
+//! let stats = structs.get(&enemy.stats, res.types().type_id_of()).unwrap();
+//! ```
+//!
 //! # How to maintain
 //!
 //! #### Startup loading
 //!
 //! [`add_asset_module_to`] inserts the `AssetStorageResource<Prefab>`,
-//! `AssetStorageResource<MultiPrefab>`, `AssetStorageResource<Scene>` and [`AssetsDirResource`], and registers
+//! `AssetStorageResource<MultiPrefab>`, `AssetStorageResource<Scene>`, `StructAssetsStorage` (with the
+//! [`StructAssetTypesResourceBuilder`], through [`insert_struct_assets_to`]) and [`AssetsDirResource`], and registers
 //! [`load_all_assets_system`] followed by [`spawn_bootstrap_scene_system`] in the `Start` schedule under
 //! [`SYSTEM_GROUP_ASSETS`]. It calls
 //! [`load_all_assets`] with the directory from [`AssetsDirResource`] (default:
@@ -254,6 +298,30 @@
 //! with the stored data, so entries that existed keep advancing their snapshot, then binds it anew
 //! (below). Reloading a template or a shader does not rebuild the materials that use it
 //! (`// todo` in `aphyn_render`); those pick the change up when they are reloaded themselves.
+//!
+//! #### Struct asset serialization
+//!
+//! Struct assets live type-erased in one `StructAssetsStorage`, so every builder above adds a single
+//! non-generic entry for them, whatever the game's types: [`StructAssetHandleCtx`] (key
+//! [`StructAssetHandleCtxKey`]; `Registered` for saving, `RegisteredLocked` for single loads,
+//! `LoadTransitively` for transitive loads) and, in [`load_asset_single`], a [`DirectStructAssetLoadCtx`].
+//! The struct entry and the `AssetHandleCtx` entries sit in the same context, so a struct asset's
+//! `AssetHandle` fields and any asset's `StructAssetHandle` fields load and save through each other.
+//!
+//! [`load_struct_asset`] reads `struct_type` and deserializes `data` (an empty map when missing) with
+//! `deserialize_default_any` by that name; [`serialize_struct_asset`] writes the name the serializer
+//! registry has for the value's type. Neither holds the storage lock while (de)serializing the value,
+//! because the value may reference other struct assets. [`resolve_struct_asset_key`] applies the
+//! `AssetHandle` key rules (empty key, cached registered key, unregister a stale key, load on demand)
+//! and is also how [`load_all_assets`] loads `"struct"` files. [`StructAssetHandleSerializer<T>`] wraps
+//! it and rejects a value that is not a `T` (error, empty handle). The erased save/load serializers are
+//! [`DirectSerializableStructAsset`] / [`DirectDeserializedStructAsset`], registered by
+//! [`register_asset_loading_serializers`]; a single load replaces the value under an existing key.
+//!
+//! [`register_struct_asset`] runs in the game's binary (monomorphized for `T`), registers into the
+//! serializer and reflection builders it finds, and adds `{ name, id }` to the
+//! [`StructAssetTypesResourceBuilder`], inserting it when missing; the editor lists the built
+//! [`StructAssetTypesResource`] in its create menu.
 //!
 //! #### Loaders
 //!
@@ -382,6 +450,7 @@ mod scene;
 mod serialized_entities;
 mod serializers;
 mod shader;
+mod struct_asset;
 mod texture;
 
 use std::{
@@ -405,6 +474,7 @@ pub use scene::*;
 pub use serialized_entities::*;
 pub use serializers::*;
 pub use shader::*;
+pub use struct_asset::*;
 pub use texture::*;
 
 use aphyn_ecs::{ImmutableResourcesHolderRef, Resource, ResourcesHolderMut, Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
@@ -438,6 +508,7 @@ pub fn add_asset_module_to(mut data: WorldDataBuilderMut, mut behavior: WorldBeh
     data.resources_mut().insert(AssetStorageResource::<Prefab>::new());
     data.resources_mut().insert(AssetStorageResource::<MultiPrefab>::new());
     data.resources_mut().insert(AssetStorageResource::<Scene>::new());
+    insert_struct_assets_to(data.as_mut());
 
     let mut start = behavior.get_mut(Schedule::Start);
 
@@ -475,6 +546,7 @@ pub enum AssetType {
     ComputeShader,
     MaterialTemplate,
     AnimationClip,
+    Struct,
 }
 
 impl AssetType {
@@ -492,6 +564,7 @@ impl AssetType {
             AssetType::ComputeShader => "compute_shader",
             AssetType::MaterialTemplate => "material_template",
             AssetType::AnimationClip => "animation_clip",
+            AssetType::Struct => "struct",
         }
     }
 
@@ -509,6 +582,7 @@ impl AssetType {
             "compute_shader" => Some(AssetType::ComputeShader),
             "material_template" => Some(AssetType::MaterialTemplate),
             "animation_clip" => Some(AssetType::AnimationClip),
+            "struct" => Some(AssetType::Struct),
             _ => None,
         }
     }
@@ -624,7 +698,7 @@ pub fn load_all_assets(mut res: ResourcesHolderMut, imm: ImmutableResourcesHolde
                     return;
                 };
 
-                let serialized_value = SerializedPrimitive::String(asset_key.into()).into();
+                let serialized_value = SerializedPrimitive::String(asset_key.as_str().into()).into();
 
                 match asset_type {
                     AssetType::Texture => {
@@ -647,6 +721,7 @@ pub fn load_all_assets(mut res: ResourcesHolderMut, imm: ImmutableResourcesHolde
                     AssetType::AnimationClip => {
                         _ = serializer_ctx.deserialize_default::<AssetHandle<AnimationClip>>("", &serialized_value)
                     }
+                    AssetType::Struct => _ = resolve_struct_asset_key(&mut serializer_ctx, &asset_key),
                 };
             });
         },

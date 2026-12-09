@@ -24,6 +24,7 @@ impl InspectedAsset {
                 ctx.serialize(&DirectSerializableAsset::<MaterialTemplate>::Key(self.asset_key.clone()), "")
             }
             AssetType::AnimationClip => ctx.serialize(&DirectSerializableAsset::<AnimationClip>::Key(self.asset_key.clone()), ""),
+            AssetType::Struct => ctx.serialize(&DirectSerializableStructAsset::Key(self.asset_key.clone()), ""),
         }
     }
 
@@ -132,6 +133,12 @@ pub fn get_asset_type(res: ResourcesHolderRef, key: &str) -> Option<AssetType> {
         && storage.get_registered(key).is_some()
     {
         return Some(AssetType::Scene);
+    }
+
+    if let Some(storage) = res.get::<StructAssetsStorage>()
+        && storage.get_registered(key).is_some()
+    {
+        return Some(AssetType::Struct);
     }
 
     None

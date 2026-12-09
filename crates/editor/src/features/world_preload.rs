@@ -254,6 +254,11 @@ fn build_simulated_world(
     imm.insert(serializers);
     imm.insert(reflection);
 
+    if mode == SimulationMode::Edit {
+        // before the scripts lib's init, which registers its struct asset types
+        insert_struct_assets_to(data.as_mut());
+    }
+
     if mode == SimulationMode::Play {
         add_default_modules_to(FeatureInitCtx {
             data: data.as_mut(),

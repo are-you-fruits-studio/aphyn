@@ -179,6 +179,7 @@ mod tests {
             &AssetStorageResource::<ComputeShader>::new(),
             None,
             None,
+            &aphyn_asset_storage::StructAssetsStorage::new(),
             EntityIdCtx::default(),
             |state| {
                 let mut errors = Vec::new();

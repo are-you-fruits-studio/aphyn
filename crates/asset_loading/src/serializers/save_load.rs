@@ -1,5 +1,5 @@
 use aphyn_animation::AnimationClip;
-use aphyn_asset_storage::AssetStorageResource;
+use aphyn_asset_storage::{AssetStorageResource, StructAssetsStorage};
 use aphyn_audio::AudioClip;
 use aphyn_ecs::{ImmutableResourcesHolderRef, ResourcesHolderRef, TypesRegistryCache};
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
@@ -8,7 +8,7 @@ use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
 use aphyn_ui::Font;
 
-use crate::{AssetHandleCtx, AssetHandleCtxKey, EntityIdCtx, EntityIdCtxKey};
+use crate::{AssetHandleCtx, AssetHandleCtxKey, EntityIdCtx, EntityIdCtxKey, StructAssetHandleCtx, StructAssetHandleCtxKey};
 
 pub fn save_load_with_asset_serializers_from_world<R>(
     res: ResourcesHolderRef,
@@ -31,6 +31,7 @@ pub fn save_load_with_asset_serializers_from_world<R>(
         &*res.get::<AssetStorageResource<ComputeShader>>()?,
         res.get::<AssetStorageResource<Font>>(),
         res.get::<AssetStorageResource<AnimationClip>>(),
+        &*res.get::<StructAssetsStorage>()?,
         entity_ids,
         f,
     ))
@@ -51,6 +52,7 @@ pub fn save_load_with_asset_serializers<R>(
     compute_shaders: &AssetStorageResource<ComputeShader>,
     fonts: Option<&AssetStorageResource<Font>>,
     animation_clips: Option<&AssetStorageResource<AnimationClip>>,
+    structs: &StructAssetsStorage,
     entity_ids: EntityIdCtx,
     f: impl FnOnce(TransSerializerCtxState) -> R,
 ) -> R {
@@ -70,7 +72,10 @@ pub fn save_load_with_asset_serializers<R>(
 
     let scene_entry = AssetHandleCtx::Registered(scenes);
 
+    let struct_entry = StructAssetHandleCtx::Registered(structs);
+
     let mut context = ContextData::new()
+        .with::<StructAssetHandleCtxKey>(&struct_entry)
         .with::<EntityIdCtxKey>(&entity_ids)
         .with::<AssetHandleCtxKey<Prefab>>(&entries.0)
         .with::<AssetHandleCtxKey<MultiPrefab>>(&entries.1)

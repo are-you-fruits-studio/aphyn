@@ -17,6 +17,10 @@ pub fn clone_asset_for_inspection(res: ResourcesHolderRef, imm: ImmutableResourc
         AssetType::AudioClip => AnyRef::new(stored::<AudioClip>(res, key)?.meta()?, res.types().type_id_of()),
         AssetType::Material => AnyRef::new(stored::<Material>(res, key)?, res.types().type_id_of()),
         AssetType::MaterialTemplate => AnyRef::new(stored::<MaterialTemplate>(res, key)?, res.types().type_id_of()),
+        AssetType::Struct => {
+            let structs = res.get::<StructAssetsStorage>()?;
+            structs.get_any(&structs.get_registered(key)?)?.as_any_ref()
+        }
         AssetType::Font | AssetType::Prefab | AssetType::MultiPrefab | AssetType::Scene | AssetType::AnimationClip => return None,
     };
 
@@ -149,6 +153,21 @@ fn reload_asset(mut res: ResourcesHolderMut, key: &str, asset_type: AssetType, c
             Some(template) => replace_registered(res, key, template),
             None => false,
         },
+        AssetType::Struct => {
+            let Some(structs) = res.into_get_mut::<StructAssetsStorage>() else {
+                return false;
+            };
+            let Some(handle) = structs.get_registered(key) else {
+                return false;
+            };
+            let is_same_type = structs.get_any(&handle).is_some_and(|stored| {
+                stored
+                    .type_id()
+                    .matches(stored.type_info(), &copy.type_id(), copy.type_info())
+            });
+
+            is_same_type && structs.replace_any(&handle, copy).is_ok()
+        }
         AssetType::Font | AssetType::Prefab | AssetType::MultiPrefab | AssetType::Scene | AssetType::AnimationClip => false,
     }
 }
