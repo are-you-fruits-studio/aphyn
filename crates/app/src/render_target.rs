@@ -78,6 +78,7 @@ impl RenderTarget {
                         GpuBinding::Texture {
                             texture: self.texture.texture(),
                             mip_level: None,
+                            layer: None,
                         },
                     ),
                     (1, GpuBinding::Sampler(&self.sampler)),

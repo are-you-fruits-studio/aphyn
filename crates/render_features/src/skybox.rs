@@ -4,7 +4,7 @@ use aphyn_math::{Mat4x4, Vec3};
 use aphyn_render::{CurrentRenderingResource, FilterMode, RenderApiResource, Shader, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget, GpuSampler, GpuShader, GpuTexture,
-    GpuTextureFormat, GpuUniformStorageBuffer, RenderApi,
+    GpuTextureDimension, GpuTextureFormat, GpuUniformStorageBuffer, RenderApi,
 };
 use aphyn_utils::mem::AllBitsInit;
 
@@ -90,12 +90,19 @@ impl RenderFeature for SkyboxRenderFeature {
 
         let texture = match shader {
             None => {
-                let texture = self
-                    .texture_ambient
-                    .get_or_insert_with(|| core.create_texture(Some("environment ambient"), [1, 1], ENVIRONMENT_FORMAT, 1));
+                let texture = self.texture_ambient.get_or_insert_with(|| {
+                    core.create_texture(
+                        Some("environment ambient"),
+                        [1, 1],
+                        GpuTextureDimension::D2,
+                        ENVIRONMENT_FORMAT,
+                        1,
+                    )
+                });
                 core.clear_color_texture(
                     Some("clear environment ambient"),
                     texture,
+                    0,
                     0,
                     [ambient_color.x, ambient_color.y, ambient_color.z, 1.0],
                 );
@@ -114,6 +121,7 @@ impl RenderFeature for SkyboxRenderFeature {
                     self.texture_octahedral = Some(core.create_texture(
                         Some("environment octahedral"),
                         [size, size],
+                        GpuTextureDimension::D2,
                         ENVIRONMENT_FORMAT,
                         mip_level_count,
                     ));
@@ -161,6 +169,7 @@ impl SkyboxRenderFeature {
                 target: Some(GpuRenderPassTarget {
                     view: texture,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0, 0.0, 0.0, 1.0]),
                 }),
                 depth: None,
@@ -202,11 +211,13 @@ impl SkyboxRenderFeature {
                 target: Some(GpuRenderPassTarget {
                     view: current.target.texture(),
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Load,
                 }),
                 depth: Some(GpuRenderPassDepth {
                     view: depth.texture.texture(),
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Load,
                 }),
                 bind_groups: &[&[(0, GpuBinding::Buffer(&gpu.buffer_screen))], &custom],

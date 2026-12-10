@@ -11,6 +11,11 @@ impl InspectedAsset {
     pub(crate) fn to_serialized(&self, mut ctx: SerializerCtx<TransSerializerCtxState>) -> SerializedValue {
         match self.asset_type {
             AssetType::Texture => ctx.serialize(&DirectSerializableAsset::<StandardTexture>::Key(self.asset_key.clone()), ""),
+            AssetType::TextureArray => ctx.serialize(
+                &DirectSerializableAsset::<StandardTextureArray>::Key(self.asset_key.clone()),
+                "",
+            ),
+            AssetType::Cubemap => ctx.serialize(&DirectSerializableAsset::<StandardCubemap>::Key(self.asset_key.clone()), ""),
             AssetType::Material => ctx.serialize(&DirectSerializableAsset::<Material>::Key(self.asset_key.clone()), ""),
             AssetType::Mesh => ctx.serialize(&DirectSerializableAsset::<StandardMesh>::Key(self.asset_key.clone()), ""),
             AssetType::AudioClip => ctx.serialize(&DirectSerializableAsset::<AudioClip>::Key(self.asset_key.clone()), ""),
@@ -78,6 +83,16 @@ pub fn get_asset_type(res: ResourcesHolderRef, key: &str) -> Option<AssetType> {
         && storage.get_registered(key).is_some()
     {
         return Some(AssetType::Texture);
+    }
+    if let Some(storage) = res.get::<AssetStorageResource<StandardTextureArray>>()
+        && storage.get_registered(key).is_some()
+    {
+        return Some(AssetType::TextureArray);
+    }
+    if let Some(storage) = res.get::<AssetStorageResource<StandardCubemap>>()
+        && storage.get_registered(key).is_some()
+    {
+        return Some(AssetType::Cubemap);
     }
     if let Some(storage) = res.get::<AssetStorageResource<Material>>()
         && storage.get_registered(key).is_some()

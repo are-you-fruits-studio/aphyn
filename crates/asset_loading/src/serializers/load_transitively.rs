@@ -7,16 +7,17 @@ use aphyn_ecs::{ImmutableResourcesHolderRef, ResourcesHolderMut, TypesRegistryCa
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
 use aphyn_render::{
     ComputeShader, ComputeShaderAssetMetadata, Material, MaterialTemplate, MeshBatchingMode, MeshBatchingResource,
-    RenderApiResource, Shader, ShaderAssetMetadata, StandardMesh, StandardTexture, StandardTextureAssetMetadata,
+    RenderApiResource, Shader, ShaderAssetMetadata, StandardCubemap, StandardCubemapAssetMetadata, StandardMesh, StandardTexture,
+    StandardTextureArray, StandardTextureArrayAssetMetadata, StandardTextureAssetMetadata,
 };
 use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
 use aphyn_ui::{Font, FontAssetMetadata};
 
 use crate::{
-    AssetHandleCtx, AssetHandleCtxKey, AudioClipLoader, ComputeShaderLoader, EntityIdCtx, EntityIdCtxKey, FontLoader,
+    AssetHandleCtx, AssetHandleCtxKey, AudioClipLoader, ComputeShaderLoader, CubemapLoader, EntityIdCtx, EntityIdCtxKey, FontLoader,
     MaterialLoader, MeshLoader, MultiPrefabLoader, PrefabLoader, SceneLoader, ShaderLoader, StructAssetHandleCtx,
-    StructAssetHandleCtxKey, TextureLoader, asset_loader, deserialize_material,
+    StructAssetHandleCtxKey, TextureArrayLoader, TextureLoader, asset_loader, deserialize_material,
 };
 
 pub fn load_asset_transitively_from_world<R>(
@@ -40,6 +41,8 @@ pub fn load_asset_transitively_from_world<R>(
             &mut *res.get_ptr::<AssetStorageResource<MultiPrefab>>()?,
             &mut *res.get_ptr::<AssetStorageResource<Scene>>()?,
             &mut *res.get_ptr::<AssetStorageResource<StandardTexture>>()?,
+            &mut *res.get_ptr::<AssetStorageResource<StandardTextureArray>>()?,
+            &mut *res.get_ptr::<AssetStorageResource<StandardCubemap>>()?,
             &mut *res.get_ptr::<AssetStorageResource<Material>>()?,
             &mut *res.get_ptr::<AssetStorageResource<StandardMesh>>()?,
             &mut *res.get_ptr::<AssetStorageResource<AudioClip>>()?,
@@ -68,6 +71,8 @@ pub fn load_asset_transitively<R>(
     multi_prefabs: &mut AssetStorageResource<MultiPrefab>,
     scenes: &mut AssetStorageResource<Scene>,
     textures: &mut AssetStorageResource<StandardTexture>,
+    texture_arrays: &mut AssetStorageResource<StandardTextureArray>,
+    cubemaps: &mut AssetStorageResource<StandardCubemap>,
     materials: &mut AssetStorageResource<Material>,
     meshes: &mut AssetStorageResource<StandardMesh>,
     audio_clips: &mut AssetStorageResource<AudioClip>,
@@ -88,6 +93,8 @@ pub fn load_asset_transitively<R>(
     let multi_prefabs = Mutex::new(&mut *multi_prefabs);
     let scenes = Mutex::new(&mut *scenes);
     let textures = Mutex::new(&mut *textures);
+    let texture_arrays = Mutex::new(&mut *texture_arrays);
+    let cubemaps = Mutex::new(&mut *cubemaps);
     let materials = Mutex::new(&mut *materials);
     let meshes = Mutex::new(&mut *meshes);
     let audio_clips = Mutex::new(&mut *audio_clips);
@@ -102,6 +109,18 @@ pub fn load_asset_transitively<R>(
         // todo: use real path?
         TextureLoader { render_api }.load_from_deserialized(
             ctx.deserialize_default::<StandardTextureAssetMetadata>("", value),
+            assets_dir_path,
+        )
+    });
+    let texture_array_loader = asset_loader(|mut ctx, value, assets_dir_path| {
+        TextureArrayLoader { render_api }.load_from_deserialized(
+            ctx.deserialize_default::<StandardTextureArrayAssetMetadata>("", value),
+            assets_dir_path,
+        )
+    });
+    let cubemap_loader = asset_loader(|mut ctx, value, assets_dir_path| {
+        CubemapLoader { render_api }.load_from_deserialized(
+            ctx.deserialize_default::<StandardCubemapAssetMetadata>("", value),
             assets_dir_path,
         )
     });
@@ -210,6 +229,16 @@ pub fn load_asset_transitively<R>(
         assets_dir_path,
         loader: &scene_loader,
     };
+    let texture_array_entry = AssetHandleCtx::LoadTransitively {
+        assets: &texture_arrays,
+        assets_dir_path,
+        loader: &texture_array_loader,
+    };
+    let cubemap_entry = AssetHandleCtx::LoadTransitively {
+        assets: &cubemaps,
+        assets_dir_path,
+        loader: &cubemap_loader,
+    };
 
     let struct_entry = StructAssetHandleCtx::LoadTransitively {
         assets: &structs,
@@ -229,7 +258,9 @@ pub fn load_asset_transitively<R>(
         .with::<AssetHandleCtxKey<Prefab>>(&entries.7)
         .with::<AssetHandleCtxKey<MultiPrefab>>(&entries.8)
         .with::<AssetHandleCtxKey<AnimationClip>>(&entries.9)
-        .with::<AssetHandleCtxKey<Scene>>(&scene_entry);
+        .with::<AssetHandleCtxKey<Scene>>(&scene_entry)
+        .with::<AssetHandleCtxKey<StandardTextureArray>>(&texture_array_entry)
+        .with::<AssetHandleCtxKey<StandardCubemap>>(&cubemap_entry);
 
     let font_entry = fonts.as_ref().map(|fonts| AssetHandleCtx::LoadTransitively {
         assets: fonts,

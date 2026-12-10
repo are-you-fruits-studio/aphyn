@@ -71,6 +71,8 @@ enum ProjectEntryCreateKind {
     MultiPrefab,
     Scene,
     Texture,
+    TextureArray,
+    Cubemap,
     Mesh,
     AudioClip,
     AnimationClip,
@@ -78,7 +80,7 @@ enum ProjectEntryCreateKind {
 }
 
 impl ProjectEntryCreateKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 15] = [
         Self::Folder,
         Self::Material,
         Self::MaterialTemplate,
@@ -88,6 +90,8 @@ impl ProjectEntryCreateKind {
         Self::MultiPrefab,
         Self::Scene,
         Self::Texture,
+        Self::TextureArray,
+        Self::Cubemap,
         Self::Mesh,
         Self::AudioClip,
         Self::AnimationClip,
@@ -105,6 +109,8 @@ impl ProjectEntryCreateKind {
             Self::MultiPrefab => "Multi Prefab",
             Self::Scene => "Scene",
             Self::Texture => "Texture",
+            Self::TextureArray => "Texture array",
+            Self::Cubemap => "Cubemap",
             Self::Mesh => "Mesh",
             Self::AudioClip => "Audio clip",
             Self::AnimationClip => "Animation clip",
@@ -123,6 +129,8 @@ impl ProjectEntryCreateKind {
             Self::MultiPrefab => "New Multi Prefab",
             Self::Scene => "New Scene",
             Self::Texture => "New Texture",
+            Self::TextureArray => "New Texture Array",
+            Self::Cubemap => "New Cubemap",
             Self::Mesh => "New Mesh",
             Self::AudioClip => "New Audio Clip",
             Self::AnimationClip => "New Animation Clip",
@@ -141,6 +149,8 @@ impl ProjectEntryCreateKind {
             Self::MultiPrefab => Some(AssetType::MultiPrefab),
             Self::Scene => Some(AssetType::Scene),
             Self::Texture => Some(AssetType::Texture),
+            Self::TextureArray => Some(AssetType::TextureArray),
+            Self::Cubemap => Some(AssetType::Cubemap),
             Self::Mesh => Some(AssetType::Mesh),
             Self::AudioClip => Some(AssetType::AudioClip),
             Self::AnimationClip => Some(AssetType::AnimationClip),
@@ -254,6 +264,8 @@ fn create_asset(
 
     let serialized = match asset_type {
         AssetType::Texture => serialize_default_metadata::<StandardTextureAssetMetadata>(res.as_ref(), imm, asset_type),
+        AssetType::TextureArray => serialize_default_metadata::<StandardTextureArrayAssetMetadata>(res.as_ref(), imm, asset_type),
+        AssetType::Cubemap => serialize_default_metadata::<StandardCubemapAssetMetadata>(res.as_ref(), imm, asset_type),
         AssetType::Material => {
             let template = res
                 .get::<AssetStorageResource<MaterialTemplate>>()
@@ -301,6 +313,8 @@ fn create_asset(
     if matches!(
         asset_type,
         AssetType::Texture
+            | AssetType::TextureArray
+            | AssetType::Cubemap
             | AssetType::Material
             | AssetType::Mesh
             | AssetType::AudioClip

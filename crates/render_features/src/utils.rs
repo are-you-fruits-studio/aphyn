@@ -80,6 +80,7 @@ pub(crate) fn texture_binding(texture: &GpuTexture) -> GpuBinding<'_> {
     GpuBinding::Texture {
         texture,
         mip_level: None,
+        layer: None,
     }
 }
 
@@ -100,6 +101,7 @@ pub(crate) fn draw_fullscreen(
             target: Some(GpuRenderPassTarget {
                 view: target,
                 mip_level: 0,
+                layer: 0,
                 ops,
             }),
             depth: None,

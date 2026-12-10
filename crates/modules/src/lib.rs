@@ -105,7 +105,7 @@
 //! this crate is the one that depends on every subsystem whose types it registers.
 //! [`register_common_transserializers`] registers a [`StandardSerializer`] for exactly the
 //! types the engine needs: every engine component (transform, render, UI, audio, animation, collision, physics,
-//! [`NameComponent`]), the texture/mesh/shader/audio/animation-clip asset metadata types, the `Material` and
+//! [`NameComponent`]), the texture/texture-array/cube-map/mesh/shader/audio/animation-clip asset metadata types, the `Material` and
 //! `MaterialTemplate` assets the asset loaders read (with `GpuShaderDesc` and its parts), and, recursively, the type of every field they contain, generic instantiations
 //! included (`Vec2<FfiOption<UiVal>>`, `[[f32; 3]; 3]` behind `Mat3x3<f32>`, `f64` behind
 //! `Quat<f32>`, ...). The list is maintained by hand: adding a component or a field type means
@@ -174,7 +174,8 @@ use aphyn_render::{
     Camera, CameraProjection, ComputeShaderAssetMetadata, CoordinateSpaceType, Material, MaterialData, MaterialDataEntry,
     MaterialDataValue, MaterialInput, MaterialPassTarget, MaterialTemplate, MaterialTemplatePass, MaterialTextureBinding,
     MaterialTextureFallback, MaterialValueBinding, RenderSpace, Shader, ShaderAssetMetadata, StandardMesh,
-    StandardMeshAssetMetadata, StandardTexture, StandardTextureAssetMetadata, StandardTextureFormat, StandardVertex,
+    StandardCubemap, StandardCubemapAssetMetadata, StandardMeshAssetMetadata, StandardTexture, StandardTextureArray,
+    StandardTextureArrayAssetMetadata, StandardTextureAssetMetadata, StandardTextureFilter, StandardTextureFormat, StandardVertex,
 };
 use aphyn_render_core::{
     GpuBlendComponent, GpuBlendFactor, GpuBlendOperation, GpuBlendState, GpuColorWrites, GpuCompareFunction, GpuCullMode,
@@ -279,6 +280,8 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     // asset metadata
     register_transserializer::<StandardMeshAssetMetadata>(types, "aphyn::StandardMeshAssetMetadata", serializer);
     register_transserializer::<StandardTextureAssetMetadata>(types, "aphyn::StandardTextureAssetMetadata", serializer);
+    register_transserializer::<StandardTextureArrayAssetMetadata>(types, "aphyn::StandardTextureArrayAssetMetadata", serializer);
+    register_transserializer::<StandardCubemapAssetMetadata>(types, "aphyn::StandardCubemapAssetMetadata", serializer);
     register_transserializer::<FontAssetMetadata>(types, "aphyn::FontAssetMetadata", serializer);
     register_transserializer::<ShaderAssetMetadata>(types, "aphyn::ShaderAssetMetadata", serializer);
     register_transserializer::<ComputeShaderAssetMetadata>(types, "aphyn::ComputeShaderAssetMetadata", serializer);
@@ -313,6 +316,7 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     register_transserializer::<f64>(types, "f64", serializer);
     register_transserializer::<FfiOption<usize>>(types, "aphyn::FfiOption<usize>", serializer);
     register_transserializer::<FfiString>(types, "aphyn::FfiString", serializer);
+    register_transserializer::<FfiVec<FfiString>>(types, "aphyn::FfiVec<aphyn::FfiString>", serializer);
     register_transserializer::<FfiSmallString>(types, "aphyn::FfiSmallString", serializer);
     register_transserializer::<FfiOption<f32>>(types, "aphyn::FfiOption<f32>", serializer);
     register_transserializer::<FfiVec<u16>>(types, "aphyn::FfiVec<u16>", serializer);
@@ -369,6 +373,7 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     register_transserializer::<GpuCompareFunction>(types, "aphyn::GpuCompareFunction", serializer);
     register_transserializer::<CoordinateSpaceType>(types, "aphyn::CoordinateSpaceType", serializer);
     register_transserializer::<StandardTextureFormat>(types, "aphyn::StandardTextureFormat", serializer);
+    register_transserializer::<StandardTextureFilter>(types, "aphyn::StandardTextureFilter", serializer);
     register_transserializer::<HorizontalAlign>(types, "aphyn::HorizontalAlign", serializer);
     register_transserializer::<VerticalAlign>(types, "aphyn::VerticalAlign", serializer);
     register_transserializer::<ImageFillSettings>(types, "aphyn::ImageFillSettings", serializer);
@@ -424,6 +429,8 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
     reflectors
         .register::<StandardMeshAssetMetadata>(types)
         .register::<StandardTextureAssetMetadata>(types)
+        .register::<StandardTextureArrayAssetMetadata>(types)
+        .register::<StandardCubemapAssetMetadata>(types)
         .register::<FontAssetMetadata>(types)
         .register::<ShaderAssetMetadata>(types)
         .register::<ComputeShaderAssetMetadata>(types)
@@ -442,6 +449,7 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register::<f32>(types)
         .register::<f64>(types)
         .register::<FfiString>(types)
+        .register_with_factories::<FfiVec<FfiString>>(types)
         .register::<FfiSmallString>(types)
         .register_with_factories::<FfiOption<f32>>(types)
         .register_with_factories::<FfiVec<u16>>(types)
@@ -498,6 +506,7 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register::<GpuCompareFunction>(types)
         .register::<CoordinateSpaceType>(types)
         .register::<StandardTextureFormat>(types)
+        .register::<StandardTextureFilter>(types)
         .register::<HorizontalAlign>(types)
         .register::<VerticalAlign>(types)
         .register::<ImageFillSettings>(types)
@@ -520,6 +529,8 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register_with_factories::<FfiVec<u32>>(types)
         .register::<AssetHandle<StandardMesh>>(types)
         .register::<AssetHandle<StandardTexture>>(types)
+        .register::<AssetHandle<StandardTextureArray>>(types)
+        .register::<AssetHandle<StandardCubemap>>(types)
         .register::<AssetHandle<Shader>>(types)
         .register::<AssetHandle<Material>>(types)
         .register::<AssetHandle<MaterialTemplate>>(types)

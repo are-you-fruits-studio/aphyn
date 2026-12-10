@@ -3,7 +3,7 @@ use aphyn_math::{Mat4x4, Vec2};
 use aphyn_render::{CurrentRenderingResource, FilterMode, RenderApiResource, StandardSsrUniform, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuComputePass, GpuComputeShader, GpuPassOps, GpuResourceId, GpuSampler, GpuShader, GpuTexture,
-    GpuTextureFormat, GpuUniformStorageBuffer, RenderApi,
+    GpuTextureDimension, GpuTextureFormat, GpuUniformStorageBuffer, RenderApi,
 };
 use aphyn_utils::mem::AllBitsInit;
 
@@ -58,11 +58,23 @@ struct SsrGpu {
 
 impl SsrGpu {
     fn new(core: &RenderApi) -> Self {
-        let texture_depth_off = core.create_texture(Some("ssr depth off"), [1, 1], GpuTextureFormat::R32Float, 1);
-        core.clear_color_texture(Some("clear ssr depth off"), &texture_depth_off, 0, [DEPTH_EMPTY; 4]);
+        let texture_depth_off = core.create_texture(
+            Some("ssr depth off"),
+            [1, 1],
+            GpuTextureDimension::D2,
+            GpuTextureFormat::R32Float,
+            1,
+        );
+        core.clear_color_texture(Some("clear ssr depth off"), &texture_depth_off, 0, 0, [DEPTH_EMPTY; 4]);
 
-        let texture_history_off = core.create_texture(Some("ssr history off"), [1, 1], GpuTextureFormat::Rgba16Float, 1);
-        core.clear_color_texture(Some("clear ssr history off"), &texture_history_off, 0, [0.0; 4]);
+        let texture_history_off = core.create_texture(
+            Some("ssr history off"),
+            [1, 1],
+            GpuTextureDimension::D2,
+            GpuTextureFormat::Rgba16Float,
+            1,
+        );
+        core.clear_color_texture(Some("clear ssr history off"), &texture_history_off, 0, 0, [0.0; 4]);
 
         Self {
             shader_depth_copy: create_engine_compute_shader(
@@ -189,16 +201,26 @@ impl RenderFeature for SsrRenderFeature {
                     .as_ref()
                     .is_none_or(|texture| texture.size() != depth_size || texture.mip_level_count() != depth_levels)
                 {
-                    self.texture_depth =
-                        Some(core.create_texture(Some("ssr depth"), depth_size, GpuTextureFormat::R32Float, depth_levels));
+                    self.texture_depth = Some(core.create_texture(
+                        Some("ssr depth"),
+                        depth_size,
+                        GpuTextureDimension::D2,
+                        GpuTextureFormat::R32Float,
+                        depth_levels,
+                    ));
                 }
 
                 let is_half_trace = flags & SSR_DEBUG_HALF_TRACE != 0;
                 let trace_texture = match is_half_trace {
                     true => {
                         if self.texture_trace.as_ref().is_none_or(|texture| texture.size() != depth_size) {
-                            self.texture_trace =
-                                Some(core.create_texture(Some("ssr trace"), depth_size, GpuTextureFormat::Rgba16Float, 1));
+                            self.texture_trace = Some(core.create_texture(
+                                Some("ssr trace"),
+                                depth_size,
+                                GpuTextureDimension::D2,
+                                GpuTextureFormat::Rgba16Float,
+                                1,
+                            ));
                         }
 
                         self.texture_trace.clone().unwrap()
@@ -270,7 +292,7 @@ fn mip_level_count([width, height]: [usize; 2], levels_max: u32) -> usize {
 fn create_history_texture(core: &RenderApi, size: [usize; 2], format: GpuTextureFormat, levels_max: u32) -> GpuTexture {
     let levels = mip_level_count(size, levels_max);
 
-    core.create_texture(Some("ssr history"), size, format, levels)
+    core.create_texture(Some("ssr history"), size, GpuTextureDimension::D2, format, levels)
 }
 
 impl SsrRenderFeature {
@@ -299,6 +321,7 @@ impl SsrRenderFeature {
                     GpuBinding::Texture {
                         texture: texture_depth,
                         mip_level: Some(0),
+                        layer: None,
                     },
                 ),
             ]],
@@ -317,6 +340,7 @@ impl SsrRenderFeature {
                         GpuBinding::Texture {
                             texture: texture_depth,
                             mip_level: Some(level - 1),
+                            layer: None,
                         },
                     ),
                     (
@@ -324,6 +348,7 @@ impl SsrRenderFeature {
                         GpuBinding::Texture {
                             texture: texture_depth,
                             mip_level: Some(level),
+                            layer: None,
                         },
                     ),
                 ]],
@@ -354,6 +379,7 @@ impl SsrRenderFeature {
                     GpuBinding::Texture {
                         texture: trace,
                         mip_level: Some(0),
+                        layer: None,
                     },
                 ),
             ]],

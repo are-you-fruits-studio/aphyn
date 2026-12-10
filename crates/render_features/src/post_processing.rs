@@ -3,7 +3,7 @@ use aphyn_math::{Vec2, Vec4};
 use aphyn_render::{CurrentRenderingResource, FilterMode, RENDER_TARGET_FORMAT, write_buffer_elements_with};
 use aphyn_render_core::{
     GpuBinding, GpuBlendComponent, GpuBlendFactor, GpuBlendOperation, GpuBlendState, GpuPassOps, GpuSampler, GpuShader, GpuTexture,
-    GpuTextureFormat, GpuUniformStorageBuffer, GpuViewport, RenderApi,
+    GpuTextureDimension, GpuTextureFormat, GpuUniformStorageBuffer, GpuViewport, RenderApi,
 };
 use aphyn_utils::mem::AllBitsInit;
 
@@ -71,7 +71,13 @@ impl ExposureRenderFeature {
 
             ExposureGpu {
                 buffer_uniform,
-                texture: core.create_texture(Some("exposure temp"), target.size(), RENDER_TARGET_FORMAT, 1),
+                texture: core.create_texture(
+                    Some("exposure temp"),
+                    target.size(),
+                    GpuTextureDimension::D2,
+                    RENDER_TARGET_FORMAT,
+                    1,
+                ),
                 sampler: core.create_sampler(Some("exposure"), FilterMode::Nearest),
                 shader: create_engine_shader(
                     core,
@@ -83,7 +89,13 @@ impl ExposureRenderFeature {
         });
 
         if gpu.texture.size() != target.size() {
-            gpu.texture = core.create_texture(Some("exposure temp"), target.size(), RENDER_TARGET_FORMAT, 1);
+            gpu.texture = core.create_texture(
+                Some("exposure temp"),
+                target.size(),
+                GpuTextureDimension::D2,
+                RENDER_TARGET_FORMAT,
+                1,
+            );
         }
 
         write_buffer_elements_with(core, &gpu.buffer_uniform, 0, 1, |_| multiplier);
@@ -141,7 +153,15 @@ struct BloomGpu {
 
 impl BloomGpu {
     fn create_textures(core: &RenderApi, size: [usize; 2]) -> [GpuTexture; 3] {
-        std::array::from_fn(|i| core.create_texture(Some(&format!("bloom buffer {i}")), size, GpuTextureFormat::Rgba16Float, 1))
+        std::array::from_fn(|i| {
+            core.create_texture(
+                Some(&format!("bloom buffer {i}")),
+                size,
+                GpuTextureDimension::D2,
+                GpuTextureFormat::Rgba16Float,
+                1,
+            )
+        })
     }
 
     fn new(core: &RenderApi, size: [usize; 2]) -> Self {
@@ -407,7 +427,13 @@ impl ColorGradingRenderFeature {
         };
 
         let gpu = self.gpu.get_or_insert_with(|| ColorGradingGpu {
-            texture: core.create_texture(Some("color grading temp"), target.size(), RENDER_TARGET_FORMAT, 1),
+            texture: core.create_texture(
+                Some("color grading temp"),
+                target.size(),
+                GpuTextureDimension::D2,
+                RENDER_TARGET_FORMAT,
+                1,
+            ),
             sampler: core.create_sampler(Some("color grading"), FilterMode::Nearest),
             shader: create_engine_shader(
                 core,
@@ -418,7 +444,13 @@ impl ColorGradingRenderFeature {
         });
 
         if gpu.texture.size() != target.size() {
-            gpu.texture = core.create_texture(Some("color grading temp"), target.size(), RENDER_TARGET_FORMAT, 1);
+            gpu.texture = core.create_texture(
+                Some("color grading temp"),
+                target.size(),
+                GpuTextureDimension::D2,
+                RENDER_TARGET_FORMAT,
+                1,
+            );
         }
 
         draw_fullscreen(

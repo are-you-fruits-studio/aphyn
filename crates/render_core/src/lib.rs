@@ -16,7 +16,7 @@
 //! let api = RenderApiNew::new(window, [1280, 720]).unwrap();
 //!
 //! let shader = api.create_shader(Some("fullscreen"), wgsl, GpuShaderDesc::default()).unwrap();
-//! let target = api.create_texture(Some("target"), [256, 256], GpuTextureFormat::Rgba8UnormSrgb, 1);
+//! let target = api.create_texture(Some("target"), [256, 256], GpuTextureDimension::D2, GpuTextureFormat::Rgba8UnormSrgb, 1);
 //!
 //! api.draw(
 //!     &GpuRenderPass {
@@ -25,6 +25,7 @@
 //!         target: Some(GpuRenderPassTarget {
 //!             view: &target,
 //!             mip_level: 0,
+//!             layer: 0,
 //!             ops: GpuPassOps::Clear([0.0, 0.0, 0.0, 1.0]),
 //!         }),
 //!         depth: None,
@@ -81,29 +82,54 @@
 //! texture and sample it (`texture_depth_2d`). With a depth-writing shader or a `Clear` op, binding
 //! the depth attachment fails like any other texture that is both bound and rendered into.
 //!
-//! Draws and clears work on one mip level at a time: [`GpuRenderPassTarget`] and
-//! [`GpuRenderPassDepth`] name the `mip_level` they render into. A [`GpuBinding::Texture`] samples
-//! either all mip levels (`mip_level: None`) or only one (`Some(level)`), so a pass can render mip
-//! level `n` while sampling level `n - 1` of the same texture, which is how mipmaps are filled.
-//! Sampling a level that the same pass renders into fails, as does any mip level out of range.
-//! [`GpuTexture::mip_level_count`] returns the number of levels.
+//! Draws and clears work on one mip level of one layer at a time: [`GpuRenderPassTarget`] and
+//! [`GpuRenderPassDepth`] name the `mip_level` and `layer` they render into (`layer: 0` for a plain 2D
+//! texture). A [`GpuBinding::Texture`] samples either all mip levels (`mip_level: None`) or only one
+//! (`Some(level)`), so a pass can render mip level `n` while sampling level `n - 1` of the same texture,
+//! which is how mipmaps are filled. Sampling a level that the same pass renders into fails, as does any
+//! mip level out of range. [`GpuTexture::mip_level_count`] returns the number of levels.
+//!
+//! #### Texture arrays and cube maps
+//!
+//! [`RenderApi::create_texture`] takes a [`GpuTextureDimension`]: `D2`, `D2Array { layers }`, or `Cube`
+//! (6 square layers in the order +X, -X, +Y, -Y, +Z, -Z). Invalid sizes are clamped instead of failing:
+//! the layer count to `1..=`[`GpuLimits::max_texture_array_layers`], and a cube to a square of its larger
+//! side. [`GpuTexture::dimension`] and [`GpuTexture::layer_count`] return what was created (1 for `D2`).
+//!
+//! A [`GpuBinding::Texture`] also takes a `layer`. `None` binds the texture in its own dimension
+//! (`texture_2d`, `texture_2d_array` or `texture_cube` in WGSL, `texture_depth_*` for depth); `Some(layer)`
+//! binds that single layer as a 2D view, matching `texture_2d` (and `texture_storage_2d`). A binding fails
+//! when its view dimension differs from the shader's: a whole array does not bind to `texture_2d`, and a
+//! whole cube does not bind to `texture_2d_array`. A plain 2D texture accepts `layer: Some(0)` like `None`.
+//! A pass may render into one layer while sampling another layer of the same texture.
+//!
+//! [`RenderApi::write_texture`] and [`RenderApi::read_texture`] take the mip level and the layer, and
+//! return `false` / `None` for a layer out of range.
+//!
+//! ```ignore
+//! let array = api.create_texture(Some("tiles"), [64, 64], GpuTextureDimension::D2Array { layers: 4 }, GpuTextureFormat::Rgba8UnormSrgb, 1);
+//! for (layer, pixels) in tiles.iter().enumerate() {
+//!     api.write_texture(&array, 0, layer, pixels);
+//! }
+//! let binding = GpuBinding::Texture { texture: &array, mip_level: None, layer: None }; // texture_2d_array<f32>
+//! ```
 //!
 //! [`RenderApiNew::clear_textures`] clears up to [`MAX_CLEAR_COLORS`] color textures ([`GpuClearColor`])
 //! and an optional depth texture ([`GpuClearDepth`]) in one render pass without a shader, one mip level
-//! each. It returns `false` when nothing is given, a texture is of the other kind, a mip level is out of
-//! range, or the cleared levels differ in size. [`RenderApiNew::clear_color_texture`] and
+//! of one layer each. It returns `false` when nothing is given, a texture is of the other kind, a mip
+//! level or layer is out of range, or the cleared levels differ in size. [`RenderApiNew::clear_color_texture`] and
 //! [`RenderApiNew::clear_depth_texture`] are shorthands for a single texture.
 //!
-//! [`RenderApiNew::copy_texture`] copies mip level 0 of one texture over mip level 0 of another.
-//! The sizes must match and the formats must be equal up to sRGB, so `Rgba8Unorm` and `Rgba8UnormSrgb`
+//! [`RenderApiNew::copy_texture`] copies mip level 0 of every layer of one texture over mip level 0 of another.
+//! The sizes and dimensions must match and the formats must be equal up to sRGB, so `Rgba8Unorm` and `Rgba8UnormSrgb`
 //! can be copied into each other. It returns `false` otherwise, for depth textures, and for a texture
 //! copied onto itself.
 //!
-//! [`RenderApi::read_texture`] reads one mip level of a color texture back to the CPU, as tightly
+//! [`RenderApi::read_texture`] reads one mip level of one layer of a color texture back to the CPU, as tightly
 //! packed rows in the texture's format (4 bytes per pixel for the 8-bit formats, `Rg16Float` and
 //! `R32Float`, 8 for `Rgba16Float`).
 //! It flushes the pending commands with its copy and blocks until the GPU has finished all submitted work, so use it for tools and
-//! captures, not every frame. It returns `None` for depth textures and missing mip levels.
+//! captures, not every frame. It returns `None` for depth textures and missing mip levels or layers.
 //! [`RenderApi::read_uniform_storage_buffer`] does the same for a whole uniform/storage buffer, e.g. to
 //! read counters a compute shader wrote.
 //!
@@ -263,12 +289,13 @@
 //!
 //! #### Storage bindings
 //!
-//! `texture_storage_2d` bindings reflect as [`GpuBindingTy::StorageTexture`] with the format and a
-//! [`GpuStorageTextureAccess`]. Supported formats are `rgba8unorm`, `rgba16float` and `r32float`;
-//! `read_write` only with `r32float`, the one format that supports it portably. Any other storage
-//! texture fails shader creation. They are bound with [`GpuBinding::Texture`]; the texture's format
+//! `texture_storage_2d` and `texture_storage_2d_array` bindings reflect as [`GpuBindingTy::StorageTexture`]
+//! with the format, a [`GpuStorageTextureAccess`] and the view dimension. Supported formats are `rgba8unorm`,
+//! `rgba16float` and `r32float`; `read_write` only with `r32float`, the one format that supports it portably.
+//! Any other storage texture fails shader creation. They are bound with [`GpuBinding::Texture`]; the texture's format
 //! must equal the declared one, and the binding must select a single mip level (`Some(level)`, or
-//! `None` for a texture with one level). Writable storage textures and buffers are visible to fragment
+//! `None` for a texture with one level). A whole array (`layer: None`) binds to `texture_storage_2d_array`,
+//! one layer of an array or cube to `texture_storage_2d`; a whole cube can't be a storage binding. Writable storage textures and buffers are visible to fragment
 //! and compute shaders, read-only ones to every stage. `Rgba8UnormSrgb`, `Rg16Float` and `Depth32Float`
 //! textures can't be storage textures.
 //!
@@ -340,10 +367,17 @@
 //! clears are built on the wrapper side and cross as one `clear_textures` call. Texture
 //! views and command encoders keep fixed labels; a batched encoder holds passes of many operations.
 //!
-//! Each `TextureResource` has a view of all mip levels and one view per level, all created with the
-//! texture. Render attachments always use a per-level view, because wgpu only renders into single-mip
-//! views. Texture bind group entries store the selected mip level, so binding different levels of one
-//! texture creates different bind groups, and releasing the texture evicts all of them.
+//! Each `TextureResource` has a view of all mip levels and one view per level, both in the texture's own
+//! view dimension, and for arrays and cubes also one 2D view per layer and one per (mip level, layer), all
+//! created with the texture (a 2D texture has no per-layer views; its layer 0 resolves to the plain ones).
+//! The view lists are `Arc<[_]>` because resources are cloned out of the lock. wgpu's default view
+//! dimension is wrong for a 1-layer array and a 6-layer array, so every view sets it explicitly. A cube is
+//! a 6-layer `D2` wgpu texture; only its views differ. Render attachments and clears always use a
+//! per-(level, layer) view (`TextureResource::attachment_view`), because wgpu only renders into single-mip,
+//! single-layer views. Texture bind group entries store the selected mip level and layer, so binding
+//! different levels or layers of one texture creates different bind groups, and releasing the texture
+//! evicts all of them. `create_texture` clamps the dimension before calling wgpu, because texture creation
+//! runs outside any error scope and an invalid size would panic.
 //!
 //! Each resource has one `ResourceGuard` with a `Weak` reference to the state. Its drop removes the
 //! resource and evicts what keeps the wgpu object alive: the bind groups that use a texture, sampler,
@@ -396,7 +430,8 @@
 //! Wayland and forbids passing a different one to `create_surface`. The surface uses
 //! `SurfaceColorSpace::Auto`. It picks the first sRGB surface format if there is one, because the format
 //! is only known at runtime and is often not a [`GpuTextureFormat`]; this is why `PipelineKey::target`
-//! stores a `wgpu::TextureFormat`. Only tests build the API without a surface, through `new_headless`.
+//! stores a `wgpu::TextureFormat`. [`RenderApi::new_headless`] builds the API without a surface (and returns
+//! `None` without an adapter); tests use it, including GPU tests of the crates above.
 //! The window bound uses `raw-window-handle` traits so that this crate does not depend on winit and
 //! callers do not need wgpu.
 //!
@@ -409,7 +444,9 @@
 //! for nested or non-32-bit members). They live in one `FfiArc` shared by the `ShaderResource` and
 //! every clone of the [`GpuShader`], so [`GpuShader::bind_group_layouts`] reads them without locking;
 //! the caches key bind group and pipeline layouts by the `(binding, ty)` projection only. Entry points must be
-//! named `vs_main` and `fs_main`, and both must exist. Non-2D and arrayed textures are rejected.
+//! named `vs_main` and `fs_main`, and both must exist. Textures reflect with a [`GpuTextureViewDimension`]:
+//! naga's non-arrayed 2D images as `D2`, arrayed 2D images as `D2Array`, non-arrayed cubes as `Cube`.
+//! Cube arrays, 1D and 3D textures, multisampled textures and cube storage textures are rejected.
 //! The `@location` inputs of `fs_main` are checked against the outputs of `vs_main` by location and
 //! naga `TypeInner`; builtins and interpolation are not compared. `create_compute_shader` shares
 //! `reflect_bind_group_layouts` and reads the workgroup size of `cs_main` instead of the stage

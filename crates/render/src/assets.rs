@@ -1,4 +1,5 @@
 mod compute_shader;
+mod cubemap;
 mod global_bindings;
 mod instance;
 mod material;
@@ -6,8 +7,10 @@ mod material_template;
 mod mesh;
 mod shader;
 mod texture;
+mod texture_array;
 
 pub use compute_shader::*;
+pub use cubemap::*;
 pub use global_bindings::*;
 pub use instance::*;
 pub use material::*;
@@ -15,3 +18,4 @@ pub use material_template::*;
 pub use mesh::*;
 pub use shader::*;
 pub use texture::*;
+pub use texture_array::*;

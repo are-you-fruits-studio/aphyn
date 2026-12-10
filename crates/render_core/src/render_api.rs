@@ -26,7 +26,7 @@ use wgpu::{
 
 use crate::{
     BufferResource, ComputeShaderResource, RenderApiCache, RenderApiResources, RenderApiState, SamplerResource, ShaderResource,
-    TextureResource,
+    TextureResource, TextureResourceViews,
     buffers::{
         FfiBufferRef, GpuBufferRef, GpuBufferWriter, GpuDispatchIndirectArgs, GpuDispatchIndirectBuffer, GpuDrawIndexedIndirectArgs,
         GpuDrawIndirectArgs, GpuIndexBuffer, GpuIndexedIndirectBuffer, GpuIndirectBuffer, GpuUniformStorageBuffer, GpuVertexBuffer,
@@ -55,10 +55,14 @@ pub enum GpuStorageTextureAccess {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GpuBindingTy {
-    Texture(GpuTextureSampleKind),
+    Texture {
+        sample_kind: GpuTextureSampleKind,
+        dimension: GpuTextureViewDimension,
+    },
     StorageTexture {
         format: GpuTextureFormat,
         access: GpuStorageTextureAccess,
+        dimension: GpuTextureViewDimension,
     },
     Sampler,
     ComparisonSampler,
@@ -71,24 +75,28 @@ pub enum GpuBindingTy {
 impl GpuBindingTy {
     pub(crate) fn to_wgpu(self) -> wgpu::BindingType {
         match self {
-            Self::Texture(kind) => wgpu::BindingType::Texture {
-                sample_type: match kind {
+            Self::Texture { sample_kind, dimension } => wgpu::BindingType::Texture {
+                sample_type: match sample_kind {
                     GpuTextureSampleKind::Float => wgpu::TextureSampleType::Float { filterable: true },
                     GpuTextureSampleKind::Sint => wgpu::TextureSampleType::Sint,
                     GpuTextureSampleKind::Uint => wgpu::TextureSampleType::Uint,
                     GpuTextureSampleKind::Depth => wgpu::TextureSampleType::Depth,
                 },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: dimension.to_wgpu(),
                 multisampled: false,
             },
-            Self::StorageTexture { format, access } => wgpu::BindingType::StorageTexture {
+            Self::StorageTexture {
+                format,
+                access,
+                dimension,
+            } => wgpu::BindingType::StorageTexture {
                 access: match access {
                     GpuStorageTextureAccess::WriteOnly => wgpu::StorageTextureAccess::WriteOnly,
                     GpuStorageTextureAccess::ReadOnly => wgpu::StorageTextureAccess::ReadOnly,
                     GpuStorageTextureAccess::ReadWrite => wgpu::StorageTextureAccess::ReadWrite,
                 },
                 format: format.to_wgpu(),
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: dimension.to_wgpu(),
             },
             Self::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             Self::ComparisonSampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
@@ -120,28 +128,41 @@ impl GpuBindingTy {
 
     fn accepts(self, binding: BindGroupBinding, resources: &RenderApiResources) -> bool {
         match (self, binding) {
-            (Self::Texture(kind), BindGroupBinding::Texture(texture, mip_level)) => match resources.textures.get(texture) {
+            (
+                Self::Texture { sample_kind, dimension },
+                BindGroupBinding::Texture {
+                    texture,
+                    mip_level,
+                    layer,
+                },
+            ) => match resources.textures.get(texture) {
                 Some(texture) => {
                     let is_kind_matching = match texture.format() {
-                        GpuTextureFormat::Depth32Float => kind == GpuTextureSampleKind::Depth,
-                        _ => kind == GpuTextureSampleKind::Float,
+                        GpuTextureFormat::Depth32Float => sample_kind == GpuTextureSampleKind::Depth,
+                        _ => sample_kind == GpuTextureSampleKind::Float,
                     };
 
-                    is_kind_matching && texture.view(mip_level).is_some()
+                    is_kind_matching && texture.view_dimension(layer) == dimension && texture.view(mip_level, layer).is_some()
                 }
                 None => false,
             },
-            (Self::StorageTexture { format, .. }, BindGroupBinding::Texture(texture, mip_level)) => {
-                match resources.textures.get(texture) {
-                    // storage bindings need a single-mip view
-                    Some(texture) => {
-                        texture.format() == format
-                            && (mip_level.is_some() || texture.mip_level_count() == 1)
-                            && texture.view(mip_level).is_some()
-                    }
-                    None => false,
+            (
+                Self::StorageTexture { format, dimension, .. },
+                BindGroupBinding::Texture {
+                    texture,
+                    mip_level,
+                    layer,
+                },
+            ) => match resources.textures.get(texture) {
+                // storage bindings need a single-mip view
+                Some(texture) => {
+                    texture.format() == format
+                        && (mip_level.is_some() || texture.mip_level_count() == 1)
+                        && texture.view_dimension(layer) == dimension
+                        && texture.view(mip_level, layer).is_some()
                 }
-            }
+                None => false,
+            },
             (Self::Sampler | Self::ComparisonSampler, BindGroupBinding::Sampler(sampler)) => match resources.samplers.get(sampler) {
                 Some(sampler) => sampler.comparison() == (self == Self::ComparisonSampler),
                 None => false,
@@ -244,7 +265,11 @@ impl BindGroupLayoutEntries {
 
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum BindGroupBinding {
-    Texture(VersionIndex, Option<usize>),
+    Texture {
+        texture: VersionIndex,
+        mip_level: Option<usize>,
+        layer: Option<usize>,
+    },
     Sampler(VersionIndex),
     Buffer(VersionIndex),
 }
@@ -252,7 +277,7 @@ pub(crate) enum BindGroupBinding {
 impl BindGroupBinding {
     pub(crate) fn refers_to(self, key: ResourceKey) -> bool {
         match (self, key) {
-            (Self::Texture(id, _), ResourceKey::Texture(key_id))
+            (Self::Texture { texture: id, .. }, ResourceKey::Texture(key_id))
             | (Self::Sampler(id), ResourceKey::Sampler(key_id))
             | (Self::Buffer(id), ResourceKey::Buffer(key_id)) => id == key_id,
             _ => false,
@@ -261,9 +286,11 @@ impl BindGroupBinding {
 
     pub(crate) fn to_wgpu<'a>(self, resources: &'a RenderApiResources) -> Option<wgpu::BindingResource<'a>> {
         Some(match self {
-            Self::Texture(texture, mip_level) => {
-                wgpu::BindingResource::TextureView(resources.textures.get(texture)?.view(mip_level)?)
-            }
+            Self::Texture {
+                texture,
+                mip_level,
+                layer,
+            } => wgpu::BindingResource::TextureView(resources.textures.get(texture)?.view(mip_level, layer)?),
             Self::Sampler(sampler) => wgpu::BindingResource::Sampler(resources.samplers.get(sampler)?.sampler()),
             Self::Buffer(buffer) => resources.buffers.get(buffer)?.buffer.as_entire_binding(),
         })
@@ -592,24 +619,35 @@ fn reflect_bind_group_layouts(module: &naga::Module) -> Option<GpuBindGroupLayou
             naga::AddressSpace::Handle => match &module.types[global.ty].inner {
                 naga::TypeInner::Sampler { comparison: false } => GpuBindingTy::Sampler,
                 naga::TypeInner::Sampler { comparison: true } => GpuBindingTy::ComparisonSampler,
-                naga::TypeInner::Image {
-                    dim: naga::ImageDimension::D2,
-                    arrayed: false,
-                    class,
-                } => match class {
-                    naga::ImageClass::Sampled { kind, multi: false } => GpuBindingTy::Texture(match kind {
-                        naga::ScalarKind::Float => GpuTextureSampleKind::Float,
-                        naga::ScalarKind::Sint => GpuTextureSampleKind::Sint,
-                        naga::ScalarKind::Uint => GpuTextureSampleKind::Uint,
+                naga::TypeInner::Image { dim, arrayed, class } => {
+                    let dimension = match (dim, arrayed) {
+                        (naga::ImageDimension::D2, false) => GpuTextureViewDimension::D2,
+                        (naga::ImageDimension::D2, true) => GpuTextureViewDimension::D2Array,
+                        (naga::ImageDimension::Cube, false) => GpuTextureViewDimension::Cube,
                         _ => return unsupported_binding(binding),
-                    }),
-                    naga::ImageClass::Depth { multi: false } => GpuBindingTy::Texture(GpuTextureSampleKind::Depth),
-                    naga::ImageClass::Storage { format, access } => match storage_texture_ty(*format, *access) {
-                        Some(ty) => ty,
-                        None => return unsupported_binding(binding),
-                    },
-                    _ => return unsupported_binding(binding),
-                },
+                    };
+
+                    match class {
+                        naga::ImageClass::Sampled { kind, multi: false } => GpuBindingTy::Texture {
+                            sample_kind: match kind {
+                                naga::ScalarKind::Float => GpuTextureSampleKind::Float,
+                                naga::ScalarKind::Sint => GpuTextureSampleKind::Sint,
+                                naga::ScalarKind::Uint => GpuTextureSampleKind::Uint,
+                                _ => return unsupported_binding(binding),
+                            },
+                            dimension,
+                        },
+                        naga::ImageClass::Depth { multi: false } => GpuBindingTy::Texture {
+                            sample_kind: GpuTextureSampleKind::Depth,
+                            dimension,
+                        },
+                        naga::ImageClass::Storage { format, access } => match storage_texture_ty(*format, *access, dimension) {
+                            Some(ty) => ty,
+                            None => return unsupported_binding(binding),
+                        },
+                        _ => return unsupported_binding(binding),
+                    }
+                }
                 _ => return unsupported_binding(binding),
             },
             _ => return unsupported_binding(binding),
@@ -699,7 +737,15 @@ fn buffer_member_ty(ty: &naga::TypeInner) -> GpuBufferMemberTy {
     }
 }
 
-fn storage_texture_ty(format: naga::StorageFormat, access: naga::StorageAccess) -> Option<GpuBindingTy> {
+fn storage_texture_ty(
+    format: naga::StorageFormat,
+    access: naga::StorageAccess,
+    dimension: GpuTextureViewDimension,
+) -> Option<GpuBindingTy> {
+    if dimension == GpuTextureViewDimension::Cube {
+        return None;
+    }
+
     let format = match format {
         naga::StorageFormat::Rgba8Unorm => GpuTextureFormat::Rgba8Unorm,
         naga::StorageFormat::Rgba16Float => GpuTextureFormat::Rgba16Float,
@@ -721,7 +767,11 @@ fn storage_texture_ty(format: naga::StorageFormat, access: naga::StorageAccess) 
         return None;
     }
 
-    Some(GpuBindingTy::StorageTexture { format, access })
+    Some(GpuBindingTy::StorageTexture {
+        format,
+        access,
+        dimension,
+    })
 }
 
 fn reflect_workgroup_size(module: &naga::Module) -> Option<[usize; 3]> {
@@ -735,6 +785,14 @@ fn reflect_workgroup_size(module: &naga::Module) -> Option<[usize; 3]> {
     };
 
     Some(entry_point.workgroup_size.map(|size| size as usize))
+}
+
+fn layer_origin(layer: usize) -> wgpu::Origin3d {
+    wgpu::Origin3d {
+        x: 0,
+        y: 0,
+        z: layer as u32,
+    }
 }
 
 fn unsupported_binding<T>(binding: &naga::ResourceBinding) -> Option<T> {
@@ -952,7 +1010,6 @@ impl RenderApiInner {
         })
     }
 
-    #[cfg(test)]
     fn new_headless() -> Option<Self> {
         let adapter = request_adapter(&create_instance(None), None)?;
         let (device, queue) = request_device(&adapter)?;
@@ -1029,6 +1086,7 @@ impl RenderApiInner {
 
         GpuLimits {
             max_storage_textures_per_shader_stage: limits.max_storage_textures_per_shader_stage as usize,
+            max_texture_array_layers: limits.max_texture_array_layers as usize,
             supports_indirect_draws: self.supports_indirect_draws,
         }
     }
@@ -1199,12 +1257,24 @@ impl RenderApiInner {
         &self,
         label: Option<&str>,
         mut size: [usize; 2],
+        mut dimension: GpuTextureDimension,
         format: GpuTextureFormat,
         mip_level_count: usize,
     ) -> GpuTexture {
         size = size.map(|x| x.max(1));
         let mip_level_count = mip_level_count.max(1);
 
+        // invalid sizes would panic inside wgpu, outside any error scope
+        match &mut dimension {
+            GpuTextureDimension::D2 => {}
+            GpuTextureDimension::D2Array { layers } => {
+                *layers = (*layers).clamp(1, self.device.limits().max_texture_array_layers as usize);
+            }
+            GpuTextureDimension::Cube => size = [size[0].max(size[1]); 2],
+        }
+
+        let layer_count = dimension.layer_count();
+        let view_dimension = dimension.view_dimension().to_wgpu();
         let wgpu_format = format.to_wgpu();
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1212,7 +1282,7 @@ impl RenderApiInner {
             size: wgpu::Extent3d {
                 width: size[0] as u32,
                 height: size[1] as u32,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: layer_count as u32,
             },
             mip_level_count: mip_level_count as u32,
             sample_count: 1,
@@ -1223,22 +1293,39 @@ impl RenderApiInner {
         });
 
         // todo: labels for texture views and encoders
-        let texture_view = texture.create_view(&Default::default());
-        let mip_views = (0..mip_level_count)
-            .map(|mip_level| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    base_mip_level: mip_level as u32,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                })
+        let create_view = |dimension, mip_level: Option<usize>, layer: Option<usize>| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(dimension),
+                base_mip_level: mip_level.unwrap_or(0) as u32,
+                mip_level_count: mip_level.map(|_| 1),
+                base_array_layer: layer.unwrap_or(0) as u32,
+                array_layer_count: Some(layer.map_or(layer_count, |_| 1) as u32),
+                ..Default::default()
             })
-            .collect();
+        };
+
+        let is_layered = dimension != GpuTextureDimension::D2;
+        let layers = if is_layered { 0..layer_count } else { 0..0 };
+        let views = TextureResourceViews {
+            view: create_view(view_dimension, None, None),
+            mip_views: (0..mip_level_count)
+                .map(|mip_level| create_view(view_dimension, Some(mip_level), None))
+                .collect(),
+            layer_views: layers
+                .clone()
+                .map(|layer| create_view(wgpu::TextureViewDimension::D2, None, Some(layer)))
+                .collect(),
+            layer_mip_views: (0..mip_level_count)
+                .flat_map(|mip_level| layers.clone().map(move |layer| (mip_level, layer)))
+                .map(|(mip_level, layer)| create_view(wgpu::TextureViewDimension::D2, Some(mip_level), Some(layer)))
+                .collect(),
+        };
 
         let texture_resource = TextureResource::new(
             label.map(str::to_owned),
             texture,
-            texture_view,
-            mip_views,
+            dimension,
+            views,
             format,
             size,
             mip_level_count,
@@ -1250,6 +1337,7 @@ impl RenderApiInner {
             id,
             format,
             size,
+            dimension,
             mip_level_count,
             _guard: self.create_guard(ResourceKey::Texture(id)),
         }
@@ -1415,7 +1503,7 @@ impl RenderApiInner {
         true
     }
 
-    fn write_texture(&self, texture: &GpuTexture, mip_level: usize, data: &[u8]) -> bool {
+    fn write_texture(&self, texture: &GpuTexture, mip_level: usize, layer: usize, data: &[u8]) -> bool {
         let Some(texture) = self.state.lock().unwrap().resources.textures.get(texture.id).cloned() else {
             return false;
         };
@@ -1424,7 +1512,7 @@ impl RenderApiInner {
             return false;
         }
 
-        if mip_level >= texture.mip_level_count() {
+        if mip_level >= texture.mip_level_count() || layer >= texture.dimension().layer_count() {
             return false;
         }
 
@@ -1441,7 +1529,7 @@ impl RenderApiInner {
             wgpu::TexelCopyTextureInfoBase {
                 texture: &texture.texture(),
                 mip_level: mip_level as u32,
-                origin: wgpu::Origin3d::ZERO,
+                origin: layer_origin(layer),
                 aspect: wgpu::TextureAspect::All,
             },
             data,
@@ -1493,25 +1581,25 @@ impl RenderApiInner {
         let (color_views, depth_view) = {
             let state = self.state.lock().unwrap();
 
-            let view = |texture: &GpuTexture, mip_level: usize| {
+            let view = |texture: &GpuTexture, mip_level: usize, layer: usize| {
                 state
                     .resources
                     .textures
                     .get(texture.id)
-                    .and_then(|texture| texture.mip_views().get(mip_level))
+                    .and_then(|texture| texture.attachment_view(mip_level, layer))
                     .cloned()
             };
 
             let Some(color_views) = colors
                 .iter()
-                .map(|color| view(color.texture, color.mip_level))
+                .map(|color| view(color.texture, color.mip_level, color.layer))
                 .collect::<Option<Vec<_>>>()
             else {
                 return false;
             };
 
             let depth_view = match depth {
-                Some(depth) => match view(depth.texture, depth.mip_level) {
+                Some(depth) => match view(depth.texture, depth.mip_level, depth.layer) {
                     Some(view) => Some(view),
                     None => return false,
                 },
@@ -1576,7 +1664,7 @@ impl RenderApiInner {
             return false;
         }
 
-        if !src.format().is_copy_compatible(dst.format()) || src.size() != dst.size() {
+        if !src.format().is_copy_compatible(dst.format()) || src.size() != dst.size() || src.dimension() != dst.dimension() {
             return false;
         }
 
@@ -1589,7 +1677,7 @@ impl RenderApiInner {
                 wgpu::Extent3d {
                     width: width as u32,
                     height: height as u32,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: src.dimension().layer_count() as u32,
                 },
             );
         })
@@ -1639,10 +1727,13 @@ impl RenderApiInner {
         Some(data)
     }
 
-    fn read_texture(&self, texture: &GpuTexture, mip_level: usize) -> Option<Vec<u8>> {
+    fn read_texture(&self, texture: &GpuTexture, mip_level: usize, layer: usize) -> Option<Vec<u8>> {
         let texture = self.state.lock().unwrap().resources.textures.get(texture.id)?.clone();
 
-        if texture.format() == GpuTextureFormat::Depth32Float || mip_level >= texture.mip_level_count() {
+        if texture.format() == GpuTextureFormat::Depth32Float
+            || mip_level >= texture.mip_level_count()
+            || layer >= texture.dimension().layer_count()
+        {
             return None;
         }
 
@@ -1662,7 +1753,7 @@ impl RenderApiInner {
                 wgpu::TexelCopyTextureInfoBase {
                     texture: texture.texture(),
                     mip_level: mip_level as u32,
-                    origin: wgpu::Origin3d::ZERO,
+                    origin: layer_origin(layer),
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
@@ -2071,18 +2162,27 @@ impl RenderApiInner {
 
         // wgpu reports these only when the encoder is finished, which for a batched encoder would drop the whole batch
         let attachments = pass_target
-            .map(|target| (target.view, target.mip_level))
+            .map(|target| (target.view, target.mip_level, target.layer))
             .into_iter()
-            .chain(pass_depth.map(|depth| (depth.view, depth.mip_level)));
-        let mut writable_attachments = pass_target.map(|target| (target.view, target.mip_level)).into_iter().chain(
-            pass_depth
-                .filter(|_| !is_depth_read_only)
-                .map(|depth| (depth.view, depth.mip_level)),
-        );
-        let is_attachment_bound = writable_attachments.any(|(attachment, attachment_mip_level)| {
+            .chain(pass_depth.map(|depth| (depth.view, depth.mip_level, depth.layer)));
+        let mut writable_attachments = pass_target
+            .map(|target| (target.view, target.mip_level, target.layer))
+            .into_iter()
+            .chain(
+                pass_depth
+                    .filter(|_| !is_depth_read_only)
+                    .map(|depth| (depth.view, depth.mip_level, depth.layer)),
+            );
+        let is_attachment_bound = writable_attachments.any(|(attachment, attachment_mip_level, attachment_layer)| {
             bind_group_entries.iter().any(|entry| match entry.resource {
-                FfiBinding::Texture { texture, mip_level } => {
-                    texture.id == attachment.id && mip_level.into_option().is_none_or(|level| level == attachment_mip_level)
+                FfiBinding::Texture {
+                    texture,
+                    mip_level,
+                    layer,
+                } => {
+                    texture.id == attachment.id
+                        && mip_level.into_option().is_none_or(|level| level == attachment_mip_level)
+                        && layer.into_option().is_none_or(|layer| layer == attachment_layer)
                 }
                 _ => false,
             })
@@ -2100,7 +2200,7 @@ impl RenderApiInner {
         let attachment_size = match &surface_target {
             Some(surface) => Some(surface.size),
             None => attachments
-                .map(|(attachment, mip_level)| attachment.size.map(|x| (x >> mip_level).max(1)))
+                .map(|(attachment, mip_level, _)| attachment.size.map(|x| (x >> mip_level).max(1)))
                 .next(),
         };
         let is_scissor_outside = scissor.zip(attachment_size).is_some_and(|(scissor, [width, height])| {
@@ -2148,7 +2248,7 @@ impl RenderApiInner {
                     let Some(texture) = resources.textures.get(target.view.id) else {
                         return false;
                     };
-                    let Some(view) = texture.mip_views().get(target.mip_level) else {
+                    let Some(view) = texture.attachment_view(target.mip_level, target.layer) else {
                         return false;
                     };
 
@@ -2161,7 +2261,7 @@ impl RenderApiInner {
                     let Some(texture) = resources.textures.get(depth.view.id) else {
                         return false;
                     };
-                    let Some(view) = texture.mip_views().get(depth.mip_level) else {
+                    let Some(view) = texture.attachment_view(depth.mip_level, depth.layer) else {
                         return false;
                     };
 
@@ -2389,6 +2489,7 @@ enum FfiBinding<'a> {
     Texture {
         texture: &'a GpuTexture,
         mip_level: FfiOption<usize>,
+        layer: FfiOption<usize>,
     },
     Sampler(&'a GpuSampler),
     Buffer(&'a GpuUniformStorageBuffer),
@@ -2402,7 +2503,15 @@ enum FfiBinding<'a> {
 impl FfiBinding<'_> {
     fn to_internal(self) -> BindGroupBinding {
         match self {
-            Self::Texture { texture, mip_level } => BindGroupBinding::Texture(texture.id, mip_level.into_option()),
+            Self::Texture {
+                texture,
+                mip_level,
+                layer,
+            } => BindGroupBinding::Texture {
+                texture: texture.id,
+                mip_level: mip_level.into_option(),
+                layer: layer.into_option(),
+            },
             Self::Sampler(sampler) => BindGroupBinding::Sampler(sampler.id),
             Self::Buffer(buffer) => BindGroupBinding::Buffer(buffer.id),
             Self::VertexBuffer(buffer) => BindGroupBinding::Buffer(buffer.id),
@@ -2444,6 +2553,7 @@ struct RenderApiVTable {
         this: *const c_void,
         label: FfiOption<FfiStrSliceRef<'_>>,
         size: FfiArray<usize, 2>,
+        dimension: GpuTextureDimension,
         format: GpuTextureFormat,
         mip_level_count: usize,
     ) -> GpuTexture,
@@ -2472,8 +2582,13 @@ struct RenderApiVTable {
         size: usize,
         writer: FfiFnMutMut<'_, GpuBufferWriter<'static>, ()>,
     ) -> bool,
-    write_texture_fn:
-        unsafe extern "C-unwind" fn(this: *const c_void, texture: &GpuTexture, mip_level: usize, data: FfiSliceRef<'_, u8>) -> bool,
+    write_texture_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        texture: &GpuTexture,
+        mip_level: usize,
+        layer: usize,
+        data: FfiSliceRef<'_, u8>,
+    ) -> bool,
     draw_fn:
         unsafe extern "C-unwind" fn(this: *const c_void, pass: FfiRenderPass<'_>, vertices: FfiRange, instances: FfiRange) -> bool,
     draw_indexed_fn: unsafe extern "C-unwind" fn(
@@ -2531,8 +2646,12 @@ struct RenderApiVTable {
         depth: Option<&GpuClearDepth<'_>>,
     ) -> bool,
     copy_texture_fn: unsafe extern "C-unwind" fn(this: *const c_void, src: &GpuTexture, dst: &GpuTexture) -> bool,
-    read_texture_fn:
-        unsafe extern "C-unwind" fn(this: *const c_void, texture: &GpuTexture, mip_level: usize) -> FfiOption<FfiVec<u8>>,
+    read_texture_fn: unsafe extern "C-unwind" fn(
+        this: *const c_void,
+        texture: &GpuTexture,
+        mip_level: usize,
+        layer: usize,
+    ) -> FfiOption<FfiVec<u8>>,
     read_buffer_fn: unsafe extern "C-unwind" fn(this: *const c_void, id: VersionIndex, size: usize) -> FfiOption<FfiVec<u8>>,
     flush_fn: unsafe extern "C-unwind" fn(this: *const c_void),
     should_batch_command_buffers_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> bool,
@@ -2568,8 +2687,7 @@ impl RenderApi {
         RenderApiInner::new(window, size).map(Self::from_inner)
     }
 
-    #[cfg(test)]
-    fn new_headless() -> Option<Self> {
+    pub fn new_headless() -> Option<Self> {
         RenderApiInner::new_headless().map(Self::from_inner)
     }
 
@@ -2631,10 +2749,11 @@ impl RenderApi {
             this: *const c_void,
             label: FfiOption<FfiStrSliceRef<'_>>,
             size: FfiArray<usize, 2>,
+            dimension: GpuTextureDimension,
             format: GpuTextureFormat,
             mip_level_count: usize,
         ) -> GpuTexture {
-            unsafe { inner_ref(this) }.create_texture(label_from_ffi(label), size.0, format, mip_level_count)
+            unsafe { inner_ref(this) }.create_texture(label_from_ffi(label), size.0, dimension, format, mip_level_count)
         }
         unsafe extern "C-unwind" fn ffi_create_sampler(
             this: *const c_void,
@@ -2681,9 +2800,10 @@ impl RenderApi {
             this: *const c_void,
             texture: &GpuTexture,
             mip_level: usize,
+            layer: usize,
             data: FfiSliceRef<'_, u8>,
         ) -> bool {
-            unsafe { inner_ref(this) }.write_texture(texture, mip_level, data.into_slice())
+            unsafe { inner_ref(this) }.write_texture(texture, mip_level, layer, data.into_slice())
         }
         unsafe extern "C-unwind" fn ffi_draw(
             this: *const c_void,
@@ -2776,9 +2896,10 @@ impl RenderApi {
             this: *const c_void,
             texture: &GpuTexture,
             mip_level: usize,
+            layer: usize,
         ) -> FfiOption<FfiVec<u8>> {
             unsafe { inner_ref(this) }
-                .read_texture(texture, mip_level)
+                .read_texture(texture, mip_level, layer)
                 .map(FfiVec::from)
                 .into()
         }
@@ -2896,10 +3017,20 @@ impl RenderApi {
         &self,
         label: Option<&str>,
         size: [usize; 2],
+        dimension: GpuTextureDimension,
         format: GpuTextureFormat,
         mip_level_count: usize,
     ) -> GpuTexture {
-        unsafe { (self.vtable.create_texture_fn)(self.data.get(), label_to_ffi(label), FfiArray(size), format, mip_level_count) }
+        unsafe {
+            (self.vtable.create_texture_fn)(
+                self.data.get(),
+                label_to_ffi(label),
+                FfiArray(size),
+                dimension,
+                format,
+                mip_level_count,
+            )
+        }
     }
 
     pub fn create_sampler(&self, label: Option<&str>, filter: GpuFilterMode) -> GpuSampler {
@@ -3019,8 +3150,8 @@ impl RenderApi {
         unsafe { (self.vtable.write_buffer_with_fn)(self.data.get(), id, buffer_size, offset, size, FfiFnMutMut::new(&mut writer)) }
     }
 
-    pub fn write_texture(&self, texture: &GpuTexture, mip_level: usize, data: &[u8]) -> bool {
-        unsafe { (self.vtable.write_texture_fn)(self.data.get(), texture, mip_level, FfiSliceRef::from_slice(data)) }
+    pub fn write_texture(&self, texture: &GpuTexture, mip_level: usize, layer: usize, data: &[u8]) -> bool {
+        unsafe { (self.vtable.write_texture_fn)(self.data.get(), texture, mip_level, layer, FfiSliceRef::from_slice(data)) }
     }
 
     pub fn draw(&self, pass: &GpuRenderPass, vertices: Range<usize>, instances: Range<usize>) -> bool {
@@ -3177,25 +3308,41 @@ impl RenderApi {
         unsafe { (self.vtable.clear_textures_fn)(self.data.get(), label_to_ffi(label), FfiSliceRef::from_slice(colors), depth) }
     }
 
-    pub fn clear_color_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, color: [f32; 4]) -> bool {
+    pub fn clear_color_texture(
+        &self,
+        label: Option<&str>,
+        texture: &GpuTexture,
+        mip_level: usize,
+        layer: usize,
+        color: [f32; 4],
+    ) -> bool {
         self.clear_textures(
             label,
             &[GpuClearColor {
                 texture,
                 mip_level,
+                layer,
                 color,
             }],
             None,
         )
     }
 
-    pub fn clear_depth_texture(&self, label: Option<&str>, texture: &GpuTexture, mip_level: usize, depth: f32) -> bool {
+    pub fn clear_depth_texture(
+        &self,
+        label: Option<&str>,
+        texture: &GpuTexture,
+        mip_level: usize,
+        layer: usize,
+        depth: f32,
+    ) -> bool {
         self.clear_textures(
             label,
             &[],
             Some(&GpuClearDepth {
                 texture,
                 mip_level,
+                layer,
                 depth,
             }),
         )
@@ -3232,8 +3379,8 @@ impl RenderApi {
         )
     }
 
-    pub fn read_texture(&self, texture: &GpuTexture, mip_level: usize) -> Option<FfiVec<u8>> {
-        unsafe { (self.vtable.read_texture_fn)(self.data.get(), texture, mip_level) }.into_option()
+    pub fn read_texture(&self, texture: &GpuTexture, mip_level: usize, layer: usize) -> Option<FfiVec<u8>> {
+        unsafe { (self.vtable.read_texture_fn)(self.data.get(), texture, mip_level, layer) }.into_option()
     }
 }
 
@@ -3271,6 +3418,7 @@ impl GpuShader {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GpuLimits {
     pub max_storage_textures_per_shader_stage: usize,
+    pub max_texture_array_layers: usize,
     pub supports_indirect_draws: bool,
 }
 
@@ -3602,10 +3750,11 @@ pub struct GpuRenderPass<'a> {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub enum GpuBinding<'a> {
-    // `None` binds all mip levels
+    // `None` binds all mip levels; a layer binds that single layer as a D2 view, `None` the texture in its own dimension
     Texture {
         texture: &'a GpuTexture,
         mip_level: Option<usize>,
+        layer: Option<usize>,
     },
     Sampler(&'a GpuSampler),
     Buffer(&'a GpuUniformStorageBuffer),
@@ -3620,9 +3769,14 @@ pub enum GpuBinding<'a> {
 impl<'a> GpuBinding<'a> {
     fn to_ffi(self) -> FfiBinding<'a> {
         match self {
-            Self::Texture { texture, mip_level } => FfiBinding::Texture {
+            Self::Texture {
+                texture,
+                mip_level,
+                layer,
+            } => FfiBinding::Texture {
                 texture,
                 mip_level: mip_level.into(),
+                layer: layer.into(),
             },
             Self::Sampler(sampler) => FfiBinding::Sampler(sampler),
             Self::Buffer(buffer) => FfiBinding::Buffer(buffer),
@@ -3638,8 +3792,12 @@ impl<'a> GpuBinding<'a> {
 #[repr(C)]
 #[derive(Clone)]
 pub enum GpuBindingOwned {
-    // `None` binds all mip levels
-    Texture { texture: GpuTexture, mip_level: Option<usize> },
+    // see `GpuBinding::Texture`
+    Texture {
+        texture: GpuTexture,
+        mip_level: Option<usize>,
+        layer: Option<usize>,
+    },
     Sampler(GpuSampler),
     Buffer(GpuUniformStorageBuffer),
     // storage buffer bindings only
@@ -3653,9 +3811,14 @@ pub enum GpuBindingOwned {
 impl GpuBindingOwned {
     pub fn as_binding(&self) -> GpuBinding<'_> {
         match self {
-            Self::Texture { texture, mip_level } => GpuBinding::Texture {
+            Self::Texture {
+                texture,
+                mip_level,
+                layer,
+            } => GpuBinding::Texture {
                 texture,
                 mip_level: *mip_level,
+                layer: *layer,
             },
             Self::Sampler(sampler) => GpuBinding::Sampler(sampler),
             Self::Buffer(buffer) => GpuBinding::Buffer(buffer),
@@ -3739,12 +3902,14 @@ impl GpuPassOps<f32> {
 pub struct GpuRenderPassTarget<'a> {
     pub view: &'a GpuTexture,
     pub mip_level: usize,
+    pub layer: usize,
     pub ops: GpuPassOps<[f32; 4]>,
 }
 #[repr(C)]
 pub struct GpuRenderPassDepth<'a> {
     pub view: &'a GpuTexture,
     pub mip_level: usize,
+    pub layer: usize,
     pub ops: GpuPassOps<f32>,
 }
 
@@ -3754,12 +3919,14 @@ pub const MAX_CLEAR_COLORS: usize = 8;
 pub struct GpuClearColor<'a> {
     pub texture: &'a GpuTexture,
     pub mip_level: usize,
+    pub layer: usize,
     pub color: [f32; 4],
 }
 #[repr(C)]
 pub struct GpuClearDepth<'a> {
     pub texture: &'a GpuTexture,
     pub mip_level: usize,
+    pub layer: usize,
     pub depth: f32,
 }
 
@@ -3769,6 +3936,7 @@ pub struct GpuTexture {
     id: VersionIndex,
     format: GpuTextureFormat,
     size: [usize; 2],
+    dimension: GpuTextureDimension,
     mip_level_count: usize,
     _guard: SharedResourceGuard,
 }
@@ -3786,8 +3954,66 @@ impl GpuTexture {
         self.size
     }
 
+    pub fn dimension(&self) -> GpuTextureDimension {
+        self.dimension
+    }
+
+    pub fn layer_count(&self) -> usize {
+        self.dimension.layer_count()
+    }
+
     pub fn mip_level_count(&self) -> usize {
         self.mip_level_count
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Copy, Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GpuTextureDimension {
+    #[default]
+    D2,
+    D2Array {
+        layers: usize,
+    },
+    Cube,
+}
+
+impl GpuTextureDimension {
+    pub const CUBE_FACE_COUNT: usize = 6;
+
+    pub fn layer_count(self) -> usize {
+        match self {
+            Self::D2 => 1,
+            Self::D2Array { layers } => layers,
+            Self::Cube => Self::CUBE_FACE_COUNT,
+        }
+    }
+
+    pub fn view_dimension(self) -> GpuTextureViewDimension {
+        match self {
+            Self::D2 => GpuTextureViewDimension::D2,
+            Self::D2Array { .. } => GpuTextureViewDimension::D2Array,
+            Self::Cube => GpuTextureViewDimension::Cube,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Copy, Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GpuTextureViewDimension {
+    #[default]
+    D2,
+    D2Array,
+    Cube,
+}
+
+impl GpuTextureViewDimension {
+    pub(crate) fn to_wgpu(self) -> wgpu::TextureViewDimension {
+        match self {
+            Self::D2 => wgpu::TextureViewDimension::D2,
+            Self::D2Array => wgpu::TextureViewDimension::D2Array,
+            Self::Cube => wgpu::TextureViewDimension::Cube,
+        }
     }
 }
 
@@ -3915,13 +4141,14 @@ mod tests {
         };
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         let pass = GpuRenderPass {
             label: None,
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             ..pass_without_target(&shader)
@@ -3944,22 +4171,24 @@ mod tests {
         };
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
         for format in COLOR_FORMATS {
-            let _with_mips = api.create_texture(None, [4, 4], format, 3);
-            let target = api.create_texture(None, [4, 4], format, 1);
+            let _with_mips = api.create_texture(None, [4, 4], GpuTextureDimension::D2, format, 3);
+            let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, format, 1);
 
             let pass = GpuRenderPass {
                 label: None,
                 target: Some(GpuRenderPassTarget {
                     view: &target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0; 4]),
                 }),
                 depth: Some(GpuRenderPassDepth {
                     view: &depth,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear(1.0),
                 }),
                 ..pass_without_target(&shader)
@@ -4004,7 +4233,7 @@ mod tests {
             (GpuBlendState::ALPHA_BLENDING, GpuColorWrites::Color),
         ];
 
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba16Float, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba16Float, 1);
 
         for (blend, write_mask) in descs {
             let desc = GpuShaderDesc {
@@ -4019,6 +4248,7 @@ mod tests {
                 target: Some(GpuRenderPassTarget {
                     view: &target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0; 4]),
                 }),
                 ..pass_without_target(&shader)
@@ -4029,7 +4259,7 @@ mod tests {
     }
 
     fn read_texture_rgba8(api: &RenderApi, texture: &GpuTexture, mip_level: usize) -> Vec<u8> {
-        api.read_texture(texture, mip_level).unwrap().to_vec()
+        api.read_texture(texture, mip_level, 0).unwrap().to_vec()
     }
 
     #[test]
@@ -4038,12 +4268,12 @@ mod tests {
             return;
         };
 
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
-        let color = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba16Float, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
+        let color = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba16Float, 1);
 
-        assert!(api.read_texture(&depth, 0).is_none());
-        assert!(api.read_texture(&color, 1).is_none());
-        assert_eq!(api.read_texture(&color, 0).map(|data| data.len()), Some(4 * 4 * 8));
+        assert!(api.read_texture(&depth, 0, 0).is_none());
+        assert!(api.read_texture(&color, 1, 0).is_none());
+        assert_eq!(api.read_texture(&color, 0, 0).map(|data| data.len()), Some(4 * 4 * 8));
     }
 
     #[test]
@@ -4090,14 +4320,14 @@ mod tests {
 
         for format in COLOR_FORMATS {
             for mip_level_count in [1, 3] {
-                let texture = api.create_texture(None, [4, 4], format, mip_level_count);
+                let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, format, mip_level_count);
 
                 assert!(
-                    api.clear_color_texture(None, &texture, 0, [0.0, 0.5, 1.0, 1.0]),
+                    api.clear_color_texture(None, &texture, 0, 0, [0.0, 0.5, 1.0, 1.0]),
                     "{format:?} {mip_level_count}"
                 );
                 assert!(
-                    !api.clear_depth_texture(None, &texture, 0, 1.0),
+                    !api.clear_depth_texture(None, &texture, 0, 0, 1.0),
                     "{format:?} {mip_level_count}"
                 );
             }
@@ -4110,10 +4340,10 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
-        assert!(api.clear_depth_texture(None, &texture, 0, 1.0));
-        assert!(!api.clear_color_texture(None, &texture, 0, [0.0; 4]));
+        assert!(api.clear_depth_texture(None, &texture, 0, 0, 1.0));
+        assert!(!api.clear_color_texture(None, &texture, 0, 0, [0.0; 4]));
     }
 
     #[test]
@@ -4122,9 +4352,9 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
-        assert!(api.clear_color_texture(None, &texture, 0, [1.0, 0.0, 1.0, 0.0]));
+        assert!(api.clear_color_texture(None, &texture, 0, 0, [1.0, 0.0, 1.0, 0.0]));
 
         let pixels = read_texture_rgba8(&api, &texture, 0);
 
@@ -4137,9 +4367,9 @@ mod tests {
             return;
         };
 
-        let a = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let b = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let a = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let b = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
         assert!(api.clear_textures(
             None,
@@ -4147,17 +4377,20 @@ mod tests {
                 GpuClearColor {
                     texture: &a,
                     mip_level: 0,
+                    layer: 0,
                     color: [1.0, 0.0, 1.0, 0.0],
                 },
                 GpuClearColor {
                     texture: &b,
                     mip_level: 0,
+                    layer: 0,
                     color: [0.0, 1.0, 0.0, 1.0],
                 },
             ],
             Some(&GpuClearDepth {
                 texture: &depth,
                 mip_level: 0,
+                layer: 0,
                 depth: 0.0,
             }),
         ));
@@ -4172,17 +4405,19 @@ mod tests {
             return;
         };
 
-        let color = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
-        let small = api.create_texture(None, [2, 2], GpuTextureFormat::Rgba8Unorm, 1);
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let color = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
+        let small = api.create_texture(None, [2, 2], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
         let clear_color = |texture, mip_level| GpuClearColor {
             texture,
             mip_level,
+            layer: 0,
             color: [0.0; 4],
         };
         let clear_depth = |texture| GpuClearDepth {
             texture,
             mip_level: 0,
+            layer: 0,
             depth: 0.0,
         };
 
@@ -4201,12 +4436,12 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 3);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 3);
 
         assert_eq!(texture.mip_level_count(), 3);
-        assert!(api.clear_color_texture(None, &texture, 0, [1.0, 0.0, 0.0, 1.0]));
-        assert!(api.clear_color_texture(None, &texture, 1, [0.0, 1.0, 0.0, 1.0]));
-        assert!(api.clear_color_texture(None, &texture, 2, [0.0, 0.0, 1.0, 1.0]));
+        assert!(api.clear_color_texture(None, &texture, 0, 0, [1.0, 0.0, 0.0, 1.0]));
+        assert!(api.clear_color_texture(None, &texture, 1, 0, [0.0, 1.0, 0.0, 1.0]));
+        assert!(api.clear_color_texture(None, &texture, 2, 0, [0.0, 0.0, 1.0, 1.0]));
 
         assert_eq!(read_texture_rgba8(&api, &texture, 0), [255, 0, 0, 255].repeat(16));
         assert_eq!(read_texture_rgba8(&api, &texture, 1), [0, 255, 0, 255].repeat(4));
@@ -4220,11 +4455,11 @@ mod tests {
         };
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 3);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 3);
 
         for mip_level in 0..3 {
             for clear_level in 0..3 {
-                assert!(api.clear_color_texture(None, &texture, clear_level, [0.0; 4]));
+                assert!(api.clear_color_texture(None, &texture, clear_level, 0, [0.0; 4]));
             }
 
             let pass = GpuRenderPass {
@@ -4232,6 +4467,7 @@ mod tests {
                 target: Some(GpuRenderPassTarget {
                     view: &texture,
                     mip_level,
+                    layer: 0,
                     ops: GpuPassOps::Load,
                 }),
                 ..pass_without_target(&shader)
@@ -4281,7 +4517,14 @@ mod tests {
         sampler: &GpuSampler,
     ) -> bool {
         let bindings = [
-            (0, GpuBinding::Texture { texture, mip_level }),
+            (
+                0,
+                GpuBinding::Texture {
+                    texture,
+                    mip_level,
+                    layer: None,
+                },
+            ),
             (1, GpuBinding::Sampler(sampler)),
         ];
         let bind_groups: [&[(usize, GpuBinding)]; 1] = [&bindings];
@@ -4291,6 +4534,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: target,
                 mip_level: target_mip_level,
+                layer: 0,
                 ops: GpuPassOps::Load,
             }),
             bind_groups: &bind_groups,
@@ -4327,6 +4571,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Load,
             }),
             bind_groups,
@@ -4342,14 +4587,15 @@ mod tests {
             return;
         };
 
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
         let tex = GpuBinding::Texture {
             texture: &texture,
             mip_level: None,
+            layer: None,
         };
         let samp = GpuBinding::Sampler(&sampler);
         let buf = GpuBinding::Buffer(&buffer);
@@ -4391,14 +4637,15 @@ mod tests {
             return;
         };
 
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
         let tex = GpuBinding::Texture {
             texture: &texture,
             mip_level: None,
+            layer: None,
         };
         let samp = GpuBinding::Sampler(&sampler);
         let buf = GpuBinding::Buffer(&buffer);
@@ -4452,9 +4699,9 @@ mod tests {
 
         let shader = api.create_shader(None, SAMPLE_MIP_WGSL, GpuShaderDesc::default()).unwrap();
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 3);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 3);
 
-        assert!(api.clear_color_texture(None, &texture, 0, [1.0, 0.0, 1.0, 0.0]));
+        assert!(api.clear_color_texture(None, &texture, 0, 0, [1.0, 0.0, 1.0, 0.0]));
 
         for mip_level in 1..3 {
             assert!(draw_sampling_mip(
@@ -4482,21 +4729,23 @@ mod tests {
         };
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 2);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 2);
 
-        assert!(api.clear_depth_texture(None, &depth, 1, 1.0));
+        assert!(api.clear_depth_texture(None, &depth, 1, 0, 1.0));
 
         let pass = GpuRenderPass {
             label: None,
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 1,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             depth: Some(GpuRenderPassDepth {
                 view: &depth,
                 mip_level: 1,
+                layer: 0,
                 ops: GpuPassOps::Load,
             }),
             ..pass_without_target(&shader)
@@ -4532,6 +4781,7 @@ mod tests {
             GpuBinding::Texture {
                 texture: depth,
                 mip_level: None,
+                layer: None,
             },
         )];
         let groups = [entries.as_slice()];
@@ -4542,11 +4792,13 @@ mod tests {
                 target: Some(GpuRenderPassTarget {
                     view: target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0; 4]),
                 }),
                 depth: Some(GpuRenderPassDepth {
                     view: depth,
                     mip_level: 0,
+                    layer: 0,
                     ops,
                 }),
                 bind_groups: &groups,
@@ -4574,10 +4826,10 @@ mod tests {
         };
         let shader = api.create_shader(None, SAMPLE_DEPTH_WGSL, read_only).unwrap();
         let writing = api.create_shader(None, SAMPLE_DEPTH_WGSL, writing).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
-        assert!(api.clear_depth_texture(None, &depth, 0, 1.0));
+        assert!(api.clear_depth_texture(None, &depth, 0, 0, 1.0));
 
         assert!(draw_sampling_own_depth(&api, &shader, &target, &depth, GpuPassOps::Load));
         assert_eq!(read_texture_rgba8(&api, &target, 0), [255; 4].repeat(16));
@@ -4600,16 +4852,16 @@ mod tests {
 
         let shader = api.create_shader(None, SAMPLE_MIP_WGSL, GpuShaderDesc::default()).unwrap();
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 3);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 3);
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 3);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 3);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
         assert!(draw_sampling_mip(&api, &shader, &target, 2, &texture, Some(2), &sampler));
         assert!(!draw_sampling_mip(&api, &shader, &target, 3, &texture, Some(2), &sampler));
         assert!(!draw_sampling_mip(&api, &shader, &target, 2, &texture, Some(3), &sampler));
 
-        assert!(!api.clear_color_texture(None, &texture, 3, [0.0; 4]));
-        assert!(!api.clear_depth_texture(None, &depth, 1, 1.0));
+        assert!(!api.clear_color_texture(None, &texture, 3, 0, [0.0; 4]));
+        assert!(!api.clear_depth_texture(None, &depth, 1, 0, 1.0));
 
         let fullscreen = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
         let pass = GpuRenderPass {
@@ -4617,6 +4869,7 @@ mod tests {
             depth: Some(GpuRenderPassDepth {
                 view: &depth,
                 mip_level: 1,
+                layer: 0,
                 ops: GpuPassOps::Clear(1.0),
             }),
             ..pass_without_target(&fullscreen)
@@ -4633,8 +4886,8 @@ mod tests {
 
         let shader = api.create_shader(None, SAMPLE_MIP_WGSL, GpuShaderDesc::default()).unwrap();
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
 
         let bind_group_count = |api: &RenderApi| api.inner().state.lock().unwrap().cache.bind_groups().len();
 
@@ -4654,15 +4907,15 @@ mod tests {
         };
 
         for format in COLOR_FORMATS {
-            let texture = api.create_texture(None, [4, 4], format, 1);
+            let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, format, 1);
             let data = vec![0; 4 * 4 * format.bytes_per_pixel() as usize];
 
-            assert!(api.write_texture(&texture, 0, &data));
+            assert!(api.write_texture(&texture, 0, 0, &data));
         }
 
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
-        assert!(!api.write_texture(&depth, 0, &[0; 4 * 4 * 4]));
+        assert!(!api.write_texture(&depth, 0, 0, &[0; 4 * 4 * 4]));
     }
 
     #[test]
@@ -4671,11 +4924,11 @@ mod tests {
             return;
         };
 
-        let src = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let dst = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let src = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let dst = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
-        assert!(api.clear_color_texture(None, &src, 0, [1.0, 0.0, 1.0, 0.0]));
-        assert!(api.clear_color_texture(None, &dst, 0, [0.0, 1.0, 0.0, 1.0]));
+        assert!(api.clear_color_texture(None, &src, 0, 0, [1.0, 0.0, 1.0, 0.0]));
+        assert!(api.clear_color_texture(None, &dst, 0, 0, [0.0, 1.0, 0.0, 1.0]));
         assert!(api.copy_texture(&src, &dst));
 
         let pixels = read_texture_rgba8(&api, &dst, 0);
@@ -4689,8 +4942,8 @@ mod tests {
             return;
         };
 
-        let linear = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let srgb = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8UnormSrgb, 1);
+        let linear = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let srgb = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8UnormSrgb, 1);
 
         assert!(api.copy_texture(&linear, &srgb));
         assert!(api.copy_texture(&srgb, &linear));
@@ -4702,8 +4955,8 @@ mod tests {
             return;
         };
 
-        let single = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let with_mips = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 3);
+        let single = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let with_mips = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 3);
 
         assert!(api.copy_texture(&single, &with_mips));
         assert!(api.copy_texture(&with_mips, &single));
@@ -4715,11 +4968,11 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let other_size = api.create_texture(None, [8, 8], GpuTextureFormat::Rgba8Unorm, 1);
-        let other_format = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba16Float, 1);
-        let depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
-        let other_depth = api.create_texture(None, [4, 4], GpuTextureFormat::Depth32Float, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let other_size = api.create_texture(None, [8, 8], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let other_format = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba16Float, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
+        let other_depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
 
         assert!(!api.copy_texture(&texture, &other_size));
         assert!(!api.copy_texture(&texture, &other_format));
@@ -4761,7 +5014,7 @@ mod tests {
                 for _ in 0..4 {
                     scope.spawn(|| {
                         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-                        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+                        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
                         let buffer = api.create_uniform_storage_buffer(None, 16);
 
                         let pass = GpuRenderPass {
@@ -4769,6 +5022,7 @@ mod tests {
                             target: Some(GpuRenderPassTarget {
                                 view: &target,
                                 mip_level: 0,
+                                layer: 0,
                                 ops: GpuPassOps::Clear([0.0; 4]),
                             }),
                             ..pass_without_target(&shader)
@@ -4806,8 +5060,8 @@ mod tests {
         };
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let other = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let other = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let buffer = api.create_uniform_storage_buffer(None, 16);
         let other_buffer = api.create_uniform_storage_buffer(None, 16);
         let pass = GpuRenderPass {
@@ -4815,6 +5069,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             ..pass_without_target(&shader)
@@ -4825,7 +5080,7 @@ mod tests {
 
             let pending_after: [&dyn Fn() -> bool; 5] = [
                 &|| api.draw(&pass, 0..3, 0..1),
-                &|| api.clear_color_texture(None, &target, 0, [0.0; 4]),
+                &|| api.clear_color_texture(None, &target, 0, 0, [0.0; 4]),
                 &|| api.copy_texture(&target, &other),
                 &|| api.copy_buffer(&buffer, 0, &other_buffer, 0, 16),
                 &|| api.draw_to_surface(&pass_without_target(&shader), GpuPassOps::Load, 0..3, 0..1) || true,
@@ -4842,8 +5097,8 @@ mod tests {
 
             let flushing: [&dyn Fn() -> bool; 4] = [
                 &|| api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut bytes| bytes.fill(1)),
-                &|| api.write_texture(&target, 0, &[0; 4 * 4 * 4]),
-                &|| api.read_texture(&target, 0).is_some(),
+                &|| api.write_texture(&target, 0, 0, &[0; 4 * 4 * 4]),
+                &|| api.read_texture(&target, 0, 0).is_some(),
                 &|| api.read_uniform_storage_buffer(&buffer).is_some(),
             ];
 
@@ -4864,9 +5119,9 @@ mod tests {
             return;
         };
 
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
-        assert!(api.clear_color_texture(None, &target, 0, [0.0; 4]));
+        assert!(api.clear_color_texture(None, &target, 0, 0, [0.0; 4]));
         api.set_should_batch_command_buffers(true);
         assert!(has_pending_commands(&api));
 
@@ -4874,7 +5129,7 @@ mod tests {
         assert!(!has_pending_commands(&api));
         assert!(!api.should_batch_command_buffers());
 
-        assert!(api.clear_color_texture(None, &target, 0, [0.0; 4]));
+        assert!(api.clear_color_texture(None, &target, 0, 0, [0.0; 4]));
         api.set_should_batch_command_buffers(true);
         assert!(!has_pending_commands(&api));
         assert!(api.should_batch_command_buffers());
@@ -4903,8 +5158,8 @@ mod tests {
 
         let shader = api.create_shader(None, UNIFORM_COLOR_WGSL, GpuShaderDesc::default()).unwrap();
         let color = api.create_uniform_storage_buffer(None, 16);
-        let first = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let second = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let first = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let second = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         let write_color = |rgba: [f32; 4]| {
             let bytes = rgba.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<_>>();
@@ -4917,6 +5172,7 @@ mod tests {
                 target: Some(GpuRenderPassTarget {
                     view: target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0; 4]),
                 }),
                 bind_groups,
@@ -4953,7 +5209,7 @@ mod tests {
         };
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 2);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
         let draw = |mip_level, scissor: GpuScissor| {
             api.draw(
                 &GpuRenderPass {
@@ -4961,6 +5217,7 @@ mod tests {
                     target: Some(GpuRenderPassTarget {
                         view: &target,
                         mip_level,
+                        layer: 0,
                         ops: GpuPassOps::Clear([0.0; 4]),
                     }),
                     scissor: Some(scissor),
@@ -5033,6 +5290,7 @@ mod tests {
                 GpuBinding::Texture {
                     texture,
                     mip_level: None,
+                    layer: None,
                 },
             ),
             (1, GpuBinding::Sampler(sampler)),
@@ -5045,6 +5303,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             bind_groups: &bind_groups,
@@ -5063,8 +5322,20 @@ mod tests {
         let shader = api
             .create_shader(Some("tinted"), BINDINGS_WGSL, GpuShaderDesc::default())
             .unwrap();
-        let target = api.create_texture(Some("target"), [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(Some("albedo"), [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(
+            Some("target"),
+            [4, 4],
+            GpuTextureDimension::D2,
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
+        let texture = api.create_texture(
+            Some("albedo"),
+            [4, 4],
+            GpuTextureDimension::D2,
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(Some("tint"), 16);
 
@@ -5082,7 +5353,7 @@ mod tests {
         let (layout_key, _) = cache.bind_group_layouts().iter().next().unwrap();
         assert_eq!(
             bind_group_layout_name(layout_key.entries()),
-            "bind group layout [0: Texture(Float), 1: Sampler, 2: UniformBuffer]"
+            "bind group layout [0: Texture { sample_kind: Float, dimension: D2 }, 1: Sampler, 2: UniformBuffer]"
         );
 
         let (pipeline_layout_key, _) = cache.pipeline_layouts().iter().next().unwrap();
@@ -5092,7 +5363,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             pipeline_layout_name(&groups),
-            "pipeline layout [[0: Texture(Float), 1: Sampler, 2: UniformBuffer]]"
+            "pipeline layout [[0: Texture { sample_kind: Float, dimension: D2 }, 1: Sampler, 2: UniformBuffer]]"
         );
 
         let (pipeline_key, _) = cache.pipelines().iter().next().unwrap();
@@ -5195,7 +5466,7 @@ mod tests {
         };
 
         let shader = api.create_shader(None, VERTEX_INPUT_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let empty = api.create_vertex_buffer(None, 0, vertex_input_layout());
         let filled = api.create_vertex_buffer(None, 3, vertex_input_layout());
 
@@ -5205,6 +5476,7 @@ mod tests {
                 target: Some(GpuRenderPassTarget {
                     view: &target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0; 4]),
                 }),
                 vertex_buffers,
@@ -5226,7 +5498,7 @@ mod tests {
         };
 
         let shader = api.create_shader(None, VERTEX_INPUT_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let vertices = api.create_vertex_buffer(None, 3, vertex_input_layout());
         let empty = api.create_index_buffer(None, 0);
         let filled = api.create_index_buffer(None, 3);
@@ -5237,6 +5509,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             vertex_buffers: &vertex_buffers,
@@ -5290,6 +5563,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             ..pass_without_target(shader)
@@ -5339,7 +5613,7 @@ mod tests {
         };
 
         let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 1], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let buffer = api.create_indirect_buffer(None, 3);
         assert!(api.write_indirect_buffer(&buffer, 0, &[column_args(1), column_args(0), column_args(3)]));
         let pass = columns_pass(&shader, &target);
@@ -5361,7 +5635,7 @@ mod tests {
         };
 
         let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 1], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let indices = api.create_index_buffer(None, 12);
         let index_bytes = (0..12_u32).flat_map(|i| (i % 6).to_le_bytes()).collect::<Vec<_>>();
         assert!(api.write_index_buffer_with(&indices, 0, 48, |mut writer| writer.copy_from_slice(&index_bytes)));
@@ -5405,7 +5679,7 @@ mod tests {
             )
             .unwrap();
         let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 1], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let buffer = api.create_indirect_buffer(None, 1);
 
         assert!(api.dispatch(&GpuComputePass {
@@ -5425,7 +5699,7 @@ mod tests {
         };
 
         let shader = api.create_shader(None, COLUMNS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 1], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 1], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let empty = api.create_indirect_buffer(None, 0);
         let buffer = api.create_indirect_buffer(None, 2);
         let indices = api.create_index_buffer(None, 6);
@@ -5642,8 +5916,8 @@ mod tests {
 
         let fitting_shader = api.create_shader(None, fitting_wgsl, GpuShaderDesc::default()).unwrap();
         let larger_shader = api.create_shader(None, BINDINGS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let uniform = api.create_uniform_storage_buffer(None, 0);
         let storage = api.create_uniform_storage_buffer(None, 0);
@@ -5655,6 +5929,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             bind_groups: &bind_groups,
@@ -5680,7 +5955,7 @@ mod tests {
 
         let layout = GpuVertexBufferLayout::new(GpuVertexStepMode::Vertex, [(0, GpuVertexBufferLayoutEntryTy::Float)]).unwrap();
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
         let vertices = api.create_vertex_buffer(None, 4, layout);
@@ -5721,9 +5996,9 @@ mod tests {
         };
 
         let shader = api.create_shader(None, BINDINGS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let other_texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let other_texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let other_sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(None, 16);
@@ -5773,7 +6048,7 @@ mod tests {
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
         let other_shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         for shader in [&shader, &other_shader] {
             let pass = GpuRenderPass {
@@ -5781,6 +6056,7 @@ mod tests {
                 target: Some(GpuRenderPassTarget {
                     view: &target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear([0.0; 4]),
                 }),
                 ..pass_without_target(shader)
@@ -5804,7 +6080,7 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
         drop(api);
@@ -5821,13 +6097,14 @@ mod tests {
         let clone = api.clone();
 
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = clone.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = clone.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         let pass = GpuRenderPass {
             label: None,
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             ..pass_without_target(&shader)
@@ -5848,7 +6125,7 @@ mod tests {
         };
 
         let clone = api.clone();
-        let texture = clone.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = clone.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         drop(api);
         drop(clone);
@@ -5863,7 +6140,7 @@ mod tests {
 
         let layout = GpuVertexBufferLayout::new(GpuVertexStepMode::Vertex, [(0, GpuVertexBufferLayoutEntryTy::Float)]).unwrap();
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
         let vertices = api.create_vertex_buffer(None, 4, layout);
@@ -5885,8 +6162,8 @@ mod tests {
         };
 
         let shader = api.create_shader(None, BINDINGS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
@@ -5927,8 +6204,8 @@ mod tests {
         };
 
         let shader = api.create_shader(None, BINDINGS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
@@ -5963,7 +6240,7 @@ mod tests {
         };
 
         let api_clone = api.clone();
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let buffer = api.create_uniform_storage_buffer(None, 16);
         let texture_clone = texture.clone();
         let buffer_clone = buffer.clone();
@@ -5982,7 +6259,7 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         std::thread::scope(|scope| {
             for _ in 0..4 {
@@ -6009,13 +6286,14 @@ mod tests {
             return;
         };
 
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
 
         let tex = GpuBinding::Texture {
             texture: &texture,
             mip_level: None,
+            layer: None,
         };
         let samp = GpuBinding::Sampler(&sampler);
 
@@ -6058,18 +6336,18 @@ mod tests {
         };
 
         let shader = api.create_shader(None, BINDINGS_WGSL, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Linear);
         let buffer = api.create_uniform_storage_buffer(None, 16);
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let old_id = texture.id;
 
         assert!(draw_with_bindings(&api, &shader, &target, &texture, &sampler, &buffer));
 
         drop(texture);
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         assert_eq!(texture.id.index, old_id.index);
         assert_ne!(texture.id.version, old_id.version);
@@ -6099,12 +6377,12 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     let shader = api.create_shader(None, BINDINGS_WGSL, GpuShaderDesc::default()).unwrap();
-                    let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+                    let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
                     let sampler = api.create_sampler(None, GpuFilterMode::Linear);
                     let buffer = api.create_uniform_storage_buffer(None, 16);
 
                     for _ in 0..16 {
-                        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+                        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
                         assert!(draw_with_bindings(&api, &shader, &target, &texture, &sampler, &buffer));
                     }
@@ -6148,8 +6426,20 @@ mod tests {
             vec![
                 vec![
                     (0, GpuBindingTy::Sampler),
-                    (1, GpuBindingTy::Texture(GpuTextureSampleKind::Float)),
-                    (2, GpuBindingTy::Texture(GpuTextureSampleKind::Depth)),
+                    (
+                        1,
+                        GpuBindingTy::Texture {
+                            sample_kind: GpuTextureSampleKind::Float,
+                            dimension: GpuTextureViewDimension::D2,
+                        }
+                    ),
+                    (
+                        2,
+                        GpuBindingTy::Texture {
+                            sample_kind: GpuTextureSampleKind::Depth,
+                            dimension: GpuTextureViewDimension::D2,
+                        }
+                    ),
                     (3, GpuBindingTy::ComparisonSampler),
                 ],
                 vec![],
@@ -6232,14 +6522,17 @@ mod tests {
                 GpuBindingTy::StorageTexture {
                     format: GpuTextureFormat::Rgba8Unorm,
                     access: GpuStorageTextureAccess::WriteOnly,
+                    dimension: GpuTextureViewDimension::D2,
                 },
                 GpuBindingTy::StorageTexture {
                     format: GpuTextureFormat::Rgba16Float,
                     access: GpuStorageTextureAccess::ReadOnly,
+                    dimension: GpuTextureViewDimension::D2,
                 },
                 GpuBindingTy::StorageTexture {
                     format: GpuTextureFormat::R32Float,
                     access: GpuStorageTextureAccess::ReadWrite,
+                    dimension: GpuTextureViewDimension::D2,
                 },
             ]
         );
@@ -6251,6 +6544,74 @@ mod tests {
             "texture_storage_2d<rgba32float, write>",
             "texture_storage_2d<rgba8unorm, read_write>",
             "texture_storage_2d<rgba16float, read_write>",
+        ];
+
+        for ty in rejected {
+            let wgsl = format!(
+                r#"
+                @group(0) @binding(0) var img: {ty};
+
+                @compute @workgroup_size(1)
+                fn cs_main() {{
+                    _ = textureDimensions(img);
+                }}
+            "#
+            );
+
+            assert_eq!(reflect_bind_group_layouts(&parse_shader(&wgsl).unwrap()), None, "{ty}");
+        }
+    }
+
+    #[test]
+    fn reflects_array_and_cube_textures() {
+        let wgsl = r#"
+            @group(0) @binding(0) var a: texture_2d_array<f32>;
+            @group(0) @binding(1) var b: texture_cube<f32>;
+            @group(0) @binding(2) var c: texture_depth_2d_array;
+            @group(0) @binding(3) var d: texture_depth_cube;
+            @group(0) @binding(4) var e: texture_storage_2d_array<rgba8unorm, write>;
+            @group(0) @binding(5) var f: texture_2d_array<u32>;
+
+            @compute @workgroup_size(1)
+            fn cs_main() {
+                _ = textureDimensions(a);
+                _ = textureDimensions(b);
+                _ = textureDimensions(c);
+                _ = textureDimensions(d);
+                _ = textureDimensions(e);
+                _ = textureDimensions(f);
+            }
+        "#;
+
+        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap()).unwrap();
+        let tys = layouts[0].iter().map(|entry| entry.ty).collect::<Vec<_>>();
+        let texture = |sample_kind, dimension| GpuBindingTy::Texture { sample_kind, dimension };
+
+        assert_eq!(
+            tys,
+            [
+                texture(GpuTextureSampleKind::Float, GpuTextureViewDimension::D2Array),
+                texture(GpuTextureSampleKind::Float, GpuTextureViewDimension::Cube),
+                texture(GpuTextureSampleKind::Depth, GpuTextureViewDimension::D2Array),
+                texture(GpuTextureSampleKind::Depth, GpuTextureViewDimension::Cube),
+                GpuBindingTy::StorageTexture {
+                    format: GpuTextureFormat::Rgba8Unorm,
+                    access: GpuStorageTextureAccess::WriteOnly,
+                    dimension: GpuTextureViewDimension::D2Array,
+                },
+                texture(GpuTextureSampleKind::Uint, GpuTextureViewDimension::D2Array),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_cube_array_1d_and_3d_textures() {
+        let rejected = [
+            "texture_cube_array<f32>",
+            "texture_depth_cube_array",
+            "texture_1d<f32>",
+            "texture_3d<f32>",
+            "texture_storage_3d<rgba8unorm, write>",
         ];
 
         for ty in rejected {
@@ -6453,13 +6814,14 @@ mod tests {
         "#;
 
         let shader = api.create_shader(None, wgsl, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         let pass = GpuRenderPass {
             label: None,
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             ..pass_without_target(&shader)
@@ -6486,7 +6848,7 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         assert_eq!(texture.id(), texture.id());
     }
@@ -6497,8 +6859,8 @@ mod tests {
             return;
         };
 
-        let first = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let second = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let first = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let second = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         assert_ne!(first.id(), second.id());
     }
@@ -6509,12 +6871,12 @@ mod tests {
             return;
         };
 
-        let dropped = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let dropped = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let dropped_index = dropped.id;
         let dropped_id = dropped.id();
         drop(dropped);
 
-        let reused = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let reused = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         assert_eq!(reused.id.index, dropped_index.index);
         assert_ne!(reused.id(), dropped_id);
@@ -6526,7 +6888,7 @@ mod tests {
             return;
         };
 
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let sampler = api.create_sampler(None, GpuFilterMode::Nearest);
         let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
         let buffer = api.create_uniform_storage_buffer(None, 4);
@@ -6553,8 +6915,8 @@ mod tests {
         };
         let clone = api.clone();
 
-        let original = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let through_clone = clone.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let original = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let through_clone = clone.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         assert_ne!(original.id(), through_clone.id());
         assert_eq!(through_clone.id.index, original.id.index + 1);
@@ -6651,12 +7013,13 @@ mod tests {
         };
 
         let shader = api.create_compute_shader(None, FILL_WGSL).unwrap();
-        let texture = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let texture = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let bindings: &[&[_]] = &[&[(
             0,
             GpuBinding::Texture {
                 texture: &texture,
                 mip_level: None,
+                layer: None,
             },
         )]];
 
@@ -6680,22 +7043,23 @@ mod tests {
         "#;
 
         let shader = api.create_compute_shader(None, wgsl).unwrap();
-        let texture = api.create_texture(None, [2, 2], GpuTextureFormat::R32Float, 1);
+        let texture = api.create_texture(None, [2, 2], GpuTextureDimension::D2, GpuTextureFormat::R32Float, 1);
         let values = [1.0_f32, 2.0, 3.0, 4.0];
 
-        assert!(api.write_texture(&texture, 0, &values.map(f32::to_le_bytes).concat()));
+        assert!(api.write_texture(&texture, 0, 0, &values.map(f32::to_le_bytes).concat()));
 
         let bindings: &[&[_]] = &[&[(
             0,
             GpuBinding::Texture {
                 texture: &texture,
                 mip_level: Some(0),
+                layer: None,
             },
         )]];
 
         assert!(api.dispatch(&fill_pass(&shader, bindings)));
 
-        let read = api.read_texture(&texture, 0).unwrap();
+        let read = api.read_texture(&texture, 0, 0).unwrap();
         let read = read
             .chunks(4)
             .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
@@ -6710,13 +7074,14 @@ mod tests {
         };
 
         let shader = api.create_compute_shader(None, FILL_WGSL).unwrap();
-        let texture = api.create_texture(None, [8, 8], GpuTextureFormat::Rgba8Unorm, 2);
+        let texture = api.create_texture(None, [8, 8], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
         let bind = |mip_level| {
             let bindings: &[&[_]] = &[&[(
                 0,
                 GpuBinding::Texture {
                     texture: &texture,
                     mip_level,
+                    layer: None,
                 },
             )]];
 
@@ -6755,14 +7120,15 @@ mod tests {
         "#;
 
         let shader = api.create_shader(None, wgsl, GpuShaderDesc::default()).unwrap();
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let storage = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let storage = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         let pass = GpuRenderPass {
             label: None,
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             bind_groups: &[&[(
@@ -6770,6 +7136,7 @@ mod tests {
                 GpuBinding::Texture {
                     texture: &storage,
                     mip_level: None,
+                    layer: None,
                 },
             )]],
             ..pass_without_target(&shader)
@@ -6821,7 +7188,7 @@ mod tests {
         let layout = GpuVertexBufferLayout::new(GpuVertexStepMode::Instance, [(0, GpuVertexBufferLayoutEntryTy::Float2)]).unwrap();
         let colors = api.create_vertex_buffer(None, 1, layout);
         let indices = api.create_index_buffer(None, 3);
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         let bindings: &[&[_]] = &[&[(0, GpuBinding::VertexBuffer(&colors)), (1, GpuBinding::IndexBuffer(&indices))]];
         assert!(api.dispatch(&fill_pass(&compute, bindings)));
@@ -6831,6 +7198,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Clear([0.0; 4]),
             }),
             vertex_buffers: &[&colors],
@@ -6865,7 +7233,7 @@ mod tests {
         let storage = api.create_uniform_storage_buffer(None, 4);
         let vertices = api.create_vertex_buffer(None, 4, layout.clone());
         let empty_vertices = api.create_vertex_buffer(None, 0, layout);
-        let half_float = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba16Float, 1);
+        let half_float = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba16Float, 1);
 
         fn dispatch(api: &RenderApi, shader: &GpuComputeShader, bindings: &[&[(usize, GpuBinding)]]) -> bool {
             api.dispatch(&fill_pass(shader, bindings))
@@ -6904,6 +7272,7 @@ mod tests {
             GpuBinding::Texture {
                 texture: &half_float,
                 mip_level: None,
+                layer: None,
             },
         )]];
         assert!(!dispatch(&api, &fill, wrong_format));
@@ -6949,13 +7318,14 @@ mod tests {
 
         let compute = api.create_compute_shader(None, FILL_WGSL).unwrap();
         let render = api.create_shader(None, render_wgsl, GpuShaderDesc::default()).unwrap();
-        let storage = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
-        let target = api.create_texture(None, [4, 4], GpuTextureFormat::Rgba8Unorm, 1);
+        let storage = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
         let bindings: &[&[_]] = &[&[(
             0,
             GpuBinding::Texture {
                 texture: &storage,
                 mip_level: None,
+                layer: None,
             },
         )]];
 
@@ -6966,6 +7336,7 @@ mod tests {
             target: Some(GpuRenderPassTarget {
                 view: &target,
                 mip_level: 0,
+                layer: 0,
                 ops: GpuPassOps::Load,
             }),
             bind_groups: bindings,
@@ -6976,5 +7347,495 @@ mod tests {
         let state = api.inner().state.lock().unwrap();
         assert_eq!(state.cache.bind_groups().len(), 1);
         assert_eq!(state.cache.bind_group_layouts().len(), 1);
+    }
+
+    fn layer_color(layer: usize) -> [u8; 4] {
+        [layer as u8 * 40, 255 - layer as u8 * 40, 7, 255]
+    }
+
+    fn create_layered_texture(api: &RenderApi, dimension: GpuTextureDimension, mip_level_count: usize) -> GpuTexture {
+        let texture = api.create_texture(None, [2, 2], dimension, GpuTextureFormat::Rgba8Unorm, mip_level_count);
+
+        for layer in 0..texture.layer_count() {
+            assert!(api.write_texture(&texture, 0, layer, &layer_color(layer).repeat(4)));
+        }
+
+        texture
+    }
+
+    const SAMPLE_ARRAY_LAYER_1_WGSL: &str = r#"
+        @group(0) @binding(0) var tex: texture_2d_array<f32>;
+        @group(0) @binding(1) var samp: sampler;
+
+        @vertex
+        fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            let uv = vec2f(f32((index << 1) & 2), f32(index & 2));
+            return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+        }
+
+        @fragment
+        fn fs_main() -> @location(0) vec4f {
+            return textureSampleLevel(tex, samp, vec2f(0.5), 1, 0.0);
+        }
+    "#;
+
+    const SAMPLE_CUBE_NEGATIVE_Y_WGSL: &str = r#"
+        @group(0) @binding(0) var tex: texture_cube<f32>;
+        @group(0) @binding(1) var samp: sampler;
+
+        @vertex
+        fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            let uv = vec2f(f32((index << 1) & 2), f32(index & 2));
+            return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+        }
+
+        @fragment
+        fn fs_main() -> @location(0) vec4f {
+            return textureSampleLevel(tex, samp, vec3f(0.0, -1.0, 0.0), 0.0);
+        }
+    "#;
+
+    #[test]
+    fn creates_array_and_cube_textures() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let max_layers = api.limits().max_texture_array_layers;
+        assert!(max_layers >= 6);
+
+        let array = api.create_texture(
+            None,
+            [4, 2],
+            GpuTextureDimension::D2Array { layers: 3 },
+            GpuTextureFormat::Rgba8Unorm,
+            2,
+        );
+        assert_eq!(array.dimension(), GpuTextureDimension::D2Array { layers: 3 });
+        assert_eq!(array.layer_count(), 3);
+        assert_eq!(array.size(), [4, 2]);
+
+        let cube = api.create_texture(None, [4, 2], GpuTextureDimension::Cube, GpuTextureFormat::Rgba16Float, 1);
+        assert_eq!(cube.layer_count(), 6);
+        assert_eq!(cube.size(), [4, 4]);
+
+        let empty = api.create_texture(
+            None,
+            [2, 2],
+            GpuTextureDimension::D2Array { layers: 0 },
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
+        assert_eq!(empty.dimension(), GpuTextureDimension::D2Array { layers: 1 });
+
+        let huge = api.create_texture(
+            None,
+            [1, 1],
+            GpuTextureDimension::D2Array { layers: max_layers + 1 },
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
+        assert_eq!(huge.layer_count(), max_layers);
+
+        assert_eq!(
+            api.create_texture(None, [2, 2], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1)
+                .layer_count(),
+            1
+        );
+    }
+
+    #[test]
+    fn writes_and_reads_back_each_layer() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let array = create_layered_texture(&api, GpuTextureDimension::D2Array { layers: 3 }, 1);
+
+        for layer in 0..3 {
+            assert_eq!(
+                api.read_texture(&array, 0, layer).unwrap().to_vec(),
+                layer_color(layer).repeat(4)
+            );
+        }
+
+        assert!(!api.write_texture(&array, 0, 3, &[0; 16]));
+        assert!(api.read_texture(&array, 0, 3).is_none());
+
+        let texture = api.create_texture(None, [2, 2], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        assert!(!api.write_texture(&texture, 0, 1, &[0; 16]));
+        assert!(api.read_texture(&texture, 0, 1).is_none());
+    }
+
+    #[test]
+    fn clears_one_layer_only() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let array = create_layered_texture(&api, GpuTextureDimension::D2Array { layers: 3 }, 2);
+
+        assert!(api.clear_color_texture(None, &array, 0, 1, [1.0, 0.0, 1.0, 1.0]));
+        assert!(api.clear_color_texture(None, &array, 1, 2, [0.0, 0.0, 1.0, 1.0]));
+        assert!(!api.clear_color_texture(None, &array, 0, 3, [0.0; 4]));
+
+        assert_eq!(api.read_texture(&array, 0, 0).unwrap().to_vec(), layer_color(0).repeat(4));
+        assert_eq!(api.read_texture(&array, 0, 1).unwrap().to_vec(), [255, 0, 255, 255].repeat(4));
+        assert_eq!(api.read_texture(&array, 0, 2).unwrap().to_vec(), layer_color(2).repeat(4));
+        assert_eq!(api.read_texture(&array, 1, 2).unwrap().to_vec(), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn binds_textures_by_view_dimension() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let sample_2d = api.create_shader(None, SAMPLE_MIP_WGSL, GpuShaderDesc::default()).unwrap();
+        let sample_array = api
+            .create_shader(None, SAMPLE_ARRAY_LAYER_1_WGSL, GpuShaderDesc::default())
+            .unwrap();
+        let sample_cube = api
+            .create_shader(None, SAMPLE_CUBE_NEGATIVE_Y_WGSL, GpuShaderDesc::default())
+            .unwrap();
+        let sampler = api.create_sampler(None, GpuFilterMode::Nearest);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+
+        let texture = api.create_texture(None, [2, 2], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let array = create_layered_texture(&api, GpuTextureDimension::D2Array { layers: 3 }, 1);
+        let cube = create_layered_texture(&api, GpuTextureDimension::Cube, 1);
+
+        let draw = |shader: &GpuShader, texture: &GpuTexture, layer: Option<usize>| {
+            let bindings = [
+                (
+                    0,
+                    GpuBinding::Texture {
+                        texture,
+                        mip_level: None,
+                        layer,
+                    },
+                ),
+                (1, GpuBinding::Sampler(&sampler)),
+            ];
+
+            draw_with_bind_groups(&api, shader, &target, &[&bindings])
+        };
+        let target_pixels = || api.read_texture(&target, 0, 0).unwrap().to_vec();
+
+        assert!(draw(&sample_array, &array, None));
+        assert_eq!(target_pixels(), layer_color(1).repeat(16));
+
+        assert!(draw(&sample_2d, &array, Some(2)));
+        assert_eq!(target_pixels(), layer_color(2).repeat(16));
+
+        assert!(draw(&sample_cube, &cube, None));
+        assert_eq!(target_pixels(), layer_color(3).repeat(16));
+
+        assert!(draw(&sample_2d, &cube, Some(5)));
+        assert_eq!(target_pixels(), layer_color(5).repeat(16));
+
+        assert!(draw(&sample_2d, &texture, Some(0)));
+
+        assert!(!draw(&sample_2d, &array, None));
+        assert!(!draw(&sample_array, &array, Some(1)));
+        assert!(!draw(&sample_array, &texture, None));
+        assert!(!draw(&sample_array, &cube, None));
+        assert!(!draw(&sample_cube, &array, None));
+        assert!(!draw(&sample_2d, &array, Some(3)));
+        assert!(!draw(&sample_2d, &texture, Some(1)));
+    }
+
+    #[test]
+    fn renders_into_a_layer_while_sampling_another() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let sample_2d = api.create_shader(None, SAMPLE_MIP_WGSL, GpuShaderDesc::default()).unwrap();
+        let sampler = api.create_sampler(None, GpuFilterMode::Nearest);
+        let array = create_layered_texture(&api, GpuTextureDimension::D2Array { layers: 2 }, 1);
+
+        let draw = |layer: Option<usize>| {
+            let bindings = [
+                (
+                    0,
+                    GpuBinding::Texture {
+                        texture: &array,
+                        mip_level: None,
+                        layer,
+                    },
+                ),
+                (1, GpuBinding::Sampler(&sampler)),
+            ];
+            let bind_groups: [&[(usize, GpuBinding)]; 1] = [&bindings];
+
+            let pass = GpuRenderPass {
+                label: None,
+                target: Some(GpuRenderPassTarget {
+                    view: &array,
+                    mip_level: 0,
+                    layer: 0,
+                    ops: GpuPassOps::Load,
+                }),
+                bind_groups: &bind_groups,
+                ..pass_without_target(&sample_2d)
+            };
+
+            api.draw(&pass, 0..3, 0..1)
+        };
+
+        assert!(!draw(Some(0)));
+        assert!(draw(Some(1)));
+
+        assert_eq!(api.read_texture(&array, 0, 0).unwrap().to_vec(), layer_color(1).repeat(4));
+        assert_eq!(api.read_texture(&array, 0, 1).unwrap().to_vec(), layer_color(1).repeat(4));
+    }
+
+    #[test]
+    fn draws_into_a_cube_face() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+        let cube = create_layered_texture(&api, GpuTextureDimension::Cube, 1);
+
+        let draw = |layer| {
+            let pass = GpuRenderPass {
+                label: None,
+                target: Some(GpuRenderPassTarget {
+                    view: &cube,
+                    mip_level: 0,
+                    layer,
+                    ops: GpuPassOps::Load,
+                }),
+                ..pass_without_target(&shader)
+            };
+
+            api.draw(&pass, 0..3, 0..1)
+        };
+
+        assert!(draw(4));
+        assert!(!draw(6));
+
+        for layer in 0..6 {
+            let expected = match layer {
+                4 => [255; 4],
+                _ => layer_color(layer),
+            };
+
+            assert_eq!(
+                api.read_texture(&cube, 0, layer).unwrap().to_vec(),
+                expected.repeat(4),
+                "{layer}"
+            );
+        }
+    }
+
+    #[test]
+    fn storage_writes_a_whole_array_and_a_single_layer() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let wgsl = r#"
+            @group(0) @binding(0) var img: texture_storage_2d_array<rgba8unorm, write>;
+
+            @compute @workgroup_size(4, 4, 1)
+            fn cs_main(@builtin(global_invocation_id) id: vec3u) {
+                textureStore(img, id.xy, id.z, vec4f(f32(id.z) * 0.2, 0.0, 1.0, 1.0));
+            }
+        "#;
+        let fill_array = api.create_compute_shader(None, wgsl).unwrap();
+        let fill_2d = api.create_compute_shader(None, FILL_WGSL).unwrap();
+
+        let array = api.create_texture(
+            None,
+            [4, 4],
+            GpuTextureDimension::D2Array { layers: 3 },
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
+        let dispatch = |shader: &GpuComputeShader, layer: Option<usize>, workgroups: [usize; 3]| {
+            let bindings: &[&[_]] = &[&[(
+                0,
+                GpuBinding::Texture {
+                    texture: &array,
+                    mip_level: None,
+                    layer,
+                },
+            )]];
+
+            api.dispatch(&GpuComputePass {
+                workgroups,
+                ..fill_pass(shader, bindings)
+            })
+        };
+
+        assert!(dispatch(&fill_array, None, [1, 1, 3]));
+        for layer in 0..3 {
+            let red = layer as u8 * 51;
+            assert_eq!(
+                api.read_texture(&array, 0, layer).unwrap().to_vec(),
+                [red, 0, 255, 255].repeat(16),
+                "{layer}"
+            );
+        }
+
+        assert!(dispatch(&fill_2d, Some(1), [1, 1, 1]));
+        assert_eq!(
+            api.read_texture(&array, 0, 1).unwrap().to_vec(),
+            [255, 0, 255, 255].repeat(16)
+        );
+        assert_eq!(
+            api.read_texture(&array, 0, 2).unwrap().to_vec(),
+            [102, 0, 255, 255].repeat(16)
+        );
+
+        assert!(!dispatch(&fill_2d, None, [1, 1, 1]));
+        assert!(!dispatch(&fill_array, Some(0), [1, 1, 1]));
+    }
+
+    #[test]
+    fn copies_all_layers_and_rejects_dimension_mismatches() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let src = create_layered_texture(&api, GpuTextureDimension::D2Array { layers: 3 }, 1);
+        let dst = api.create_texture(
+            None,
+            [2, 2],
+            GpuTextureDimension::D2Array { layers: 3 },
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
+
+        assert!(api.copy_texture(&src, &dst));
+        for layer in 0..3 {
+            assert_eq!(
+                api.read_texture(&dst, 0, layer).unwrap().to_vec(),
+                layer_color(layer).repeat(4)
+            );
+        }
+
+        let fewer_layers = api.create_texture(
+            None,
+            [2, 2],
+            GpuTextureDimension::D2Array { layers: 2 },
+            GpuTextureFormat::Rgba8Unorm,
+            1,
+        );
+        let texture = api.create_texture(None, [2, 2], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let cube = api.create_texture(None, [2, 2], GpuTextureDimension::Cube, GpuTextureFormat::Rgba8Unorm, 1);
+
+        assert!(!api.copy_texture(&src, &fewer_layers));
+        assert!(!api.copy_texture(&src, &texture));
+        assert!(!api.copy_texture(&texture, &src));
+        assert!(!api.copy_texture(&cube, &src));
+    }
+
+    #[test]
+    fn clears_and_samples_depth_arrays_and_cubes() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let wgsl = r#"
+            @group(0) @binding(0) var shadow_array: texture_depth_2d_array;
+            @group(0) @binding(1) var shadow_cube: texture_depth_cube;
+            @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+
+            @vertex
+            fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+                let uv = vec2f(f32((index << 1) & 2), f32(index & 2));
+                return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+            }
+
+            @fragment
+            fn fs_main() -> @location(0) vec4f {
+                let a = textureSampleCompareLevel(shadow_array, shadow_sampler, vec2f(0.5), 1, 0.5);
+                let b = textureSampleCompareLevel(shadow_cube, shadow_sampler, vec3f(1.0, 0.0, 0.0), 0.5);
+                return vec4f(a, b, 0.0, 1.0);
+            }
+        "#;
+        let shader = api.create_shader(None, wgsl, GpuShaderDesc::default()).unwrap();
+        let sampler = api.create_comparison_sampler(None, GpuFilterMode::Nearest, GpuCompareFunction::Less);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+
+        let depth_array = api.create_texture(
+            None,
+            [4, 4],
+            GpuTextureDimension::D2Array { layers: 2 },
+            GpuTextureFormat::Depth32Float,
+            1,
+        );
+        let depth_cube = api.create_texture(None, [4, 4], GpuTextureDimension::Cube, GpuTextureFormat::Depth32Float, 1);
+
+        assert!(api.clear_depth_texture(None, &depth_array, 0, 0, 0.0));
+        assert!(api.clear_depth_texture(None, &depth_array, 0, 1, 1.0));
+        assert!(!api.clear_depth_texture(None, &depth_array, 0, 2, 1.0));
+        assert!(api.clear_depth_texture(None, &depth_cube, 0, 0, 0.0));
+
+        let texture = |texture| GpuBinding::Texture {
+            texture,
+            mip_level: None,
+            layer: None,
+        };
+        let bindings = [
+            (0, texture(&depth_array)),
+            (1, texture(&depth_cube)),
+            (2, GpuBinding::Sampler(&sampler)),
+        ];
+
+        assert!(draw_with_bind_groups(&api, &shader, &target, &[&bindings]));
+        assert_eq!(api.read_texture(&target, 0, 0).unwrap().to_vec(), [255, 0, 0, 255].repeat(16));
+
+        let swapped = [
+            (0, texture(&depth_cube)),
+            (1, texture(&depth_array)),
+            (2, GpuBinding::Sampler(&sampler)),
+        ];
+        assert!(!draw_with_bind_groups(&api, &shader, &target, &[&swapped]));
+    }
+
+    #[test]
+    fn dropping_a_layered_texture_evicts_bind_groups_of_its_layers() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, SAMPLE_MIP_WGSL, GpuShaderDesc::default()).unwrap();
+        let sampler = api.create_sampler(None, GpuFilterMode::Linear);
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let array = api.create_texture(
+            None,
+            [4, 4],
+            GpuTextureDimension::D2Array { layers: 2 },
+            GpuTextureFormat::Rgba8Unorm,
+            2,
+        );
+
+        let bind_group_count = |api: &RenderApi| api.inner().state.lock().unwrap().cache.bind_groups().len();
+
+        for (mip_level, layer) in [(None, 0), (None, 1), (Some(1), 1)] {
+            let bindings = [
+                (
+                    0,
+                    GpuBinding::Texture {
+                        texture: &array,
+                        mip_level,
+                        layer: Some(layer),
+                    },
+                ),
+                (1, GpuBinding::Sampler(&sampler)),
+            ];
+
+            assert!(draw_with_bind_groups(&api, &shader, &target, &[&bindings]));
+        }
+        assert_eq!(bind_group_count(&api), 3);
+
+        drop(array);
+        assert_eq!(bind_group_count(&api), 0);
     }
 }

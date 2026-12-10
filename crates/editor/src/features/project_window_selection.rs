@@ -618,6 +618,8 @@ pub fn apply_project_path_change(
     let new_key = new_key.as_deref();
 
     rekey_registered_assets::<StandardTexture>(res.as_mut(), &old_key, new_key);
+    rekey_registered_assets::<StandardTextureArray>(res.as_mut(), &old_key, new_key);
+    rekey_registered_assets::<StandardCubemap>(res.as_mut(), &old_key, new_key);
     rekey_registered_assets::<Material>(res.as_mut(), &old_key, new_key);
     rekey_registered_assets::<MaterialTemplate>(res.as_mut(), &old_key, new_key);
     rekey_registered_assets::<Shader>(res.as_mut(), &old_key, new_key);

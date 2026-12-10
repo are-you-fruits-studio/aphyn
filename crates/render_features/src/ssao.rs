@@ -2,7 +2,8 @@ use aphyn_ecs::{ImmutableResourcesHolderRef, ThreadPoolAccess, WorldDataMut};
 use aphyn_math::{Mat4x4, Vec2, Vec4};
 use aphyn_render::{CurrentRenderingResource, RenderApiResource, write_buffer_elements_with};
 use aphyn_render_core::{
-    GpuBinding, GpuBlendState, GpuPassOps, GpuShader, GpuTexture, GpuTextureFormat, GpuUniformStorageBuffer, RenderApi,
+    GpuBinding, GpuBlendState, GpuPassOps, GpuShader, GpuTexture, GpuTextureDimension, GpuTextureFormat, GpuUniformStorageBuffer,
+    RenderApi,
 };
 use aphyn_utils::mem::AllBitsInit;
 
@@ -50,7 +51,7 @@ impl SsaoGpu {
         Self {
             buffer_uniform: core.create_uniform_storage_buffer(Some("ssao uniform"), size_of::<SsaoUniform>()),
             buffer_kernel,
-            texture_blur: core.create_texture(Some("ssao blur"), size, AMBIENT_OCCLUSION_FORMAT, 1),
+            texture_blur: core.create_texture(Some("ssao blur"), size, GpuTextureDimension::D2, AMBIENT_OCCLUSION_FORMAT, 1),
             shader_occlusion: fullscreen("shader_ssao.wgsl", include_str!("./assets/shader_ssao.wgsl")),
             shader_blur: fullscreen("shader_ssao_blur.wgsl", include_str!("./assets/shader_ssao_blur.wgsl")),
         }
@@ -118,8 +119,9 @@ impl RenderFeature for SsaoRenderFeature {
             None => self
                 .texture_white
                 .get_or_insert_with(|| {
-                    let texture = core.create_texture(Some("ssao off"), [1, 1], AMBIENT_OCCLUSION_FORMAT, 1);
-                    core.clear_color_texture(Some("clear ssao off"), &texture, 0, [1.0; 4]);
+                    let texture =
+                        core.create_texture(Some("ssao off"), [1, 1], GpuTextureDimension::D2, AMBIENT_OCCLUSION_FORMAT, 1);
+                    core.clear_color_texture(Some("clear ssao off"), &texture, 0, 0, [1.0; 4]);
                     texture
                 })
                 .clone(),
@@ -139,7 +141,8 @@ impl RenderFeature for SsaoRenderFeature {
                 };
 
                 if self.texture_occlusion.as_ref().is_none_or(|texture| texture.size() != size) {
-                    self.texture_occlusion = Some(core.create_texture(Some("ssao"), size, AMBIENT_OCCLUSION_FORMAT, 1));
+                    self.texture_occlusion =
+                        Some(core.create_texture(Some("ssao"), size, GpuTextureDimension::D2, AMBIENT_OCCLUSION_FORMAT, 1));
                 }
 
                 passes.add(RENDER_ORDER_AMBIENT_OCCLUSION, move |this, ctx| this.draw(uniform, ctx));
@@ -173,7 +176,7 @@ impl SsaoRenderFeature {
         let gpu = self.gpu.get_or_insert_with(|| SsaoGpu::new(core, size));
 
         if gpu.texture_blur.size() != size {
-            gpu.texture_blur = core.create_texture(Some("ssao blur"), size, AMBIENT_OCCLUSION_FORMAT, 1);
+            gpu.texture_blur = core.create_texture(Some("ssao blur"), size, GpuTextureDimension::D2, AMBIENT_OCCLUSION_FORMAT, 1);
         }
 
         write_buffer_elements_with(core, &gpu.buffer_uniform, 0, 1, |_| uniform);

@@ -96,7 +96,13 @@ impl TransformGizmoRenderFeature {
         let target_size = target.size();
 
         if gpu.depth.as_ref().is_none_or(|depth| depth.size() != target_size) {
-            gpu.depth = Some(core.create_texture(Some("transform gizmo depth"), target_size, GpuTextureFormat::Depth32Float, 1));
+            gpu.depth = Some(core.create_texture(
+                Some("transform gizmo depth"),
+                target_size,
+                GpuTextureDimension::D2,
+                GpuTextureFormat::Depth32Float,
+                1,
+            ));
         }
 
         let (Some(vertex_buffer), Some(index_buffer), Some(depth)) = (&gpu.vertex_buffer, &gpu.index_buffer, &gpu.depth) else {
@@ -120,11 +126,13 @@ impl TransformGizmoRenderFeature {
                 target: Some(GpuRenderPassTarget {
                     view: target,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Load,
                 }),
                 depth: Some(GpuRenderPassDepth {
                     view: depth,
                     mip_level: 0,
+                    layer: 0,
                     ops: GpuPassOps::Clear(0.0),
                 }),
                 bind_groups: &[&[(0, GpuBinding::Buffer(&gpu.uniform_buffer))]],

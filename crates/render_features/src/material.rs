@@ -8,13 +8,14 @@ use aphyn_ecs::{
 use aphyn_ffi::{FfiIndexSet, FfiOption, FfiVec};
 use aphyn_math::{Aabb, Frustum, Mat4x3, Vec3};
 use aphyn_render::{
-    BatchRequest, CurrentRenderingResource, MAX_MESH_BUFFER_BYTES, Material, MaterialPassTarget, MaterialTemplate, MeshBatchingMode,
-    MeshBatchingResource, MeshSlot, RenderApiResource, StandardInstanceBuffer, StandardMesh, StandardTexture, StandardVertex,
-    write_buffer_elements_with,
+    BatchRequest, CurrentRenderingResource, MAX_MESH_BUFFER_BYTES, Material, MaterialDataValue, MaterialInput, MaterialPassTarget,
+    MaterialTemplate, MeshBatchingMode, MeshBatchingResource, MeshSlot, RenderApiResource, StandardCubemap, StandardInstanceBuffer,
+    StandardMesh, StandardTexture, StandardTextureArray, StandardVertex, write_buffer_elements_with,
 };
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuColorWrites, GpuIndexBuffer, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget,
-    GpuShader, GpuShaderDesc, GpuTexture, GpuTextureFormat, GpuUniformStorageBuffer, GpuVertexBuffer,
+    GpuSampler, GpuShader, GpuShaderDesc, GpuTexture, GpuTextureDimension, GpuTextureFormat, GpuUniformStorageBuffer,
+    GpuVertexBuffer,
 };
 use aphyn_transform::{GlobalDisabledComponent, GlobalTransform};
 use aphyn_utils::mem::as_bytes_slice;
@@ -724,6 +725,8 @@ impl MaterialRenderFeature {
             Some(templates),
             Some(meshes),
             Some(textures),
+            Some(texture_arrays),
+            Some(cubemaps),
             Some(atlas),
             Some(normals),
             Some(ambient_occlusion),
@@ -738,6 +741,8 @@ impl MaterialRenderFeature {
             resources.get::<AssetStorageResource<MaterialTemplate>>(),
             resources.get::<AssetStorageResource<StandardMesh>>(),
             resources.get::<AssetStorageResource<StandardTexture>>(),
+            resources.get::<AssetStorageResource<StandardTextureArray>>(),
+            resources.get::<AssetStorageResource<StandardCubemap>>(),
             resources.get::<ShadowAtlasResource>(),
             resources.get::<SceneNormalsTextureResource>(),
             resources.get::<AmbientOcclusionTextureResource>(),
@@ -749,8 +754,14 @@ impl MaterialRenderFeature {
         };
 
         if self.depth_fallback.is_none() {
-            let fallback = core.create_texture(Some("scene depth fallback"), [1, 1], GpuTextureFormat::Depth32Float, 1);
-            core.clear_depth_texture(Some("clear scene depth fallback"), &fallback, 0, 0.0);
+            let fallback = core.create_texture(
+                Some("scene depth fallback"),
+                [1, 1],
+                GpuTextureDimension::D2,
+                GpuTextureFormat::Depth32Float,
+                1,
+            );
+            core.clear_depth_texture(Some("clear scene depth fallback"), &fallback, 0, 0, 0.0);
             self.depth_fallback = FfiOption::Some(fallback);
         }
         let FfiOption::Some(depth_fallback) = &self.depth_fallback else {
@@ -850,21 +861,16 @@ impl MaterialRenderFeature {
                         continue;
                     };
 
-                    let resolved = material
-                        .data
-                        .get_texture(texture.input.as_str())
-                        .and_then(|handle| textures.get(handle))
-                        .unwrap_or_else(|| {
-                            let fallback = template
-                                .input(texture.input.as_str())
-                                .map(|input| input.texture_fallback)
-                                .unwrap_or_default();
-                            render_api.fallback_texture(fallback)
-                        });
+                    let (resolved_texture, resolved_sampler) = resolve_material_texture(
+                        render_api,
+                        (textures, texture_arrays, cubemaps),
+                        template.input(texture.input.as_str()),
+                        material.data.entry(texture.input.as_str()).map(|entry| entry.get()),
+                    );
 
-                    group.push((texture.texture_binding, texture_binding(resolved.texture())));
+                    group.push((texture.texture_binding, texture_binding(resolved_texture)));
                     if let FfiOption::Some(sampler_binding) = texture.sampler_binding {
-                        group.push((sampler_binding, GpuBinding::Sampler(resolved.sampler())));
+                        group.push((sampler_binding, GpuBinding::Sampler(resolved_sampler)));
                     }
                 }
 
@@ -876,11 +882,13 @@ impl MaterialRenderFeature {
                     target: target.map(|view| GpuRenderPassTarget {
                         view,
                         mip_level: 0,
+                        layer: 0,
                         ops: GpuPassOps::Load,
                     }),
                     depth: Some(GpuRenderPassDepth {
                         view: depth_view,
                         mip_level: 0,
+                        layer: 0,
                         ops: GpuPassOps::Load,
                     }),
                     bind_groups: &group_refs,
@@ -1048,6 +1056,50 @@ fn visibility(bounds: Option<Aabb>, camera: Option<&Frustum>, shadow_frusta: &[F
     };
 
     (in_camera, shadow_mask & shadow_views)
+}
+
+// the template input decides the binding's dimension; data of another kind or a missing asset falls back to that kind's fallback
+fn resolve_material_texture<'a>(
+    render_api: &'a RenderApiResource,
+    (textures, texture_arrays, cubemaps): (
+        &'a AssetStorageResource<StandardTexture>,
+        &'a AssetStorageResource<StandardTextureArray>,
+        &'a AssetStorageResource<StandardCubemap>,
+    ),
+    input: Option<&MaterialInput>,
+    value: Option<&MaterialDataValue>,
+) -> (&'a GpuTexture, &'a GpuSampler) {
+    let fallback = input.map(|input| input.texture_fallback).unwrap_or_default();
+
+    match (input.map(|input| &input.default), value) {
+        (Some(MaterialDataValue::TextureArray(_)), value) => {
+            let resolved = match value {
+                Some(MaterialDataValue::TextureArray(handle)) => texture_arrays.get(handle),
+                _ => None,
+            }
+            .unwrap_or_else(|| render_api.fallback_texture_array(fallback));
+
+            (resolved.texture(), resolved.sampler())
+        }
+        (Some(MaterialDataValue::Cubemap(_)), value) => {
+            let resolved = match value {
+                Some(MaterialDataValue::Cubemap(handle)) => cubemaps.get(handle),
+                _ => None,
+            }
+            .unwrap_or_else(|| render_api.fallback_cubemap(fallback));
+
+            (resolved.texture(), resolved.sampler())
+        }
+        (_, value) => {
+            let resolved = match value {
+                Some(MaterialDataValue::Texture(handle)) => textures.get(handle),
+                _ => None,
+            }
+            .unwrap_or_else(|| render_api.fallback_texture(fallback));
+
+            (resolved.texture(), resolved.sampler())
+        }
+    }
 }
 
 fn has_shadow_pass(template: &MaterialTemplate) -> bool {

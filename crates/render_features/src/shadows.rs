@@ -3,7 +3,8 @@ use aphyn_ffi::FfiVec;
 use aphyn_math::{Mat3x3, Mat4x3, Mat4x4, Vec3, Vec4};
 use aphyn_render::{Camera, SHADOW_VIEWS_MAX, StandardLight, StandardShadowView, write_buffer_elements_with};
 use aphyn_render_core::{
-    GpuCompareFunction, GpuFilterMode, GpuSampler, GpuTexture, GpuTextureFormat, GpuUniformStorageBuffer, GpuViewport, RenderApi,
+    GpuCompareFunction, GpuFilterMode, GpuSampler, GpuTexture, GpuTextureDimension, GpuTextureFormat, GpuUniformStorageBuffer,
+    GpuViewport, RenderApi,
 };
 
 use crate::ShadowSettingsResource;
@@ -89,7 +90,13 @@ impl ShadowAtlasResource {
 }
 
 fn create_atlas_texture(core: &RenderApi, size: usize) -> GpuTexture {
-    core.create_texture(Some("shadow atlas"), [size, size], GpuTextureFormat::Depth32Float, 1)
+    core.create_texture(
+        Some("shadow atlas"),
+        [size, size],
+        GpuTextureDimension::D2,
+        GpuTextureFormat::Depth32Float,
+        1,
+    )
 }
 
 #[derive(Clone, Copy, Debug)]

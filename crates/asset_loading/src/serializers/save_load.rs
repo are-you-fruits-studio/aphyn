@@ -3,7 +3,9 @@ use aphyn_asset_storage::{AssetStorageResource, StructAssetsStorage};
 use aphyn_audio::AudioClip;
 use aphyn_ecs::{ImmutableResourcesHolderRef, ResourcesHolderRef, TypesRegistryCache};
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
-use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
+use aphyn_render::{
+    ComputeShader, Material, MaterialTemplate, Shader, StandardCubemap, StandardMesh, StandardTexture, StandardTextureArray,
+};
 use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
 use aphyn_ui::Font;
@@ -23,6 +25,8 @@ pub fn save_load_with_asset_serializers_from_world<R>(
         &*res.get::<AssetStorageResource<MultiPrefab>>()?,
         &*res.get::<AssetStorageResource<Scene>>()?,
         &*res.get::<AssetStorageResource<StandardTexture>>()?,
+        &*res.get::<AssetStorageResource<StandardTextureArray>>()?,
+        &*res.get::<AssetStorageResource<StandardCubemap>>()?,
         &*res.get::<AssetStorageResource<Material>>()?,
         &*res.get::<AssetStorageResource<MaterialTemplate>>()?,
         &*res.get::<AssetStorageResource<StandardMesh>>()?,
@@ -44,6 +48,8 @@ pub fn save_load_with_asset_serializers<R>(
     multi_prefabs: &AssetStorageResource<MultiPrefab>,
     scenes: &AssetStorageResource<Scene>,
     textures: &AssetStorageResource<StandardTexture>,
+    texture_arrays: &AssetStorageResource<StandardTextureArray>,
+    cubemaps: &AssetStorageResource<StandardCubemap>,
     materials: &AssetStorageResource<Material>,
     templates: &AssetStorageResource<MaterialTemplate>,
     meshes: &AssetStorageResource<StandardMesh>,
@@ -71,6 +77,8 @@ pub fn save_load_with_asset_serializers<R>(
     );
 
     let scene_entry = AssetHandleCtx::Registered(scenes);
+    let texture_array_entry = AssetHandleCtx::Registered(texture_arrays);
+    let cubemap_entry = AssetHandleCtx::Registered(cubemaps);
 
     let struct_entry = StructAssetHandleCtx::Registered(structs);
 
@@ -86,7 +94,9 @@ pub fn save_load_with_asset_serializers<R>(
         .with::<AssetHandleCtxKey<AudioClip>>(&entries.6)
         .with::<AssetHandleCtxKey<Shader>>(&entries.7)
         .with::<AssetHandleCtxKey<ComputeShader>>(&entries.8)
-        .with::<AssetHandleCtxKey<Scene>>(&scene_entry);
+        .with::<AssetHandleCtxKey<Scene>>(&scene_entry)
+        .with::<AssetHandleCtxKey<StandardTextureArray>>(&texture_array_entry)
+        .with::<AssetHandleCtxKey<StandardCubemap>>(&cubemap_entry);
 
     if let Some(fonts) = &entries.9 {
         context.insert::<AssetHandleCtxKey<Font>>(fonts);

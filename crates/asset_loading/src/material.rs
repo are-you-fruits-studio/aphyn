@@ -98,7 +98,7 @@ mod tests {
     use aphyn_prefab::{MultiPrefab, Prefab, Scene};
     use aphyn_render::{
         ComputeShader, Material, MaterialData, MaterialDataEntry, MaterialDataValue, MaterialInput, MaterialTemplate,
-        MaterialTextureFallback, Shader, StandardMesh, StandardTexture,
+        MaterialTextureFallback, Shader, StandardCubemap, StandardMesh, StandardTexture, StandardTextureArray,
     };
     use aphyn_serialization::*;
 
@@ -143,6 +143,12 @@ mod tests {
             .insert("color_tex".into(), MaterialInput::texture(MaterialTextureFallback::White));
         template
             .inputs
+            .insert("layers".into(), MaterialInput::texture_array(MaterialTextureFallback::Black));
+        template
+            .inputs
+            .insert("sky".into(), MaterialInput::cubemap(MaterialTextureFallback::White));
+        template
+            .inputs
             .insert("speed".into(), MaterialInput::new(MaterialDataValue::F32(0.3)));
 
         let mut templates = AssetStorageResource::new();
@@ -154,6 +160,8 @@ mod tests {
         let mut data = MaterialData::new();
         data.insert("color", MaterialDataValue::Color(Color::RED));
         data.insert("color_tex", MaterialDataValue::Texture(AssetHandle::EMPTY));
+        data.insert("layers", MaterialDataValue::TextureArray(AssetHandle::EMPTY));
+        data.insert("sky", MaterialDataValue::Cubemap(AssetHandle::EMPTY));
         Material::new(templates.get_registered(TEMPLATE_KEY).unwrap().clone(), data)
     }
 
@@ -171,6 +179,8 @@ mod tests {
             &AssetStorageResource::<MultiPrefab>::new(),
             &AssetStorageResource::<Scene>::new(),
             textures,
+            &AssetStorageResource::<StandardTextureArray>::new(),
+            &AssetStorageResource::<StandardCubemap>::new(),
             materials,
             templates,
             &AssetStorageResource::<StandardMesh>::new(),
@@ -200,10 +210,14 @@ mod tests {
         templates: &mut AssetStorageResource<MaterialTemplate>,
     ) -> Vec<String> {
         let mut textures = AssetStorageResource::<StandardTexture>::new();
+        let mut texture_arrays = AssetStorageResource::<StandardTextureArray>::new();
+        let mut cubemaps = AssetStorageResource::<StandardCubemap>::new();
         let mut shaders = AssetStorageResource::<Shader>::new();
 
         let materials = Mutex::new(&mut *materials);
         let textures = Mutex::new(&mut textures);
+        let texture_arrays = Mutex::new(&mut texture_arrays);
+        let cubemaps = Mutex::new(&mut cubemaps);
         let templates = Mutex::new(&mut *templates);
         let shaders = Mutex::new(&mut shaders);
 
@@ -212,6 +226,8 @@ mod tests {
         });
 
         let textures_entry = AssetHandleCtx::RegisteredLocked(&textures);
+        let texture_arrays_entry = AssetHandleCtx::RegisteredLocked(&texture_arrays);
+        let cubemaps_entry = AssetHandleCtx::RegisteredLocked(&cubemaps);
         let templates_entry = AssetHandleCtx::RegisteredLocked(&templates);
         let materials_entry = DirectAssetLoadCtx {
             assets: &materials,
@@ -222,6 +238,8 @@ mod tests {
 
         let context = ContextData::new()
             .with::<AssetHandleCtxKey<StandardTexture>>(&textures_entry)
+            .with::<AssetHandleCtxKey<StandardTextureArray>>(&texture_arrays_entry)
+            .with::<AssetHandleCtxKey<StandardCubemap>>(&cubemaps_entry)
             .with::<AssetHandleCtxKey<MaterialTemplate>>(&templates_entry)
             .with::<DirectAssetLoadCtxKey<Material>>(&materials_entry);
 
@@ -252,6 +270,8 @@ mod tests {
             serde_json::json!({ "r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0 })
         );
         assert_eq!(json["data"]["color_tex"], serde_json::json!(""));
+        assert_eq!(json["data"]["layers"], serde_json::json!(""));
+        assert_eq!(json["data"]["sky"], serde_json::json!(""));
 
         let mut templates = templates;
         let handle = load_material(&global, &saved, &mut materials, &mut templates, false);
@@ -260,6 +280,8 @@ mod tests {
         assert_eq!(&loaded.template, templates.get_registered(TEMPLATE_KEY).unwrap());
         assert_eq!(loaded.data.get_color("color"), Some(&Color::RED));
         assert_eq!(loaded.data.get_texture("color_tex"), Some(&AssetHandle::EMPTY));
+        assert_eq!(loaded.data.get_texture_array("layers"), Some(&AssetHandle::EMPTY));
+        assert_eq!(loaded.data.get_cubemap("sky"), Some(&AssetHandle::EMPTY));
         assert_eq!(loaded.data.get_f32("speed"), Some(&0.3));
         assert!(!loaded.gpu().is_built());
     }

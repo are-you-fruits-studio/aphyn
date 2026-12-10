@@ -35,6 +35,20 @@ impl MaterialInput {
             texture_fallback: fallback,
         }
     }
+
+    pub fn texture_array(fallback: MaterialTextureFallback) -> Self {
+        Self {
+            default: MaterialDataValue::TextureArray(AssetHandle::EMPTY),
+            texture_fallback: fallback,
+        }
+    }
+
+    pub fn cubemap(fallback: MaterialTextureFallback) -> Self {
+        Self {
+            default: MaterialDataValue::Cubemap(AssetHandle::EMPTY),
+            texture_fallback: fallback,
+        }
+    }
 }
 
 #[repr(C)]

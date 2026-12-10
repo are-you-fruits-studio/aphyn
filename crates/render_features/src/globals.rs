@@ -211,12 +211,14 @@ impl RenderFeature for GlobalsRenderFeature {
             .map(|texture| GpuClearColor {
                 texture: texture.texture(),
                 mip_level: 0,
+                layer: 0,
                 color: [0.0; 4],
             })
             .collect::<Vec<_>>();
             let depth = resources.get::<DepthTextureResource>().map(|depth| GpuClearDepth {
                 texture: depth.texture.texture(),
                 mip_level: 0,
+                layer: 0,
                 depth: 0.0,
             });
 
@@ -225,7 +227,7 @@ impl RenderFeature for GlobalsRenderFeature {
             }
 
             if has_shadows && let Some(atlas) = resources.get::<ShadowAtlasResource>() {
-                core.clear_depth_texture(Some("clear shadow atlas"), atlas.texture(), 0, 0.0);
+                core.clear_depth_texture(Some("clear shadow atlas"), atlas.texture(), 0, 0, 0.0);
             }
         });
     }

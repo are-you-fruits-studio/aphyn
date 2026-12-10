@@ -7,7 +7,8 @@ use aphyn_ecs::{EntityId, TypesRegistryCache};
 use aphyn_ffi::FfiString;
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
 use aphyn_render::{
-    ComputeShader, CoordinateSpaceType, Material, MaterialTemplate, Shader, StandardMesh, StandardMeshAssetMetadata, StandardTexture,
+    ComputeShader, CoordinateSpaceType, Material, MaterialTemplate, Shader, StandardCubemap, StandardMesh,
+    StandardMeshAssetMetadata, StandardTexture, StandardTextureArray,
 };
 use aphyn_serialization::*;
 use aphyn_ui::Font;
@@ -98,6 +99,8 @@ pub fn register_asset_loading_serializers(types: &TypesRegistryCache, registry: 
     );
 
     register_asset_serializers::<StandardTexture>(types, "aphyn::StandardTexture", registry);
+    register_asset_serializers::<StandardTextureArray>(types, "aphyn::StandardTextureArray", registry);
+    register_asset_serializers::<StandardCubemap>(types, "aphyn::StandardCubemap", registry);
     register_asset_serializers::<Material>(types, "aphyn::Material", registry);
     register_asset_serializers::<MaterialTemplate>(types, "aphyn::MaterialTemplate", registry);
     register_asset_serializers::<StandardMesh>(types, "aphyn::StandardMesh", registry);
@@ -114,6 +117,16 @@ pub fn register_asset_loading_serializers(types: &TypesRegistryCache, registry: 
         types,
         "aphyn::DirectSerializableAsset<aphyn::StandardTexture>",
         DirectAssetSaveSerializer::<StandardTexture, _>::new(|_, a| a.meta().cloned().unwrap_or_default()),
+    );
+    registry.register(
+        types,
+        "aphyn::DirectSerializableAsset<aphyn::StandardTextureArray>",
+        DirectAssetSaveSerializer::<StandardTextureArray, _>::new(|_, a| a.meta().cloned().unwrap_or_default()),
+    );
+    registry.register(
+        types,
+        "aphyn::DirectSerializableAsset<aphyn::StandardCubemap>",
+        DirectAssetSaveSerializer::<StandardCubemap, _>::new(|_, a| a.meta().cloned().unwrap_or_default()),
     );
     registry.register(
         types,

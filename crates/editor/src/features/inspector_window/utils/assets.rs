@@ -11,6 +11,8 @@ pub fn clone_asset_for_inspection(res: ResourcesHolderRef, imm: ImmutableResourc
 
     let value = match get_asset_type(res, key)? {
         AssetType::Texture => AnyRef::new(stored::<StandardTexture>(res, key)?.meta()?, res.types().type_id_of()),
+        AssetType::TextureArray => AnyRef::new(stored::<StandardTextureArray>(res, key)?.meta()?, res.types().type_id_of()),
+        AssetType::Cubemap => AnyRef::new(stored::<StandardCubemap>(res, key)?.meta()?, res.types().type_id_of()),
         AssetType::Mesh => AnyRef::new(stored::<StandardMesh>(res, key)?.meta()?, res.types().type_id_of()),
         AssetType::Shader => AnyRef::new(stored::<Shader>(res, key)?.meta()?, res.types().type_id_of()),
         AssetType::ComputeShader => AnyRef::new(stored::<ComputeShader>(res, key)?.meta()?, res.types().type_id_of()),
@@ -101,6 +103,12 @@ fn reload_asset(mut res: ResourcesHolderMut, key: &str, asset_type: AssetType, c
     match asset_type {
         AssetType::Texture => reload_with!(StandardTextureAssetMetadata, StandardTexture, |render_api, meta| {
             TextureLoader { render_api }.load_from_deserialized(meta, assets_dir_path)
+        }),
+        AssetType::TextureArray => reload_with!(StandardTextureArrayAssetMetadata, StandardTextureArray, |render_api, meta| {
+            TextureArrayLoader { render_api }.load_from_deserialized(meta, assets_dir_path)
+        }),
+        AssetType::Cubemap => reload_with!(StandardCubemapAssetMetadata, StandardCubemap, |render_api, meta| {
+            CubemapLoader { render_api }.load_from_deserialized(meta, assets_dir_path)
         }),
         AssetType::Mesh => reload_with!(StandardMeshAssetMetadata, StandardMesh, |render_api, meta| {
             MeshLoader {

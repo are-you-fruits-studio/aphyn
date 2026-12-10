@@ -12,7 +12,8 @@
 //! # How to use
 //!
 //! [`add_render_features_module_to`] (called by `add_default_modules_to`) inserts the asset
-//! storages (`Material`, `MaterialTemplate`, `Shader`, `ComputeShader`, `StandardMesh`, `StandardTexture`), the
+//! storages (`Material`, `MaterialTemplate`, `Shader`, `ComputeShader`, `StandardMesh`, `StandardTexture`,
+//! `StandardTextureArray`, `StandardCubemap`), the
 //! settings resources, registers the engine features and a `Start` system in
 //! [`SYSTEM_GROUP_RENDER`] that inserts the built-in shaders and material templates.
 //!
@@ -544,9 +545,10 @@
 //! A draw binds group 0 to the globals (uniform at 0, lights at 1, shadow views at 2, shadow atlas at
 //! 3, its comparison sampler at 4, cluster grid at 5, cluster light indices at 6, scene normals at 7 except
 //! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11, [`SsrTexturesResource`] at 12 to 15, and at 16 [`DepthTextureResource`] when the pass's shader has `depth_write: false` (core then attaches it read-only), else the feature's lazily created 1x1 `Depth32Float` cleared to 0), the material's uniform buffers
-//! at their mapped `(group, binding)`, and every texture input resolved from
-//! `AssetStorageResource<StandardTexture>` on each draw, falling back to the input's
-//! `MaterialTextureFallback` texture of `RenderApiResource`. It draws into the view's target
+//! at their mapped `(group, binding)`, and every texture input resolved on each draw from the storage of
+//! the template input's kind (`AssetStorageResource<StandardTexture>`, `<StandardTextureArray>` or
+//! `<StandardCubemap>`), bound whole (`layer: None`). A missing asset, or data of another kind than the
+//! input, falls back to the input's `MaterialTextureFallback` texture, array or cubemap of `RenderApiResource`. It draws into the view's target
 //! (`Main`), [`TransparentTargetResource`] (`Transparent`, composited with alpha blending by
 //! `shader_transparent_final.wgsl`) or [`SceneNormalsTextureResource`] (`DepthNormals`), always with
 //! [`DepthTextureResource`]. A `Shadow` pass instead
@@ -659,7 +661,10 @@ pub use utils::*;
 
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{Schedule, WorldBehaviorBuilderMut, WorldDataBuilderMut};
-use aphyn_render::{ComputeShader, Material, MaterialTemplate, MeshBatchingResource, Shader, StandardMesh, StandardTexture};
+use aphyn_render::{
+    ComputeShader, Material, MaterialTemplate, MeshBatchingResource, Shader, StandardCubemap, StandardMesh, StandardTexture,
+    StandardTextureArray,
+};
 
 pub const SYSTEM_GROUP_RENDER: &str = "aphyn_render";
 
@@ -688,6 +693,8 @@ pub fn add_render_features_module_to(
     resources.insert(AssetStorageResource::<StandardMesh>::new());
     resources.insert(MeshBatchingResource::default());
     resources.insert(AssetStorageResource::<StandardTexture>::new());
+    resources.insert(AssetStorageResource::<StandardTextureArray>::new());
+    resources.insert(AssetStorageResource::<StandardCubemap>::new());
     resources.insert(GizmosResource::default());
     resources.insert(GizmosFrameResource::default());
     resources.insert(ScreenSpaceResource::default());

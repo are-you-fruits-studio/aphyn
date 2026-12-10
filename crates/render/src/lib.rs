@@ -94,6 +94,15 @@
 //! core texture from its level 0 (e.g. after drawing into it), with a compute downsampler for
 //! `Rgba16Float` and `Rgba8Unorm` and a raster fill for the other formats.
 //!
+//! [`StandardTextureArray`] and [`StandardCubemap`] are the layered forms: a 2D array of same-sized
+//! layers ([`create_texture_array`](RenderApiResource::create_texture_array), one data slice per layer)
+//! and a cube map of six square faces ([`create_cubemap`](RenderApiResource::create_cubemap), faces in
+//! the order +X, -X, +Y, -Y, +Z, -Z, which are its layers 0..6). Their metadata
+//! ([`StandardTextureArrayAssetMetadata`], [`StandardCubemapAssetMetadata`]) has the same `format` and
+//! `should_generate_mipmaps` fields plus a [`StandardTextureFilter`] (`Nearest` by default), which the
+//! asset loaders turn into the sampler's [`FilterMode`]. Mipmaps are generated per layer: each layer (or
+//! face) downsamples only itself, so cube faces get no seam filtering.
+//!
 //! #### Shaders
 //!
 //! A [`Shader`] is the asset form of a core `GpuShader`: the shader plus its optional
@@ -132,13 +141,17 @@
 //!
 //! A [`MaterialTemplate`] is an asset without code. Its `inputs` map an input name to a
 //! [`MaterialInput`]: the default [`MaterialDataValue`] and, for textures, the
-//! [`MaterialTextureFallback`] bound when the material's handle is empty or unresolved. Its `passes`
+//! [`MaterialTextureFallback`] bound when the material's handle is empty or unresolved. [`MaterialInput::texture`],
+//! [`MaterialInput::texture_array`] and [`MaterialInput::cubemap`] create a texture input of each kind with an empty handle. Its `passes`
 //! are [`MaterialTemplatePass`]es: a [`Shader`] handle, an absolute `u64` order (the render pass
 //! orders of `aphyn_render_features`), a [`MaterialPassTarget`] (`Main`, `Transparent`, `Shadow`: depth only, repeated per shadow map tile,
 //! or `DepthNormals`: the view's depth plus the scene normals texture), and the
 //! pass's mapping from inputs to the shader: a [`MaterialValueBinding`] puts an `F32` / `Vec4` / `Color` input
 //! into the named member of the uniform (or read-only storage) buffer at `(group, binding)`, a
-//! [`MaterialTextureBinding`] binds a texture input's texture and optionally its sampler. Group 0
+//! [`MaterialTextureBinding`] binds a texture input's texture and optionally its sampler. The binding must be
+//! declared with the input's view dimension and a float sample type: `texture_2d<f32>` for `Texture`,
+//! `texture_2d_array<f32>` for `TextureArray`, `texture_cube<f32>` for `Cubemap`; otherwise the pass is
+//! printed and disabled. Group 0
 //! belongs to the engine (camera, lights and shadows, see [`StandardGlobalBindings`]); material inputs use
 //! groups 1 and up. `skip_frustum_culling` (default `false`) draws the template's meshes without
 //! frustum culling, for geometry that is not in world space (the built-in UI templates set it).
@@ -168,7 +181,8 @@
 //! #### Materials
 //!
 //! A [`Material`] references its template and holds a [`MaterialData`]: a map from input name to
-//! [`MaterialDataValue`] (`F32`, `Vec4`, `Color`, or a texture [`AssetHandle`](aphyn_asset_storage::AssetHandle)),
+//! [`MaterialDataValue`] (`F32`, `Vec4`, `Color`, or an [`AssetHandle`](aphyn_asset_storage::AssetHandle) of a
+//! `Texture`, `TextureArray` or `Cubemap`),
 //! plus the material's GPU data. [`create_material`](RenderApiResource::create_material) reconciles the
 //! data with the template (one value per input, in the template's order: unknown entries are dropped,
 //! missing ones and ones of another kind get the default) and builds the GPU data: one uniform buffer
@@ -176,8 +190,8 @@
 //! mapping does not match its shader (unknown input or member, wrong type, a material binding left
 //! unmapped) is printed and disabled. `Vec4` and `Color` values are uploaded as is (a `vec4<f32>`), so colors are linear.
 //!
-//! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_color`, `get_texture` and their
-//! `*_mut` forms); they return `None` when the name is missing or holds another kind of value. Every
+//! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_color`, `get_texture`, `get_texture_array`,
+//! `get_cubemap` and their `*_mut` forms); they return `None` when the name is missing or holds another kind of value. Every
 //! `*_mut` accessor bumps the entry's [`snapshot`](MaterialDataEntry::snapshot), and
 //! [`upload_material_changes`](RenderApiResource::upload_material_changes) rewrites exactly the
 //! members whose snapshot changed since the last upload:
@@ -471,9 +485,10 @@
 //!
 //! [`RenderApiResource`] is the `#[repr(C)]` ECS resource that lives in the world. It is a plain
 //! struct of the core API (`aphyn_render_core::RenderApiNew`) plus the engine's own GPU data: the
-//! mip fill shader and its `Linear` sampler, the shared [`MeshArena`], and the three 2×2 fallback textures (white, black, and a
-//! linear flat normal; [`fallback_texture`](RenderApiResource::fallback_texture) maps a
-//! [`MaterialTextureFallback`] to them). It has no vtable of its own: its methods are
+//! mip fill shader and its `Linear` sampler, the shared [`MeshArena`], and the fallback textures: white, black, and a
+//! linear flat normal, each as a 2×2 texture, a 2×2 one-layer array and a 1×1-per-face cube map
+//! ([`fallback_texture`](RenderApiResource::fallback_texture), [`fallback_texture_array`](RenderApiResource::fallback_texture_array)
+//! and [`fallback_cubemap`](RenderApiResource::fallback_cubemap) map a [`MaterialTextureFallback`] to them). It has no vtable of its own: its methods are
 //! plain Rust that runs in whichever binary calls it, including a dynamically loaded game library,
 //! and reaches the GPU only through core, whose vtable keeps all backend work in the binary that created
 //! it. That is why everything this crate stores must be `#[repr(C)]` and FFI-safe: core handles
@@ -583,6 +598,11 @@
 //!   `N` levels take one dispatch.
 //! - Every other format draws a fullscreen triangle with `mip_fill_shader.wgsl` into each level `n` while
 //!   sampling level `n - 1` (instance `n - 1`), with the `Linear` mip fill sampler and no culling.
+//!
+//! Both paths run once per layer of an array or cube map, binding single-(mip, layer) 2D views
+//! (`layer: Some(l)`), so the shaders never see the array. `assets/texture.rs` holds the shared
+//! `LayeredTextureDesc` that `StandardTexture`, `StandardTextureArray` and `StandardCubemap` create
+//! their texture and sampler with (one data slice per layer, written at mip 0 of that layer).
 //!
 //! The world-to-clip and window-to-clip matrices live in [`StandardUniformGlobal`] (written by the
 //! globals feature of `aphyn_render_features` once per view), and a shader decides which one to use.

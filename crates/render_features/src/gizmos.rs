@@ -128,6 +128,7 @@ impl GizmosRenderFeature {
                         target: Some(GpuRenderPassTarget {
                             view: target,
                             mip_level: 0,
+                            layer: 0,
                             ops: GpuPassOps::Load,
                         }),
                         depth: None,

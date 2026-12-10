@@ -2,10 +2,12 @@ use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ffi::{FfiIndexMap, FfiOption, FfiString, FfiVec};
 use aphyn_math::{Color, Vec4};
 use aphyn_reflection::*;
-use aphyn_render_core::{GpuBindingTy, GpuBufferMemberTy, GpuShader, GpuTextureSampleKind, GpuUniformStorageBuffer, RenderApi};
+use aphyn_render_core::{
+    GpuBindingTy, GpuBufferMemberTy, GpuShader, GpuTextureSampleKind, GpuTextureViewDimension, GpuUniformStorageBuffer, RenderApi,
+};
 use aphyn_serialization::*;
 
-use crate::{MaterialTemplate, MaterialTemplatePass, Shader, StandardTexture};
+use crate::{MaterialTemplate, MaterialTemplatePass, Shader, StandardCubemap, StandardTexture, StandardTextureArray};
 
 // todo: more input types (integers, vec2/vec3, matrices)
 #[repr(C, u8)]
@@ -15,6 +17,8 @@ pub enum MaterialDataValue {
     Vec4(Vec4<f32>),
     Color(Color),
     Texture(AssetHandle<StandardTexture>),
+    TextureArray(AssetHandle<StandardTextureArray>),
+    Cubemap(AssetHandle<StandardCubemap>),
 }
 
 impl Default for MaterialDataValue {
@@ -28,11 +32,20 @@ impl MaterialDataValue {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
+    pub fn texture_view_dimension(&self) -> Option<GpuTextureViewDimension> {
+        match self {
+            Self::Texture(_) => Some(GpuTextureViewDimension::D2),
+            Self::TextureArray(_) => Some(GpuTextureViewDimension::D2Array),
+            Self::Cubemap(_) => Some(GpuTextureViewDimension::Cube),
+            Self::F32(_) | Self::Vec4(_) | Self::Color(_) => None,
+        }
+    }
+
     fn buffer_member_ty(&self) -> Option<GpuBufferMemberTy> {
         match self {
             Self::F32(_) => Some(GpuBufferMemberTy::Float),
             Self::Vec4(_) | Self::Color(_) => Some(GpuBufferMemberTy::Float4),
-            Self::Texture(_) => None,
+            Self::Texture(_) | Self::TextureArray(_) | Self::Cubemap(_) => None,
         }
     }
 
@@ -44,7 +57,7 @@ impl MaterialDataValue {
             }
             Self::Vec4(value) => value.into_array(),
             Self::Color(value) => value.into_array(),
-            Self::Texture(_) => return,
+            Self::Texture(_) | Self::TextureArray(_) | Self::Cubemap(_) => return,
         };
 
         for (i, component) in float4.into_iter().enumerate() {
@@ -56,7 +69,7 @@ impl MaterialDataValue {
         match self {
             Self::F32(_) => 4,
             Self::Vec4(_) | Self::Color(_) => 16,
-            Self::Texture(_) => 0,
+            Self::Texture(_) | Self::TextureArray(_) | Self::Cubemap(_) => 0,
         }
     }
 }
@@ -104,7 +117,9 @@ impl<
     S: SerializerCtxState<f32>
         + SerializerCtxState<Vec4<f32>>
         + SerializerCtxState<Color>
-        + SerializerCtxState<AssetHandle<StandardTexture>>,
+        + SerializerCtxState<AssetHandle<StandardTexture>>
+        + SerializerCtxState<AssetHandle<StandardTextureArray>>
+        + SerializerCtxState<AssetHandle<StandardCubemap>>,
 > Serializable<S> for MaterialDataEntry
 {
     fn serialize(&self, mut ctx: SerializerCtx<S>, path: &str) -> SerializedValue {
@@ -113,6 +128,8 @@ impl<
             MaterialDataValue::Vec4(value) => ctx.serialize(value, path),
             MaterialDataValue::Color(value) => ctx.serialize(value, path),
             MaterialDataValue::Texture(value) => ctx.serialize(value, path),
+            MaterialDataValue::TextureArray(value) => ctx.serialize(value, path),
+            MaterialDataValue::Cubemap(value) => ctx.serialize(value, path),
         }
     }
 
@@ -122,6 +139,8 @@ impl<
             MaterialDataValue::Vec4(value) => ctx.deserialize(value, path, serialized),
             MaterialDataValue::Color(value) => ctx.deserialize(value, path, serialized),
             MaterialDataValue::Texture(value) => ctx.deserialize(value, path, serialized),
+            MaterialDataValue::TextureArray(value) => ctx.deserialize(value, path, serialized),
+            MaterialDataValue::Cubemap(value) => ctx.deserialize(value, path, serialized),
         }
         self.snapshot = next_snapshot(self.snapshot);
     }
@@ -204,6 +223,13 @@ impl MaterialData {
     material_data_get_impl!(Vec4, Vec4<f32>, get_vec4, get_vec4_mut);
     material_data_get_impl!(Color, Color, get_color, get_color_mut);
     material_data_get_impl!(Texture, AssetHandle<StandardTexture>, get_texture, get_texture_mut);
+    material_data_get_impl!(
+        TextureArray,
+        AssetHandle<StandardTextureArray>,
+        get_texture_array,
+        get_texture_array_mut
+    );
+    material_data_get_impl!(Cubemap, AssetHandle<StandardCubemap>, get_cubemap, get_cubemap_mut);
 }
 
 impl<S: Copy + SerializerCtxState<MaterialDataEntry>> Serializable<S> for MaterialData {
@@ -474,12 +500,12 @@ fn build_pass(
             .input(texture.input.as_str())
             .ok_or_else(|| format!("unknown input '{}'", texture.input))?;
 
-        if !matches!(input.default, MaterialDataValue::Texture(_)) {
+        let Some(dimension) = input.default.texture_view_dimension() else {
             return Err(format!(
                 "input '{}' is mapped to a texture, but it is not a texture",
                 texture.input
             ));
-        }
+        };
 
         if texture.group == 0 {
             return Err(format!(
@@ -490,10 +516,21 @@ fn build_pass(
 
         let texture_entry = shader.bind_group_layout_entry(texture.group, texture.texture_binding);
 
-        if !texture_entry.is_some_and(|entry| entry.ty == GpuBindingTy::Texture(GpuTextureSampleKind::Float)) {
+        let expected_ty = GpuBindingTy::Texture {
+            sample_kind: GpuTextureSampleKind::Float,
+            dimension,
+        };
+
+        if !texture_entry.is_some_and(|entry| entry.ty == expected_ty) {
+            let wgsl_ty = match dimension {
+                GpuTextureViewDimension::D2 => "texture_2d<f32>",
+                GpuTextureViewDimension::D2Array => "texture_2d_array<f32>",
+                GpuTextureViewDimension::Cube => "texture_cube<f32>",
+            };
+
             return Err(format!(
-                "@group({}) @binding({}) is not a float texture",
-                texture.group, texture.texture_binding
+                "@group({}) @binding({}) is not a {wgsl_ty}, as input '{}' needs",
+                texture.group, texture.texture_binding, texture.input
             ));
         }
 
@@ -585,7 +622,7 @@ impl<S: Copy + SerializerCtxState<AssetHandle<MaterialTemplate>> + SerializerCtx
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MaterialInput;
+    use crate::{MaterialInput, MaterialTextureFallback};
 
     fn local(registry: &TransSerializerRegistry) -> aphyn_ecs::TypesRegistryCache {
         aphyn_ecs::TypesRegistryCache::new(registry.types().unwrap().clone())
@@ -760,6 +797,44 @@ mod tests {
         assert_eq!(data.get_f32("speed"), Some(&0.4));
         assert_eq!(data.entry("speed").unwrap().snapshot(), 2);
         assert_eq!(data.get_f32("glow"), Some(&0.5));
+    }
+
+    #[test]
+    fn reconcile_resets_texture_entries_of_another_kind() {
+        let mut template = MaterialTemplate::default();
+        template
+            .inputs
+            .insert("layers".into(), MaterialInput::texture_array(MaterialTextureFallback::Black));
+        template
+            .inputs
+            .insert("sky".into(), MaterialInput::cubemap(MaterialTextureFallback::White));
+
+        let mut data = MaterialData::new();
+        data.insert("layers", MaterialDataValue::Texture(AssetHandle::EMPTY));
+        data.insert("sky", MaterialDataValue::Cubemap(AssetHandle::EMPTY));
+
+        data.reconcile(&template);
+
+        assert_eq!(data.get_texture("layers"), None);
+        assert_eq!(data.get_texture_array("layers"), Some(&AssetHandle::EMPTY));
+        assert_eq!(data.get_cubemap("sky"), Some(&AssetHandle::EMPTY));
+    }
+
+    #[test]
+    fn texture_kinds_name_their_view_dimension() {
+        assert_eq!(
+            MaterialDataValue::Texture(AssetHandle::EMPTY).texture_view_dimension(),
+            Some(GpuTextureViewDimension::D2)
+        );
+        assert_eq!(
+            MaterialDataValue::TextureArray(AssetHandle::EMPTY).texture_view_dimension(),
+            Some(GpuTextureViewDimension::D2Array)
+        );
+        assert_eq!(
+            MaterialDataValue::Cubemap(AssetHandle::EMPTY).texture_view_dimension(),
+            Some(GpuTextureViewDimension::Cube)
+        );
+        assert_eq!(MaterialDataValue::F32(1.0).texture_view_dimension(), None);
     }
 
     #[test]

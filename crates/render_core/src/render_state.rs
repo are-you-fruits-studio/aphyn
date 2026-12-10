@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use aphyn_ffi::FfiArc;
 use aphyn_utils::index_version_collection::VersionCollection;
 
 use crate::{
     BindGroupBinding, BindGroupEntries, BindGroupEntry, BindGroupLayoutEntries, BindGroupLayoutKeyEntry, GpuBindGroupLayouts,
-    GpuShaderDesc, GpuTextureFormat, PipelineKey, ResourceKey, VertexAttributeEntry,
+    GpuShaderDesc, GpuTextureDimension, GpuTextureFormat, GpuTextureViewDimension, PipelineKey, ResourceKey, VertexAttributeEntry,
 };
 
 #[derive(Default)]
@@ -275,19 +275,30 @@ impl RenderApiCache {
 pub(crate) struct TextureResource {
     label: Option<String>,
     texture: wgpu::Texture,
-    texture_view: wgpu::TextureView,
-    mip_views: Vec<wgpu::TextureView>,
+    dimension: GpuTextureDimension,
+    view: wgpu::TextureView,
+    mip_views: Arc<[wgpu::TextureView]>,
+    // single-layer D2 views of layered textures, empty for D2 textures; `layer_mip_views` is indexed `mip * layers + layer`
+    layer_views: Arc<[wgpu::TextureView]>,
+    layer_mip_views: Arc<[wgpu::TextureView]>,
     format: GpuTextureFormat,
     size: [usize; 2],
     mip_level_count: usize,
+}
+
+pub(crate) struct TextureResourceViews {
+    pub view: wgpu::TextureView,
+    pub mip_views: Vec<wgpu::TextureView>,
+    pub layer_views: Vec<wgpu::TextureView>,
+    pub layer_mip_views: Vec<wgpu::TextureView>,
 }
 
 impl TextureResource {
     pub fn new(
         label: Option<String>,
         texture: wgpu::Texture,
-        texture_view: wgpu::TextureView,
-        mip_views: Vec<wgpu::TextureView>,
+        dimension: GpuTextureDimension,
+        views: TextureResourceViews,
         format: GpuTextureFormat,
         size: [usize; 2],
         mip_level_count: usize,
@@ -295,19 +306,45 @@ impl TextureResource {
         Self {
             label,
             texture,
-            texture_view,
-            mip_views,
+            dimension,
+            view: views.view,
+            mip_views: views.mip_views.into(),
+            layer_views: views.layer_views.into(),
+            layer_mip_views: views.layer_mip_views.into(),
             format,
             size,
             mip_level_count,
         }
     }
 
-    pub fn view(&self, mip_level: Option<usize>) -> Option<&wgpu::TextureView> {
-        match mip_level {
-            None => Some(&self.texture_view),
-            Some(mip_level) => self.mip_views.get(mip_level),
+    pub fn view(&self, mip_level: Option<usize>, layer: Option<usize>) -> Option<&wgpu::TextureView> {
+        let layer = match (self.dimension, layer) {
+            (GpuTextureDimension::D2, Some(0)) | (_, None) => None,
+            (GpuTextureDimension::D2, Some(_)) => return None,
+            (_, Some(layer)) if layer < self.dimension.layer_count() => Some(layer),
+            _ => return None,
+        };
+
+        match (mip_level, layer) {
+            (None, None) => Some(&self.view),
+            (Some(mip_level), None) => self.mip_views.get(mip_level),
+            (None, Some(layer)) => self.layer_views.get(layer),
+            (Some(mip_level), Some(layer)) if mip_level < self.mip_level_count => {
+                self.layer_mip_views.get(mip_level * self.dimension.layer_count() + layer)
+            }
+            _ => None,
         }
+    }
+
+    pub fn view_dimension(&self, layer: Option<usize>) -> GpuTextureViewDimension {
+        match layer {
+            Some(_) => GpuTextureViewDimension::D2,
+            None => self.dimension.view_dimension(),
+        }
+    }
+
+    pub fn attachment_view(&self, mip_level: usize, layer: usize) -> Option<&wgpu::TextureView> {
+        self.view(Some(mip_level), Some(layer))
     }
 
     pub fn label(&self) -> Option<&str> {
@@ -316,11 +353,8 @@ impl TextureResource {
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
     }
-    pub fn texture_view(&self) -> &wgpu::TextureView {
-        &self.texture_view
-    }
-    pub fn mip_views(&self) -> &Vec<wgpu::TextureView> {
-        &self.mip_views
+    pub fn dimension(&self) -> GpuTextureDimension {
+        self.dimension
     }
     pub fn format(&self) -> GpuTextureFormat {
         self.format
@@ -456,13 +490,21 @@ pub(crate) fn bind_group_name(resources: &RenderApiResources, entries: &[BindGro
         .iter()
         .map(|&(i, _, binding)| {
             let resource = match binding {
-                BindGroupBinding::Texture(id, mip_level) => {
-                    let label = quoted_label(resources.textures.get(id).and_then(TextureResource::label), "texture");
+                BindGroupBinding::Texture {
+                    texture,
+                    mip_level,
+                    layer,
+                } => {
+                    let mut label = quoted_label(resources.textures.get(texture).and_then(TextureResource::label), "texture");
 
-                    match mip_level {
-                        Some(mip_level) => format!("{label} mip {mip_level}"),
-                        None => label,
+                    if let Some(mip_level) = mip_level {
+                        label += &format!(" mip {mip_level}");
                     }
+                    if let Some(layer) = layer {
+                        label += &format!(" layer {layer}");
+                    }
+
+                    label
                 }
                 BindGroupBinding::Sampler(id) => {
                     quoted_label(resources.samplers.get(id).and_then(SamplerResource::label), "sampler")

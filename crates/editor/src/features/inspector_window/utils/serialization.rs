@@ -48,6 +48,10 @@ pub fn load_asset_to_world_res(
 
             match asset_type {
                 AssetType::Texture => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<StandardTexture>>("", value),
+                AssetType::TextureArray => {
+                    _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<StandardTextureArray>>("", value)
+                }
+                AssetType::Cubemap => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<StandardCubemap>>("", value),
                 AssetType::Material => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<Material>>("", value),
                 AssetType::Mesh => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<StandardMesh>>("", value),
                 AssetType::Font => _ = serializer_ctx.deserialize_default::<DirectDeserializedAsset<Font>>("", value),

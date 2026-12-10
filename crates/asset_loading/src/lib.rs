@@ -1,6 +1,6 @@
 //! # aphyn_asset_loading
 //!
-//! Loads engine assets — textures, materials, meshes, audio clips, fonts, prefabs, multi-prefabs, and scenes — from
+//! Loads engine assets — textures, texture arrays, cube maps, materials, meshes, audio clips, fonts, prefabs, multi-prefabs, and scenes — from
 //! asset files on disk into the world's asset storages, registered under a key so the rest of
 //! the engine can reference them by name, instantiates or records prefabs and multi-prefabs, and spawns the
 //! bootstrap scene.
@@ -9,12 +9,12 @@
 //!
 //! Every asset is identified by a **key**: the `/`-separated path, relative to the `assets/`
 //! directory, of a small JSON *asset file* with the `.asset` extension. The file declares an
-//! `asset_type` (`"texture"`, `"material"`, `"material_template"`, `"shader"`, `"compute_shader"`,
+//! `asset_type` (`"texture"`, `"texture_array"`, `"cubemap"`, `"material"`, `"material_template"`, `"shader"`, `"compute_shader"`,
 //! `"mesh"`, `"audio_clip"`, `"animation_clip"`, `"prefab"`, `"multi_prefab"`, `"scene"`, `"font"`, or `"struct"`) and the asset's settings, and usually points
 //! at a raw payload (image, `.wgsl`, `.obj`/`.glb`, `.wav`, `.ttf`/`.otf`) by a further `assets/`-relative path; an empty
 //! payload path loads a placeholder asset (except for shaders). The module is part of the engine's
-//! default modules (`add_default_modules_to`), which also registers the texture, material, template,
-//! shader, mesh, and audio-clip storages it fills.
+//! default modules (`add_default_modules_to`), which also registers the texture, texture-array, cube-map, material,
+//! template, shader, mesh, and audio-clip storages it fills.
 //!
 //! A shader's `.wgsl` file is a payload, not an asset: only its `.asset` file is loaded. The WGSL
 //! may use `#include` and `#ifdef`-style directives (see `WgslComposer` in `aphyn_render`); an
@@ -57,7 +57,7 @@
 //! #### Writing an asset file
 //!
 //! The fields besides `asset_type` are the serialized form of the matching asset type
-//! (`StandardTextureAssetMetadata`, `ShaderAssetMetadata`, `ComputeShaderAssetMetadata`, `MaterialTemplate`,
+//! (`StandardTextureAssetMetadata`, `StandardTextureArrayAssetMetadata`, `StandardCubemapAssetMetadata`, `ShaderAssetMetadata`, `ComputeShaderAssetMetadata`, `MaterialTemplate`,
 //! `Material`, `StandardMeshAssetMetadata`, `AudioClipAssetMetadata`); fields left out keep their defaults.
 //! An asset handle inside an asset file is written as the referenced asset's key and is loaded
 //! along with it. A shader file names its `.wgsl` payload and the `GpuShaderDesc` pipeline state, a
@@ -65,7 +65,7 @@
 //! material template lists its inputs (default value and texture fallback) and passes (shader key,
 //! order, target, and the input-to-binding mappings). A material file is a `Material` as is: a
 //! `template` key and a `data` map from input name to a tagged value (`F32`, `Vec4`, `Color` in linear space,
-//! or a `Texture` key):
+//! or a `Texture`, `TextureArray` or `Cubemap` key):
 //!
 //! ```text
 //! // assets/shaders/water.asset
@@ -102,6 +102,27 @@
 //!         "color": { "$enum_variant": "Color", "0": { "r": 0.0, "g": 0.2, "b": 0.6, "a": 1.0 } },
 //!         "foam": { "$enum_variant": "Texture", "0": "textures/foam.asset" }
 //!     }
+//! }
+//! ```
+//!
+//! A texture array lists one image per layer, a cube map names its six faces; both take a `filter`
+//! (`Nearest` by default):
+//!
+//! ```text
+//! // assets/textures/terrain_layers.asset
+//! {
+//!     "asset_type": "texture_array",
+//!     "raw_textures": ["textures/grass.png", "textures/rock.png", "textures/snow.png"],
+//!     "filter": { "$enum_variant": "Linear" },
+//!     "should_generate_mipmaps": true
+//! }
+//!
+//! // assets/textures/sky.asset
+//! {
+//!     "asset_type": "cubemap",
+//!     "positive_x": "sky/px.png", "negative_x": "sky/nx.png",
+//!     "positive_y": "sky/py.png", "negative_y": "sky/ny.png",
+//!     "positive_z": "sky/pz.png", "negative_z": "sky/nz.png"
 //! }
 //! ```
 //!
@@ -328,6 +349,17 @@
 //! - **Texture** — [`TextureLoader`] decodes `raw_texture` with the `image` crate into RGBA8
 //!   and creates it through `RenderApiResource::create_texture` with `FilterMode::Nearest`,
 //!   passing the metadata along.
+//! - **Texture array** — [`TextureArrayLoader`] decodes every path of `raw_textures` (one layer each,
+//!   in list order) and creates the array through `RenderApiResource::create_texture_array` with the
+//!   metadata's `filter`. All layers must have the size of layer 0.
+//! - **Cube map** — [`CubemapLoader`] decodes the six face paths (`positive_x`, `negative_x`,
+//!   `positive_y`, `negative_y`, `positive_z`, `negative_z`, which become layers 0..6 in that order) and
+//!   creates it through `RenderApiResource::create_cubemap` with the metadata's `filter`. Faces must be
+//!   square and of one size.
+//!
+//!   Both print an error naming the image and return `None` when a file can't be read or decoded,
+//!   when sizes don't match, or when only some layers or faces have a path. An empty list, or six
+//!   empty faces, loads a 1x1 white placeholder.
 //! - **Material template** — deserialized as is; its shader handles are loaded transitively.
 //! - **Material** — [`deserialize_material`] reads the template handle first (loading the template
 //!   transitively), seeds the data with one entry per template input in the input's kind
@@ -412,7 +444,7 @@
 //! deserializes every component through a context whose [`EntityIdCtx`] maps stored ids to the
 //! new entities (`0` is the empty entity) and whose `AssetHandleCtx::Registered` entry per asset
 //! type resolves an asset key to the handle already registered under it in the world's
-//! `AssetStorageResource` (textures, materials, meshes, audio clips, shaders, compute shaders, fonts,
+//! `AssetStorageResource` (textures, texture arrays, cube maps, materials, meshes, audio clips, shaders, compute shaders, fonts,
 //! prefabs, multi-prefabs). It loads nothing: a key that isn't registered, or a missing storage (no entry), reports an error and leaves
 //! the handle empty. [`instantiate_prefab`] returns the
 //! entity of the first id (the root); [`instantiate_multi_prefab`] returns nothing.
@@ -462,7 +494,9 @@ use aphyn_animation::AnimationClip;
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_audio::AudioClip;
 use aphyn_prefab::{MultiPrefab, Prefab, Scene};
-use aphyn_render::{ComputeShader, Material, MaterialTemplate, Shader, StandardMesh, StandardTexture};
+use aphyn_render::{
+    ComputeShader, Material, MaterialTemplate, Shader, StandardCubemap, StandardMesh, StandardTexture, StandardTextureArray,
+};
 use aphyn_serialization::{SerializedPrimitive, SerializedValue, SerializerCtx};
 pub use audio_clip::*;
 pub use font::*;
@@ -535,6 +569,8 @@ pub fn load_all_assets_system(res: ResourcesHolderMut, imm: ImmutableResourcesHo
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AssetType {
     Texture,
+    TextureArray,
+    Cubemap,
     Material,
     Mesh,
     Font,
@@ -553,6 +589,8 @@ impl AssetType {
     pub const fn serialized_str(&self) -> &'static str {
         match self {
             AssetType::Texture => "texture",
+            AssetType::TextureArray => "texture_array",
+            AssetType::Cubemap => "cubemap",
             AssetType::Material => "material",
             AssetType::Mesh => "mesh",
             AssetType::Font => "font",
@@ -571,6 +609,8 @@ impl AssetType {
     pub fn from_serialized_str(serialized_str: &str) -> Option<Self> {
         match serialized_str {
             "texture" => Some(AssetType::Texture),
+            "texture_array" => Some(AssetType::TextureArray),
+            "cubemap" => Some(AssetType::Cubemap),
             "material" => Some(AssetType::Material),
             "mesh" => Some(AssetType::Mesh),
             "font" => Some(AssetType::Font),
@@ -704,6 +744,12 @@ pub fn load_all_assets(mut res: ResourcesHolderMut, imm: ImmutableResourcesHolde
                     AssetType::Texture => {
                         _ = serializer_ctx.deserialize_default::<AssetHandle<StandardTexture>>("", &serialized_value)
                     }
+                    AssetType::TextureArray => {
+                        _ = serializer_ctx.deserialize_default::<AssetHandle<StandardTextureArray>>("", &serialized_value)
+                    }
+                    AssetType::Cubemap => {
+                        _ = serializer_ctx.deserialize_default::<AssetHandle<StandardCubemap>>("", &serialized_value)
+                    }
                     AssetType::Material => _ = serializer_ctx.deserialize_default::<AssetHandle<Material>>("", &serialized_value),
                     AssetType::Mesh => _ = serializer_ctx.deserialize_default::<AssetHandle<StandardMesh>>("", &serialized_value),
                     AssetType::AudioClip => _ = serializer_ctx.deserialize_default::<AssetHandle<AudioClip>>("", &serialized_value),
@@ -797,3 +843,36 @@ const _AUDIO_CLIP_FILE_EXAMPLE: &str = r##"
     "raw_audio": "path/to/audio.asset"
 }
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::AssetType;
+
+    #[test]
+    fn asset_types_round_trip_through_their_serialized_strings() {
+        let all = [
+            AssetType::Texture,
+            AssetType::TextureArray,
+            AssetType::Cubemap,
+            AssetType::Material,
+            AssetType::Mesh,
+            AssetType::Font,
+            AssetType::AudioClip,
+            AssetType::Prefab,
+            AssetType::MultiPrefab,
+            AssetType::Scene,
+            AssetType::Shader,
+            AssetType::ComputeShader,
+            AssetType::MaterialTemplate,
+            AssetType::AnimationClip,
+            AssetType::Struct,
+        ];
+
+        for ty in all {
+            assert_eq!(AssetType::from_serialized_str(ty.serialized_str()), Some(ty));
+        }
+        assert_eq!(AssetType::from_serialized_str("texture_array"), Some(AssetType::TextureArray));
+        assert_eq!(AssetType::from_serialized_str("cubemap"), Some(AssetType::Cubemap));
+        assert_eq!(AssetType::from_serialized_str("cube_map"), None);
+    }
+}

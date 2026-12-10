@@ -10,10 +10,10 @@ use winit::window::Window;
 use crate::{
     ComputeShader, ComputeShaderAssetMetadata, FilterMode, GpuVertexBufferLayout, Material, MaterialData, MaterialGpuData,
     MaterialTemplate, MaterialTextureFallback, MeshArena, MeshBatchingMode, MipGenerator, Shader, ShaderAssetMetadata,
-    StandardGenericLight, StandardGlobalBindings, StandardInstanceBuffer, StandardMesh, StandardMeshAssetMetadata,
-    StandardShadowView, StandardSsrUniform, StandardTexture, StandardTextureAssetMetadata, StandardTextureFormat,
-    StandardUniformGlobal, StandardVertex, TypedStorageBuffer, TypedUniformBuffer, TypedUniformBufferLayout, TypedVertexBuffer,
-    TypedVertexWriter,
+    StandardCubemap, StandardCubemapAssetMetadata, StandardGenericLight, StandardGlobalBindings, StandardInstanceBuffer,
+    StandardMesh, StandardMeshAssetMetadata, StandardShadowView, StandardSsrUniform, StandardTexture, StandardTextureArray,
+    StandardTextureArrayAssetMetadata, StandardTextureAssetMetadata, StandardTextureFormat, StandardUniformGlobal, StandardVertex,
+    TypedStorageBuffer, TypedUniformBuffer, TypedUniformBufferLayout, TypedVertexBuffer, TypedVertexWriter,
 };
 
 #[derive(Resource)]
@@ -21,9 +21,9 @@ use crate::{
 pub struct RenderApiResource {
     core: RenderApi,
     mip_generator: MipGenerator,
-    texture_white: StandardTexture,
-    texture_black: StandardTexture,
-    texture_normal_default: StandardTexture,
+    fallback_textures: FallbackTextures<StandardTexture>,
+    fallback_texture_arrays: FallbackTextures<StandardTextureArray>,
+    fallback_cubemaps: FallbackTextures<StandardCubemap>,
     mesh_arena: FfiArc<FfiSpinLock<MeshArena>>,
 }
 
@@ -36,7 +36,7 @@ impl RenderApiResource {
 
         let mip_generator = MipGenerator::new(&core);
 
-        let fallback_texture = |pixel: [u8; 4], format: StandardTextureFormat| {
+        let fallback_textures = FallbackTextures::new(|pixel, format| {
             StandardTexture::new(
                 &core,
                 &mip_generator,
@@ -48,11 +48,33 @@ impl RenderApiResource {
                     ..Default::default()
                 },
             )
-        };
-
-        let texture_white = fallback_texture([255; 4], StandardTextureFormat::default());
-        let texture_black = fallback_texture([0, 0, 0, 255], StandardTextureFormat::default());
-        let texture_normal_default = fallback_texture([128, 128, 255, 255], StandardTextureFormat::Rgba8Unorm);
+        });
+        let fallback_texture_arrays = FallbackTextures::new(|pixel, format| {
+            StandardTextureArray::new(
+                &core,
+                &mip_generator,
+                FilterMode::Linear,
+                [2, 2],
+                &[&pixel.repeat(4)],
+                StandardTextureArrayAssetMetadata {
+                    format,
+                    ..Default::default()
+                },
+            )
+        });
+        let fallback_cubemaps = FallbackTextures::new(|pixel, format| {
+            StandardCubemap::new(
+                &core,
+                &mip_generator,
+                FilterMode::Linear,
+                1,
+                [&pixel; 6],
+                StandardCubemapAssetMetadata {
+                    format,
+                    ..Default::default()
+                },
+            )
+        });
 
         let mesh_arena = FfiArc::new(FfiSpinLock::new(MeshArena::new(&core)));
 
@@ -60,9 +82,9 @@ impl RenderApiResource {
             core,
             mesh_arena,
             mip_generator,
-            texture_white,
-            texture_black,
-            texture_normal_default,
+            fallback_textures,
+            fallback_texture_arrays,
+            fallback_cubemaps,
         }
     }
 
@@ -71,23 +93,27 @@ impl RenderApiResource {
     }
 
     pub fn texture_white(&self) -> &StandardTexture {
-        &self.texture_white
+        &self.fallback_textures.white
     }
 
     pub fn texture_black(&self) -> &StandardTexture {
-        &self.texture_black
+        &self.fallback_textures.black
     }
 
     pub fn texture_normal_default(&self) -> &StandardTexture {
-        &self.texture_normal_default
+        &self.fallback_textures.flat_normal
     }
 
     pub fn fallback_texture(&self, fallback: MaterialTextureFallback) -> &StandardTexture {
-        match fallback {
-            MaterialTextureFallback::White => &self.texture_white,
-            MaterialTextureFallback::Black => &self.texture_black,
-            MaterialTextureFallback::FlatNormal => &self.texture_normal_default,
-        }
+        self.fallback_textures.get(fallback)
+    }
+
+    pub fn fallback_texture_array(&self, fallback: MaterialTextureFallback) -> &StandardTextureArray {
+        self.fallback_texture_arrays.get(fallback)
+    }
+
+    pub fn fallback_cubemap(&self, fallback: MaterialTextureFallback) -> &StandardCubemap {
+        self.fallback_cubemaps.get(fallback)
     }
 
     pub fn resize(&self, new_size: [u32; 2]) {
@@ -106,6 +132,26 @@ impl RenderApiResource {
         meta: StandardTextureAssetMetadata,
     ) -> StandardTexture {
         StandardTexture::new(&self.core, &self.mip_generator, filter_mode, dimensions, data, meta)
+    }
+
+    pub fn create_texture_array(
+        &self,
+        filter_mode: FilterMode,
+        dimensions: [u32; 2],
+        layers: &[&[u8]],
+        meta: StandardTextureArrayAssetMetadata,
+    ) -> StandardTextureArray {
+        StandardTextureArray::new(&self.core, &self.mip_generator, filter_mode, dimensions, layers, meta)
+    }
+
+    pub fn create_cubemap(
+        &self,
+        filter_mode: FilterMode,
+        size: u32,
+        faces: [&[u8]; 6],
+        meta: StandardCubemapAssetMetadata,
+    ) -> StandardCubemap {
+        StandardCubemap::new(&self.core, &self.mip_generator, filter_mode, size, faces, meta)
     }
 
     pub fn generate_mipmaps(&self, texture: &GpuTexture) {
@@ -268,10 +314,36 @@ impl RenderApiResource {
         Self {
             core: self.core.clone(),
             mip_generator: self.mip_generator.clone(),
-            texture_white: self.texture_white.clone(),
-            texture_black: self.texture_black.clone(),
-            texture_normal_default: self.texture_normal_default.clone(),
+            fallback_textures: self.fallback_textures.clone(),
+            fallback_texture_arrays: self.fallback_texture_arrays.clone(),
+            fallback_cubemaps: self.fallback_cubemaps.clone(),
             mesh_arena: self.mesh_arena.clone(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone)]
+struct FallbackTextures<T> {
+    white: T,
+    black: T,
+    flat_normal: T,
+}
+
+impl<T> FallbackTextures<T> {
+    fn new(create: impl Fn([u8; 4], StandardTextureFormat) -> T) -> Self {
+        Self {
+            white: create([255; 4], StandardTextureFormat::default()),
+            black: create([0, 0, 0, 255], StandardTextureFormat::default()),
+            flat_normal: create([128, 128, 255, 255], StandardTextureFormat::Rgba8Unorm),
+        }
+    }
+
+    fn get(&self, fallback: MaterialTextureFallback) -> &T {
+        match fallback {
+            MaterialTextureFallback::White => &self.white,
+            MaterialTextureFallback::Black => &self.black,
+            MaterialTextureFallback::FlatNormal => &self.flat_normal,
         }
     }
 }
