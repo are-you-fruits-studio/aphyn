@@ -22,6 +22,13 @@ impl Aabb {
         }))
     }
 
+    pub fn union(&self, other: &Self) -> Self {
+        Self {
+            min: self.min.zip_copied(other.min, f32::min),
+            max: self.max.zip_copied(other.max, f32::max),
+        }
+    }
+
     pub fn center(&self) -> Vec3<f32> {
         (self.min + self.max) * 0.5
     }

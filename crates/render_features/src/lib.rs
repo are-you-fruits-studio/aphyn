@@ -32,9 +32,10 @@
 //! its `MeshComponent`s join those batches too: with `aphyn_render::MeshBatchingMode::Cpu` (the default
 //! of `MeshBatchingResource`) transformed on the CPU from the mesh's RAM copy, with `Gpu` copied and
 //! transformed on the GPU from the shared mesh arena of `aphyn_render`; a mesh over that cap (or one that
-//! is not loaded) is drawn instanced instead. A material without `BatchedMeshComponent`s whose batched
-//! meshes are all the same mesh (a single one included) skips the batch and draws that mesh with one
-//! instanced call. Changing `MeshBatchingResource::mode` converts every loaded
+//! is not loaded) is drawn instanced instead. A mesh whose triangles times its entities of the material
+//! reach [`MIN_INSTANCED_TRIANGLES`] stays out of the batch and is drawn with one instanced call too. A
+//! material without `BatchedMeshComponent`s whose remaining batched meshes are all the same mesh (a
+//! single one included) skips the batch and draws that mesh with one instanced call. Changing `MeshBatchingResource::mode` converts every loaded
 //! mesh to the new mode on the next frame. Each frame also defragments at most
 //! [`MAX_DEFRAG_VERTICES_PER_FRAME`] vertices of the mesh arena (at least one mesh). Nothing is drawn without a camera: the app
 //! renders through the first [`CameraComponent`]. Lit materials are shaded by every
@@ -47,6 +48,46 @@
 //! map is the single color of [`AmbientLightResource`] (linear, zero by default), so surfaces no light
 //! reaches are not pitch black. A view can override that color with
 //! `CurrentRenderingResource::ambient_light` (the editor's scene view does).
+//!
+//! #### Skinned meshes
+//!
+//! A mesh with a skin (`aphyn_render::StandardMeshSkin`, e.g. loaded from a `.glb` mesh asset with a
+//! `sub_mesh`) follows a skeleton of ordinary entities when its entity also has a
+//! [`SkinnedMeshComponent`]: `joints` lists one entity per joint of the skin, in the order of the
+//! skin's `joint_names`. Each frame every vertex is moved to `Σ weight · joint.GlobalTransform ·
+//! inverse_bind`, so whatever moves the joints' `LocalTransform`s (scripts, `aphyn_animation`, the
+//! editor) moves the mesh in every pass, shadows and depth-normals included. The skinned vertices are in
+//! world space: the mesh entity's own `GlobalTransform` does not move them, except for a joint that is
+//! empty, dead or past the end of `joints`, whose vertices stay in bind pose at the entity's transform.
+//! Without a [`SkinnedMeshComponent`], or with a mesh without a skin, the mesh draws undeformed. A skinned
+//! mesh is culled by the bounds of each joint's influenced vertices moved by that joint's matrix.
+//!
+//! Instead of listing the joints, add a [`SkinnedMeshJointResolverComponent`] whose `skeleton_root`
+//! holds the joints. Once the entity's mesh is loaded, [`resolve_skinned_mesh_joints`] (an `Update`
+//! system in [`SYSTEM_GROUP_RENDER`]) searches `NameComponent`s depth-first from that root (root
+//! included, first match wins), writes the result into the entity's [`SkinnedMeshComponent`] (adding it
+//! when missing; unmatched names are printed and left empty) and removes the resolver. It runs in the
+//! editor too, so a saved scene stores the resolved `joints`, which prefabs and scenes remap like any
+//! entity reference.
+//!
+//! ```ignore
+//! use aphyn::*;
+//!
+//! // `mesh` is the handle of a skinned mesh asset whose joints are named "hip" and "knee"
+//! let hip = ec.create_entity();
+//! ec.add_component(hip, NameComponent("hip".into())).ok().unwrap();
+//! ec.add_component(hip, LocalTransform::IDENTITY).ok().unwrap();
+//! let knee = ec.create_entity();
+//! ec.add_component(knee, NameComponent("knee".into())).ok().unwrap();
+//! ec.add_component(knee, LocalTransform::IDENTITY).ok().unwrap();
+//! set_parent(ec.as_mut(), knee, hip);
+//!
+//! let body = ec.create_entity();
+//! ec.add_component(body, MeshComponent { mesh }).ok().unwrap();
+//! ec.add_component(body, MaterialComponent { material }).ok().unwrap();
+//! ec.add_component(body, SkinnedMeshJointResolverComponent { skeleton_root: hip }).ok().unwrap();
+//! // or, without the resolver: SkinnedMeshComponent { joints: vec![hip, knee].into() }
+//! ```
 //!
 //! #### Skybox
 //!
@@ -509,15 +550,29 @@
 //!    `world_to_clip` (the globals feature is registered first, so the views are already laid out).
 //!    Shadow bits are only set when the template has a `Shadow` pass. Items with nothing to test
 //!    (batched, `skip_frustum_culling`, mesh or template not loaded) are visible everywhere; items
-//!    visible nowhere are dropped,
+//!    visible nowhere are dropped. After the sort, `keep_heavy_runs_instanced` turns every batched
+//!    `(material, mesh)` run whose `indices_count / 3` times its item count reaches
+//!    `MIN_INSTANCED_TRIANGLES` into `ItemMesh::Instanced` items (counted over all gathered items, so one
+//!    decision serves the camera and the shadow views) and re-sorts that material's items,
+//!    An entity whose `MeshComponent` mesh has a skin and that has a [`SkinnedMeshComponent`] becomes a
+//!    skinned item instead: `skinning_matrices` appends its joint matrices to `skin_matrices` and returns
+//!    the union of the skin's `joint_bounds` moved by them (the culling bounds); a visible one gets a
+//!    `SkinnedItem` (entity, mesh, matrix range) in `skins` and an `ItemMesh::Skinned` item with an
+//!    identity `local_to_world`. Skinned items are kind 0 but never batched, and their skin index is part
+//!    of the sort key, so each one becomes its own instanced run,
 //! 2. calls `RenderApiResource::upload_material_changes` once per material (snapshot-driven), then
-//!    `RenderApiResource::defragment_meshes`, which may move meshes inside the arena,
+//!    `RenderApiResource::defragment_meshes`, which may move meshes inside the arena, then `skin_meshes`:
+//!    every visible skinned item's entity gets (or reuses, when `SkinnedVertices::fits`) an
+//!    `aphyn_render::SkinnedVertices` in `skinned_vertices` and `RenderApiResource::skin_mesh` dispatches
+//!    the skinning into it. Entries of entities not gathered this frame (`skinned_entities` holds culled
+//!    ones too, so those keep their buffers) are dropped. The dispatch runs once per `render_view`, so a
+//!    world rendered by several views is skinned several times per frame,
 //! 3. resolves every arena mesh's `MeshSlot` (after the defragmentation, so the ranges are final for
 //!    the frame), then lays out the frame's geometry and uploads it afterwards with few native writes
 //!    (the layout records `InstanceWrite`/`CpuBatchWrite` descriptors; all instances go in one write, CPU
 //!    batch sources in one vertex and one index write per run of ranges that follow each other).
 //!    `split_material_chunks` splits each material's items into instanced and batched ones; when the
-//!    batched items are all one mesh (no `BatchedMeshComponent`, a single item counts), they need no
+//!    batched items left are all one mesh (no `BatchedMeshComponent`, a single item counts), they need no
 //!    batch and join the instanced ones, which then end with a run of that mesh (its `MeshSlot` or own
 //!    buffers drawn like any instanced mesh). The instance and batch buffers are sized from that split.
 //!    Laid out are per `(material, mesh)` run of the instanced items the camera-visible instance matrices,
@@ -558,7 +613,10 @@
 //! other group 0 binding, so the atlas is never sampled by the pass that renders into it. Instanced draws
 //! use the mesh's own buffers, or for an arena mesh the shared vertex and index buffers of its page (both
 //! pages' buffers are cloned once per pass closure, since a loader may grow them) with the mesh's index
-//! range and its first vertex as `base_vertex`. Vertex batches (one indexed
+//! range and its first vertex as `base_vertex`. A skinned run (`DrawGeometry::Instanced::skin` other
+//! than `NO_SKIN`) swaps the vertex buffer for its entity's `SkinnedVertices` with `base_vertex` 0 and
+//! keeps the mesh's index buffer and range; it is skipped when the entry is missing or no longer fits the
+//! mesh. Vertex batches (one indexed
 //! draw per batch of the view's range) pass a one-element identity instance buffer. The batched pointers are only dereferenced inside
 //! `add_passes`, while no entity can change; the item vec is cleared before returning.
 //!
@@ -636,6 +694,7 @@ mod post_processing;
 mod registry;
 mod resources;
 mod shadows;
+mod skinning;
 mod skybox;
 mod ssao;
 mod ssr;
@@ -654,6 +713,7 @@ pub use post_processing::*;
 pub use registry::*;
 pub use resources::*;
 pub use shadows::ShadowAtlasResource;
+pub use skinning::resolve_skinned_mesh_joints;
 pub use skybox::SkyboxRenderFeature;
 pub use ssao::SsaoRenderFeature;
 pub use ssr::SsrRenderFeature;
@@ -716,6 +776,10 @@ pub fn add_render_features_module_to(
         .get_mut(Schedule::Update)
         .group(SYSTEM_GROUP_RENDER)
         .insert_child_system(prepare_gizmos);
+    behavior
+        .get_mut(Schedule::Update)
+        .group(SYSTEM_GROUP_RENDER)
+        .insert_child_system(resolve_skinned_mesh_joints);
 
     render.add_feature(RENDER_FEATURE_GLOBALS, GlobalsRenderFeature::default());
     render.add_feature(RENDER_FEATURE_CLUSTERING, ClusteringRenderFeature::default());

@@ -4,7 +4,7 @@ use aphyn_render_core::{
 };
 use aphyn_utils::mem::{AllBitsInit, as_bytes, as_bytes_slice};
 
-use crate::{StandardVertex, WgslComposer};
+use crate::{SkinnedVertices, StandardVertex, WgslComposer};
 
 // wgpu's default `max_storage_buffer_binding_size`: every buffer the copy shaders bind must fit
 pub const MAX_MESH_BUFFER_BYTES: usize = 128 << 20;
@@ -373,6 +373,7 @@ pub struct MeshArena {
     requests: GpuUniformStorageBuffer,
     defrag_shader: FfiOption<GpuComputeShader>,
     batch_shader: FfiOption<GpuComputeShader>,
+    skinning_shader: FfiOption<GpuComputeShader>,
 }
 
 impl MeshArena {
@@ -399,6 +400,7 @@ impl MeshArena {
             requests: core.create_uniform_storage_buffer(Some("mesh defrag requests"), 2 * size_of::<BatchRequest>()),
             defrag_shader: compile("mesh_defrag.wgsl", include_str!("./assets/wgsl/mesh_defrag.wgsl")),
             batch_shader: compile("mesh_batch_copy.wgsl", include_str!("./assets/wgsl/mesh_batch_copy.wgsl")),
+            skinning_shader: compile("mesh_skinning.wgsl", include_str!("./assets/wgsl/mesh_skinning.wgsl")),
         }
     }
 
@@ -559,6 +561,30 @@ impl MeshArena {
         ];
 
         self.dispatch_copy(core, "mesh batch copy", shader, params, &bindings, invocations)
+    }
+
+    pub(crate) fn dispatch_skinning(
+        &self,
+        core: &RenderApi,
+        src_vertices: &GpuVertexBuffer,
+        skin_vertices: &GpuUniformStorageBuffer,
+        skinned: &SkinnedVertices,
+    ) -> bool {
+        let FfiOption::Some(shader) = &self.skinning_shader else {
+            return false;
+        };
+
+        core.dispatch(&GpuComputePass {
+            label: Some("mesh skinning"),
+            shader,
+            bind_groups: &[&[
+                (0, GpuBinding::Buffer(skinned.data())),
+                (1, GpuBinding::VertexBuffer(src_vertices)),
+                (2, GpuBinding::Buffer(skin_vertices)),
+                (3, GpuBinding::VertexBuffer(skinned.vertices())),
+            ]],
+            workgroups: copy_workgroups(skinned.vertex_count() as usize),
+        })
     }
 
     fn dispatch_copy(

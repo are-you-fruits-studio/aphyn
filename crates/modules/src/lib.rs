@@ -182,7 +182,8 @@ use aphyn_render_core::{
     GpuFrontFace, GpuPrimitiveTopology, GpuShaderDesc,
 };
 use aphyn_render_features::{
-    BatchedMeshComponent, CameraComponent, MaterialComponent, MeshComponent, StandardLightComponent,
+    BatchedMeshComponent, CameraComponent, MaterialComponent, MeshComponent, SkinnedMeshComponent,
+    SkinnedMeshJointResolverComponent, StandardLightComponent,
 };
 use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResourceBuilder;
@@ -263,6 +264,8 @@ pub fn register_common_transserializers(types: &TypesRegistryCache, serializer: 
     register_transserializer::<RectChildAlignComponent>(types, "aphyn::RectChildAlignComponent", serializer);
     register_transserializer::<BatchedMeshComponent>(types, "aphyn::BatchedMeshComponent", serializer);
     register_transserializer::<MeshComponent>(types, "aphyn::MeshComponent", serializer);
+    register_transserializer::<SkinnedMeshComponent>(types, "aphyn::SkinnedMeshComponent", serializer);
+    register_transserializer::<SkinnedMeshJointResolverComponent>(types, "aphyn::SkinnedMeshJointResolverComponent", serializer);
     register_transserializer::<MaterialComponent>(types, "aphyn::MaterialComponent", serializer);
     register_transserializer::<StandardLightComponent>(types, "aphyn::StandardLightComponent", serializer);
     register_transserializer::<CameraComponent>(types, "aphyn::CameraComponent", serializer);
@@ -410,6 +413,8 @@ pub fn register_common_reflectors(types: &TypesRegistryCache, reflectors: &mut R
         .register::<RectChildAlignComponent>(types)
         .register::<BatchedMeshComponent>(types)
         .register::<MeshComponent>(types)
+        .register::<SkinnedMeshComponent>(types)
+        .register::<SkinnedMeshJointResolverComponent>(types)
         .register::<MaterialComponent>(types)
         .register::<StandardLightComponent>(types)
         .register::<CameraComponent>(types)
@@ -665,6 +670,8 @@ mod tests {
             type_name::<RectChildAlignComponent>(),
             type_name::<BatchedMeshComponent>(),
             type_name::<MeshComponent>(),
+            type_name::<SkinnedMeshComponent>(),
+            type_name::<SkinnedMeshJointResolverComponent>(),
             type_name::<MaterialComponent>(),
             type_name::<StandardLightComponent>(),
             type_name::<CameraComponent>(),

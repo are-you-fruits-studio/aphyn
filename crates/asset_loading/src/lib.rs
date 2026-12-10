@@ -391,6 +391,12 @@
 //!     the per-face tangents of the `.obj` path are summed per vertex and orthogonalized against the
 //!     normal; triangles with degenerate UVs are skipped and a vertex left without one gets an
 //!     arbitrary tangent perpendicular to its normal. Read or parse errors are printed.
+//!     With a `sub_mesh` that a skinned node of the file uses, the mesh is created with a skin
+//!     (`RenderApiResource::create_skinned_mesh`): `JOINTS_0`/`WEIGHTS_0` per vertex (following the
+//!     flat-normal de-indexing; a primitive without `JOINTS_0` binds to joint 0), the skin's joint node
+//!     names, and its inverse bind matrices mirrored like the vertices (`S·M·S`, `S` negating X). A skin
+//!     that fails to read is printed and the mesh loads unskinned. An empty `sub_mesh` never reads a
+//!     skin, because baked node transforms would leave bind space.
 //! - **Audio clip** — [`AudioClipLoader`] reads the `raw_audio` `.wav` with `hound`. Integer
 //!   samples are normalized to `f32`, the buffer is forced to stereo, and it is resampled to
 //!   the engine's sample rate when the file's rate differs.

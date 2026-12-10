@@ -10,10 +10,11 @@ use winit::window::Window;
 use crate::{
     ComputeShader, ComputeShaderAssetMetadata, FilterMode, GpuVertexBufferLayout, Material, MaterialData, MaterialGpuData,
     MaterialTemplate, MaterialTextureFallback, MeshArena, MeshBatchingMode, MipGenerator, Shader, ShaderAssetMetadata,
-    StandardCubemap, StandardCubemapAssetMetadata, StandardGenericLight, StandardGlobalBindings, StandardInstanceBuffer,
-    StandardMesh, StandardMeshAssetMetadata, StandardShadowView, StandardSsrUniform, StandardTexture, StandardTextureArray,
-    StandardTextureArrayAssetMetadata, StandardTextureAssetMetadata, StandardTextureFormat, StandardUniformGlobal, StandardVertex,
-    TypedStorageBuffer, TypedUniformBuffer, TypedUniformBufferLayout, TypedVertexBuffer, TypedVertexWriter,
+    SkinnedVertices, StandardCubemap, StandardCubemapAssetMetadata, StandardGenericLight, StandardGlobalBindings,
+    StandardInstanceBuffer, StandardMesh, StandardMeshAssetMetadata, StandardMeshSkinData, StandardShadowView, StandardSsrUniform,
+    StandardTexture, StandardTextureArray, StandardTextureArrayAssetMetadata, StandardTextureAssetMetadata, StandardTextureFormat,
+    StandardUniformGlobal, StandardVertex, TypedStorageBuffer, TypedUniformBuffer, TypedUniformBufferLayout, TypedVertexBuffer,
+    TypedVertexWriter,
 };
 
 #[derive(Resource)]
@@ -165,7 +166,51 @@ impl RenderApiResource {
         indices: &[u32],
         meta: Option<StandardMeshAssetMetadata>,
     ) -> StandardMesh {
-        StandardMesh::new(&self.core, &self.mesh_arena, mode, vertices, indices, meta)
+        StandardMesh::new(&self.core, &self.mesh_arena, mode, vertices, indices, None, meta)
+    }
+
+    // the skin is dropped (with a message) when its vertex count differs from `vertices`
+    pub fn create_skinned_mesh(
+        &self,
+        mode: MeshBatchingMode,
+        vertices: &[StandardVertex],
+        indices: &[u32],
+        skin: StandardMeshSkinData,
+        meta: Option<StandardMeshAssetMetadata>,
+    ) -> StandardMesh {
+        StandardMesh::new(&self.core, &self.mesh_arena, mode, vertices, indices, Some(skin), meta)
+    }
+
+    // `None` for a mesh without a skin
+    pub fn create_skinned_vertices(&self, mesh: &StandardMesh) -> Option<SkinnedVertices> {
+        SkinnedVertices::new(&self.core, mesh)
+    }
+
+    // writes `Σ weight · joint_matrices[joint]` applied to `mesh`'s vertices into `skinned`; missing matrices are identity
+    pub fn skin_mesh(&self, mesh: &StandardMesh, joint_matrices: &[Mat4x3<f32>], skinned: &SkinnedVertices) -> bool {
+        let Some(skin) = mesh.skin().filter(|_| skinned.fits(mesh)) else {
+            return false;
+        };
+
+        let arena = self.mesh_arena.lock();
+        let (src_vertices, src_vertex_start) = match (mesh.own_buffers(), mesh.arena_location()) {
+            (Some((vertices, _)), _) => (vertices, 0),
+            (None, Some((page, slot))) => {
+                let slot = arena.slot(page, slot);
+                let Some(page) = arena
+                    .pages()
+                    .get(slot.page as usize)
+                    .filter(|_| slot.vertex_count as usize == mesh.vertex_count())
+                else {
+                    return false;
+                };
+                (page.vertices(), slot.vertex_start)
+            }
+            (None, None) => return false,
+        };
+
+        skinned.write_data(&self.core, src_vertex_start, joint_matrices);
+        arena.dispatch_skinning(&self.core, src_vertices, skin.buffer(), skinned)
     }
 
     // moves the mesh into the storage of `mode`, uploading its RAM copy; a no-op when it already uses `mode`

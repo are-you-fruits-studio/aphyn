@@ -265,6 +265,11 @@ mod tests {
             "mesh_batch_copy.wgsl",
             include_str!("./assets/wgsl/mesh_batch_copy.wgsl"),
         );
+        validate(
+            &composer,
+            "mesh_skinning.wgsl",
+            include_str!("./assets/wgsl/mesh_skinning.wgsl"),
+        );
 
         let standard_defs: &[&[&str]] = &[
             &[],

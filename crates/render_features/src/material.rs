@@ -2,15 +2,15 @@ use std::cmp::Ordering;
 
 use aphyn_asset_storage::{AssetHandle, AssetStorageResource};
 use aphyn_ecs::{
-    EntitiesHolderMut, ImmutableResourcesHolderRef, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter, WithoutFilter,
-    WorldDataMut,
+    EntitiesHolderMut, EntityId, ImmutableResourcesHolderRef, OrFilter, ResourcesHolderMut, ThreadPoolAccess, WithFilter,
+    WithoutFilter, WorldDataMut,
 };
-use aphyn_ffi::{FfiIndexSet, FfiOption, FfiVec};
+use aphyn_ffi::{FfiIndexMap, FfiIndexSet, FfiOption, FfiVec};
 use aphyn_math::{Aabb, Frustum, Mat4x3, Vec3};
 use aphyn_render::{
     BatchRequest, CurrentRenderingResource, MAX_MESH_BUFFER_BYTES, Material, MaterialDataValue, MaterialInput, MaterialPassTarget,
-    MaterialTemplate, MeshBatchingMode, MeshBatchingResource, MeshSlot, RenderApiResource, StandardCubemap, StandardInstanceBuffer,
-    StandardMesh, StandardTexture, StandardTextureArray, StandardVertex, write_buffer_elements_with,
+    MaterialTemplate, MeshBatchingMode, MeshBatchingResource, MeshSlot, RenderApiResource, SkinnedVertices, StandardCubemap,
+    StandardInstanceBuffer, StandardMesh, StandardTexture, StandardTextureArray, StandardVertex, write_buffer_elements_with,
 };
 use aphyn_render_core::{
     GpuBinding, GpuBlendState, GpuColorWrites, GpuIndexBuffer, GpuPassOps, GpuRenderPass, GpuRenderPassDepth, GpuRenderPassTarget,
@@ -23,12 +23,13 @@ use aphyn_utils::mem::as_bytes_slice;
 use crate::{
     AmbientOcclusionTextureResource, BatchedMeshComponent, DepthTextureResource, EnvironmentTextureResource, GlobalBindingsResource,
     MaterialComponent, MeshComponent, RENDER_ORDER_TRANSPARENT_COMPOSITE, RenderFeature, RenderPassCtx, RenderPassWriter,
-    SceneNormalsTextureResource, ShadowAtlasResource, SsrTexturesResource, TransparentTargetResource, create_engine_shader,
-    draw_fullscreen, fullscreen_shader_desc, texture_binding,
+    SceneNormalsTextureResource, ShadowAtlasResource, SkinnedMeshComponent, SsrTexturesResource, TransparentTargetResource,
+    create_engine_shader, draw_fullscreen, fullscreen_shader_desc, skinning::skinning_matrices, texture_binding,
 };
 
 pub const MAX_VERTEX_COUNT_PER_BATCH: usize = 1 << 20;
 pub const MAX_DEFRAG_VERTICES_PER_FRAME: u32 = 1 << 16;
+pub const MIN_INSTANCED_TRIANGLES: usize = 500;
 
 #[repr(C, u8)]
 #[derive(Clone)]
@@ -39,22 +40,51 @@ enum ItemMesh {
     // a mesh with its own buffers, transformed into the batch from its RAM copy
     CpuBatchedMesh(AssetHandle<StandardMesh>),
     CpuBatched(*const BatchedMeshComponent),
+    // drawn alone from its skinned vertices, `skin` indexes `MaterialRenderFeature::skins`
+    Skinned { mesh: AssetHandle<StandardMesh>, skin: u32 },
 }
+
+const NO_SKIN: u32 = u32::MAX;
 
 impl ItemMesh {
     fn kind(&self) -> u8 {
         match self {
-            ItemMesh::Instanced(_) => 0,
+            ItemMesh::Instanced(_) | ItemMesh::Skinned { .. } => 0,
             ItemMesh::GpuBatched(_) | ItemMesh::CpuBatchedMesh(_) | ItemMesh::CpuBatched(_) => 1,
         }
     }
 
     fn mesh(&self) -> Option<&AssetHandle<StandardMesh>> {
         match self {
-            ItemMesh::Instanced(mesh) | ItemMesh::GpuBatched(mesh) | ItemMesh::CpuBatchedMesh(mesh) => Some(mesh),
+            ItemMesh::Instanced(mesh)
+            | ItemMesh::GpuBatched(mesh)
+            | ItemMesh::CpuBatchedMesh(mesh)
+            | ItemMesh::Skinned { mesh, .. } => Some(mesh),
             ItemMesh::CpuBatched(_) => None,
         }
     }
+
+    fn skin(&self) -> u32 {
+        match self {
+            ItemMesh::Skinned { skin, .. } => *skin,
+            _ => NO_SKIN,
+        }
+    }
+
+    // items with equal keys share one instanced draw
+    fn instance_key(&self) -> (Option<&AssetHandle<StandardMesh>>, u32) {
+        (self.mesh(), self.skin())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone)]
+struct SkinnedItem {
+    entity: EntityId,
+    mesh: AssetHandle<StandardMesh>,
+    // the joint matrices in `MaterialRenderFeature::skin_matrices`
+    matrices_start: u32,
+    matrices_count: u32,
 }
 
 #[repr(C)]
@@ -79,7 +109,7 @@ impl MaterialItem {
         instance_index: u32,
     ) -> Option<BatchSource<'a>> {
         match &self.mesh {
-            ItemMesh::Instanced(_) => None,
+            ItemMesh::Instanced(_) | ItemMesh::Skinned { .. } => None,
             ItemMesh::GpuBatched(_) => Some(BatchSource::Gpu {
                 slot: self.slot,
                 instance_index,
@@ -107,7 +137,13 @@ impl MaterialItem {
     }
 
     fn cmp_sort_key(&self, other: &Self) -> Ordering {
-        let mesh_key = |item: &Self| (item.mesh.kind(), item.mesh.mesh().cloned().unwrap_or(AssetHandle::EMPTY));
+        let mesh_key = |item: &Self| {
+            (
+                item.mesh.kind(),
+                item.mesh.mesh().cloned().unwrap_or(AssetHandle::EMPTY),
+                item.mesh.skin(),
+            )
+        };
 
         (&self.template, &self.material, mesh_key(self)).cmp(&(&other.template, &other.material, mesh_key(other)))
     }
@@ -179,6 +215,8 @@ enum DrawGeometry {
         mesh: AssetHandle<StandardMesh>,
         // the arena range, unused for a mesh with its own buffers
         slot: MeshSlot,
+        // into `MaterialRenderFeature::skins`, `NO_SKIN` for the mesh's own vertices
+        skin: u32,
         instance_start: u32,
         instance_count: u32,
         // per shadow view `(instance_start, instance_count)` in `shadow_ranges`, empty when nothing casts
@@ -228,6 +266,12 @@ pub struct MaterialRenderFeature {
     applied_mode: FfiOption<MeshBatchingMode>,
     transparent_composite: FfiOption<GpuShader>,
     depth_fallback: FfiOption<GpuTexture>,
+    // the frame's visible skinned items and their joint matrices
+    skins: FfiVec<SkinnedItem>,
+    skin_matrices: FfiVec<Mat4x3<f32>>,
+    // every skinned entity of the frame, visible or not, so their vertices outlive a culled frame
+    skinned_entities: FfiIndexSet<EntityId>,
+    skinned_vertices: FfiIndexMap<EntityId, SkinnedVertices>,
 }
 
 // Safety. The batched mesh pointers in `items` are only dereferenced during `add_passes`, and the vec is cleared before reuse.
@@ -259,8 +303,10 @@ impl MaterialRenderFeature {
 
         // todo: reusable allocation-free ECS query
         let query = entities.query_filtered::<(
+            EntityId,
             Option<&MeshComponent>,
             Option<&BatchedMeshComponent>,
+            Option<&SkinnedMeshComponent>,
             &MaterialComponent,
             Option<&GlobalTransform>,
         ), (
@@ -268,7 +314,7 @@ impl MaterialRenderFeature {
             WithoutFilter<GlobalDisabledComponent>,
         )>();
 
-        for (mesh, batched, material, transform) in query.iter() {
+        for (entity, mesh, batched, skinned, material, transform) in query.iter() {
             let Some(asset) = materials.get(&material.material) else {
                 continue;
             };
@@ -284,7 +330,7 @@ impl MaterialRenderFeature {
                 false => 0,
             };
 
-            let mut push = |mesh, in_camera, shadow_mask| {
+            let mut push = |mesh, local_to_world, in_camera, shadow_mask| {
                 self.items.push(MaterialItem {
                     template: asset.template.clone(),
                     material: material.material.clone(),
@@ -296,7 +342,43 @@ impl MaterialRenderFeature {
                 })
             };
 
-            if let Some(mesh) = mesh {
+            let mesh_skin = mesh.and_then(|mesh| meshes.and_then(|meshes| meshes.get(&mesh.mesh)).and_then(StandardMesh::skin));
+            if let (Some(mesh), Some(skin), Some(skinned)) = (mesh, mesh_skin, skinned) {
+                self.skinned_entities.insert(entity);
+
+                let matrices_start = self.skin_matrices.len() as u32;
+                let bounds = skinning_matrices(
+                    entities.as_ref(),
+                    skin,
+                    &skinned.joints,
+                    &local_to_world,
+                    &mut self.skin_matrices,
+                )
+                .filter(|_| is_culled);
+                let (in_camera, shadow_mask) = visibility(bounds, camera.as_ref(), &self.shadow_frusta, shadow_views);
+
+                if in_camera || shadow_mask != 0 {
+                    let skin = self.skins.len() as u32;
+                    self.skins.push(SkinnedItem {
+                        entity,
+                        mesh: mesh.mesh.clone(),
+                        matrices_start,
+                        matrices_count: self.skin_matrices.len() as u32 - matrices_start,
+                    });
+                    // the skinned vertices are in world space
+                    push(
+                        ItemMesh::Skinned {
+                            mesh: mesh.mesh.clone(),
+                            skin,
+                        },
+                        Mat4x3::IDENTITY,
+                        in_camera,
+                        shadow_mask,
+                    );
+                } else {
+                    self.skin_matrices.truncate(matrices_start as u64);
+                }
+            } else if let Some(mesh) = mesh {
                 let mesh_asset = meshes.and_then(|meshes| meshes.get(&mesh.mesh));
                 let bounds = mesh_asset
                     .filter(|_| is_culled)
@@ -311,15 +393,20 @@ impl MaterialRenderFeature {
                         Some(MeshBatchingMode::Cpu) if is_vertex_batched && fits => ItemMesh::CpuBatchedMesh(mesh.mesh.clone()),
                         _ => ItemMesh::Instanced(mesh.mesh.clone()),
                     };
-                    push(item_mesh, in_camera, shadow_mask);
+                    push(item_mesh, local_to_world, in_camera, shadow_mask);
                 }
             }
             if let Some(batched) = batched {
-                push(ItemMesh::CpuBatched(batched), true, shadow_views);
+                push(ItemMesh::CpuBatched(batched), local_to_world, true, shadow_views);
             }
         }
 
         self.items.sort_unstable_by(MaterialItem::cmp_sort_key);
+        keep_heavy_runs_instanced(&mut self.items, |mesh| {
+            meshes
+                .and_then(|meshes| meshes.get(mesh))
+                .map_or(0, |mesh| mesh.indices_count() / 3)
+        });
     }
 
     // converts every mesh when `MeshBatchingResource` names another mode than the meshes were last converted to
@@ -338,6 +425,47 @@ impl MaterialRenderFeature {
             }
         }
         self.applied_mode = FfiOption::Some(mode);
+    }
+
+    // runs after the defragmentation, which moves the arena meshes the skinning reads
+    // todo: skin once per frame instead of once per rendered view
+    fn skin_meshes(&mut self, render_api: &RenderApiResource, meshes: Option<&AssetStorageResource<StandardMesh>>) {
+        let stale = self
+            .skinned_vertices
+            .keys()
+            .filter(|entity| !self.skinned_entities.contains(*entity))
+            .copied()
+            .collect::<Vec<_>>();
+        for entity in stale {
+            self.skinned_vertices.remove_swap(&entity);
+        }
+
+        let Some(meshes) = meshes else {
+            return;
+        };
+
+        for item in self.skins.iter() {
+            let Some(mesh) = meshes.get(&item.mesh) else {
+                continue;
+            };
+
+            if !self
+                .skinned_vertices
+                .get(&item.entity)
+                .is_some_and(|skinned| skinned.fits(mesh))
+            {
+                match render_api.create_skinned_vertices(mesh) {
+                    Some(skinned) => self.skinned_vertices.insert(item.entity, skinned),
+                    None => continue,
+                };
+            }
+
+            let start = item.matrices_start as usize;
+            let matrices = &self.skin_matrices.as_slice()[start..start + item.matrices_count as usize];
+            if let Some(skinned) = self.skinned_vertices.get(&item.entity) {
+                render_api.skin_mesh(mesh, matrices, skinned);
+            }
+        }
     }
 
     fn upload_material_changes(res: &mut ResourcesHolderMut, items: &[MaterialItem], render_api: &RenderApiResource) {
@@ -439,7 +567,7 @@ impl MaterialRenderFeature {
         let mut index = 0;
 
         for (instanced, batched) in split_material_chunks(&self.items) {
-            for instances in instanced.chunk_by(|a, b| a.mesh.mesh() == b.mesh.mesh()) {
+            for instances in instanced.chunk_by(|a, b| a.mesh.instance_key() == b.mesh.instance_key()) {
                 let camera_start = instance_start;
                 let camera_count = push_instance_write(&mut self.instance_writes, instances, index, InstanceFilter::Camera);
                 instance_start += camera_count;
@@ -460,6 +588,7 @@ impl MaterialRenderFeature {
                     DrawGeometry::Instanced {
                         mesh: instances[0].mesh.mesh().unwrap().clone(),
                         slot: instances[0].slot,
+                        skin: instances[0].mesh.skin(),
                         instance_start: camera_start,
                         instance_count: camera_count,
                         shadow_ranges_start,
@@ -901,6 +1030,7 @@ impl MaterialRenderFeature {
                     DrawGeometry::Instanced {
                         mesh,
                         slot,
+                        skin,
                         instance_start,
                         instance_count,
                         shadow_ranges_start,
@@ -924,7 +1054,7 @@ impl MaterialRenderFeature {
 
                         let [instance_start, instance_count] = instances.clamp_range(instance_start, instance_count);
 
-                        let (vertex_buffer, index_buffer, indices, base_vertex) = match mesh.own_buffers() {
+                        let (mut vertex_buffer, index_buffer, indices, mut base_vertex) = match mesh.own_buffers() {
                             Some((vertex_buffer, index_buffer)) => (vertex_buffer, index_buffer, 0..mesh.indices_count(), 0),
                             None => {
                                 let Some((vertex_buffer, index_buffer)) = mesh_buffers.get(slot.page as usize) else {
@@ -934,6 +1064,19 @@ impl MaterialRenderFeature {
                                 (vertex_buffer, index_buffer, indices, slot.vertex_start as i32)
                             }
                         };
+
+                        if *skin != NO_SKIN {
+                            let skinned = self
+                                .skins
+                                .get(*skin as u64)
+                                .and_then(|item| self.skinned_vertices.get(&item.entity))
+                                .filter(|skinned| skinned.fits(mesh));
+                            let Some(skinned) = skinned else {
+                                continue;
+                            };
+                            vertex_buffer = skinned.vertices();
+                            base_vertex = 0;
+                        }
 
                         core.draw_indexed(
                             &pass(&[vertex_buffer, instances.buffer()]),
@@ -1125,6 +1268,34 @@ fn push_instance_write(
     count
 }
 
+// a sorted material's batched mesh run of at least `MIN_INSTANCED_TRIANGLES` (triangles × items) is drawn instanced instead
+fn keep_heavy_runs_instanced(items: &mut [MaterialItem], triangles_count: impl Fn(&AssetHandle<StandardMesh>) -> usize) {
+    for chunk in items.chunk_by_mut(|a, b| a.material == b.material) {
+        let batched_start = chunk.partition_point(|item| item.mesh.kind() < 1);
+        let mut is_changed = false;
+
+        for run in chunk[batched_start..].chunk_by_mut(|a, b| a.mesh.mesh() == b.mesh.mesh()) {
+            let Some(triangles) = run[0].mesh.mesh().map(&triangles_count) else {
+                continue;
+            };
+            if triangles * run.len() < MIN_INSTANCED_TRIANGLES {
+                continue;
+            }
+
+            for item in run.iter_mut() {
+                if let ItemMesh::GpuBatched(mesh) | ItemMesh::CpuBatchedMesh(mesh) = &item.mesh {
+                    item.mesh = ItemMesh::Instanced(mesh.clone());
+                }
+            }
+            is_changed = true;
+        }
+
+        if is_changed {
+            chunk.sort_unstable_by(MaterialItem::cmp_sort_key);
+        }
+    }
+}
+
 // per material `(instanced, batched)` items; batched items that all share one mesh need no batch and join the instanced ones
 fn split_material_chunks(items: &[MaterialItem]) -> impl Iterator<Item = (&[MaterialItem], &[MaterialItem])> {
     items.chunk_by(|a, b| a.material == b.material).map(|chunk| {
@@ -1224,6 +1395,9 @@ impl RenderFeature for MaterialRenderFeature {
         passes: &mut RenderPassWriter<Self>,
     ) {
         self.items.clear();
+        self.skins.clear();
+        self.skin_matrices.clear();
+        self.skinned_entities.clear();
 
         let (mut res, entities, _) = world.into_tuple_mut();
         let render_api = res.get::<RenderApiResource>().map(RenderApiResource::clone);
@@ -1236,6 +1410,7 @@ impl RenderFeature for MaterialRenderFeature {
         if let Some(render_api) = &render_api {
             Self::upload_material_changes(&mut res, &self.items, render_api);
             render_api.defragment_meshes(MAX_DEFRAG_VERTICES_PER_FRAME);
+            self.skin_meshes(render_api, res.get::<AssetStorageResource<StandardMesh>>());
             self.upload_geometry(render_api, res.get::<AssetStorageResource<StandardMesh>>());
         } else {
             self.geometry.clear();
@@ -1444,6 +1619,26 @@ mod tests {
 
         assert_eq!(feature.items().len(), 2);
         assert!(feature.items().iter().all(|item| item.in_camera));
+    }
+
+    #[test]
+    fn skinned_items_get_their_own_instanced_runs() {
+        let b = &BatchedMeshComponent::default();
+        let skinned = |skin: u32| MaterialItem {
+            mesh: ItemMesh::Skinned { mesh: handle(10), skin },
+            ..item(0, 5, Some(10), b)
+        };
+        let mut items = [skinned(1), item(0, 5, Some(10), b), skinned(0), item(0, 5, Some(10), b)];
+
+        items.sort_unstable_by(MaterialItem::cmp_sort_key);
+
+        let (instanced, batched) = split_material_chunks(&items).next().unwrap();
+        assert!(batched.is_empty());
+        let runs: Vec<_> = instanced
+            .chunk_by(|a, b| a.mesh.instance_key() == b.mesh.instance_key())
+            .map(|run| (run.len(), run[0].mesh.skin()))
+            .collect();
+        assert_eq!(runs, [(1, 0), (1, 1), (2, NO_SKIN)]);
     }
 
     #[test]
@@ -1691,6 +1886,80 @@ mod tests {
         items.sort_unstable_by(MaterialItem::cmp_sort_key);
 
         assert_eq!(split_lens(&items), [(0, 2), (0, 1)]);
+    }
+
+    fn gpu_batched(material: u64, mesh: u64) -> MaterialItem {
+        MaterialItem {
+            mesh: ItemMesh::GpuBatched(handle(mesh)),
+            ..item(0, material, Some(mesh), &BatchedMeshComponent::default())
+        }
+    }
+
+    // mesh `n` has `n` triangles
+    fn keep_heavy(items: &mut [MaterialItem]) {
+        items.sort_unstable_by(MaterialItem::cmp_sort_key);
+        keep_heavy_runs_instanced(items, |mesh| mesh.index().index as usize);
+    }
+
+    #[test]
+    fn heavy_batched_runs_stay_instanced() {
+        let mut items = [
+            gpu_batched(1, 100),
+            gpu_batched(1, 2),
+            gpu_batched(1, 100),
+            gpu_batched(1, 3),
+            gpu_batched(1, 100),
+            gpu_batched(1, 100),
+            gpu_batched(1, 100),
+        ];
+        keep_heavy(&mut items);
+
+        assert_eq!(split_lens(&items), [(5, 2)]);
+        assert!(items[..5].iter().all(|item| matches!(item.mesh, ItemMesh::Instanced(_))));
+        assert!(items[5..].iter().all(|item| matches!(item.mesh, ItemMesh::GpuBatched(_))));
+    }
+
+    #[test]
+    fn heavy_runs_start_at_the_threshold() {
+        let threshold = MIN_INSTANCED_TRIANGLES as u64;
+        let mut items = [gpu_batched(1, threshold), gpu_batched(1, threshold - 1), gpu_batched(1, 2)];
+        keep_heavy(&mut items);
+
+        let instanced: Vec<_> = items
+            .iter()
+            .filter(|item| item.mesh.kind() == 0)
+            .map(|item| item.mesh.mesh().unwrap().index().index)
+            .collect();
+        assert_eq!(instanced, [threshold]);
+        assert_eq!(split_lens(&items), [(1, 2)]);
+    }
+
+    #[test]
+    fn a_single_light_run_left_is_instanced() {
+        let mut items = [gpu_batched(1, 2), gpu_batched(1, 500), gpu_batched(1, 2)];
+        keep_heavy(&mut items);
+
+        assert_eq!(split_lens(&items), [(3, 0)]);
+        let runs: Vec<_> = items
+            .chunk_by(|a, b| a.mesh.mesh() == b.mesh.mesh())
+            .map(<[_]>::len)
+            .collect();
+        assert_eq!(
+            runs,
+            [1, 2],
+            "the promoted run comes first, the leftover run joins the instanced ones"
+        );
+    }
+
+    #[test]
+    fn batched_mesh_components_are_never_instanced() {
+        let b = &BatchedMeshComponent::default();
+        let mut items = [item(0, 1, None, b), gpu_batched(1, 500), gpu_batched(1, 2)];
+        items.sort_unstable_by(MaterialItem::cmp_sort_key);
+        keep_heavy_runs_instanced(&mut items, |_| MIN_INSTANCED_TRIANGLES);
+
+        assert_eq!(split_lens(&items), [(2, 1)]);
+        assert!(matches!(items[2].mesh, ItemMesh::CpuBatched(_)));
     }
 
     #[test]

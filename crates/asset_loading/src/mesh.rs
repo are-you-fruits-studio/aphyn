@@ -2,11 +2,11 @@ use std::{ffi::OsStr, path::Path};
 
 use aphyn_asset_storage::AssetStorageResource;
 use aphyn_ecs::{ResourcesHolderMut, ResourcesHolderRef};
-use aphyn_gltf::GltfPrimitive;
-use aphyn_math::{Vec2, Vec3, Vec4};
+use aphyn_gltf::{GltfPrimitive, GltfSkin};
+use aphyn_math::{Mat4x3, Vec2, Vec3, Vec4};
 use aphyn_render::{
     CoordinateSpaceType, MeshBatchingMode, MeshBatchingResource, RenderApiResource, StandardMesh, StandardMeshAssetMetadata,
-    StandardVertex,
+    StandardMeshSkinData, StandardSkinVertex, StandardVertex,
 };
 use aphyn_serialization::*;
 
@@ -91,8 +91,11 @@ impl<'a> MeshLoader<'a> {
 
         let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase);
 
-        let (vertices, indices) = match extension.as_deref() {
-            Some("obj") => load_obj_mesh(&path, &value)?,
+        let (vertices, indices, skin) = match extension.as_deref() {
+            Some("obj") => {
+                let (vertices, indices) = load_obj_mesh(&path, &value)?;
+                (vertices, indices, None)
+            }
             Some("glb") => load_glb_mesh(&path, &value)?,
             _ => {
                 println!(
@@ -103,7 +106,12 @@ impl<'a> MeshLoader<'a> {
             }
         };
 
-        let mesh = self.render_api.create_mesh(self.mode, &vertices, &indices, Some(value));
+        let mesh = match skin {
+            Some(skin) => self
+                .render_api
+                .create_skinned_mesh(self.mode, &vertices, &indices, skin, Some(value)),
+            None => self.render_api.create_mesh(self.mode, &vertices, &indices, Some(value)),
+        };
 
         Some(mesh)
     }
@@ -187,7 +195,10 @@ fn load_obj_mesh(path: &Path, value: &StandardMeshAssetMetadata) -> Option<(Vec<
     Some((vertices, indices))
 }
 
-fn load_glb_mesh(path: &Path, value: &StandardMeshAssetMetadata) -> Option<(Vec<StandardVertex>, Vec<u32>)> {
+fn load_glb_mesh(
+    path: &Path,
+    value: &StandardMeshAssetMetadata,
+) -> Option<(Vec<StandardVertex>, Vec<u32>, Option<StandardMeshSkinData>)> {
     let raw_mesh = value.raw_mesh.as_str();
 
     let bytes = match std::fs::read(path) {
@@ -208,11 +219,25 @@ fn load_glb_mesh(path: &Path, value: &StandardMeshAssetMetadata) -> Option<(Vec<
         }
     };
 
+    // only a mesh read by name stays in bind space, so only then can it be skinned
+    let skin = match sub_mesh.is_empty() {
+        true => None,
+        false => match aphyn_gltf::read_glb_skin(&bytes, sub_mesh) {
+            Ok(skin) => skin,
+            Err(err) => {
+                println!("failed to load the skin of mesh {raw_mesh}: {err}");
+                None
+            }
+        },
+    };
+
     let mut vertices = Vec::new();
+    let mut skin_vertices = Vec::new();
     let mut indices = Vec::new();
 
     for primitive in primitives {
-        let (mut primitive_vertices, primitive_indices, has_tangents) = glb_primitive_vertices(primitive);
+        let (mut primitive_vertices, primitive_skin_vertices, primitive_indices, has_tangents) = glb_primitive_vertices(primitive);
+        skin_vertices.extend(primitive_skin_vertices);
 
         // mirroring X keeps glTF's +Z front; it also turns glTF's CCW front faces into the engine's, so the winding stays
         for vertex in &mut primitive_vertices {
@@ -231,18 +256,52 @@ fn load_glb_mesh(path: &Path, value: &StandardMeshAssetMetadata) -> Option<(Vec<
         vertices.extend(primitive_vertices);
     }
 
-    Some((vertices, indices))
+    let skin = skin.map(|skin| glb_skin_data(skin, skin_vertices));
+
+    Some((vertices, indices, skin))
 }
 
-fn glb_primitive_vertices(primitive: GltfPrimitive) -> (Vec<StandardVertex>, Vec<u32>, bool) {
+fn glb_skin_data(skin: GltfSkin, vertices: Vec<StandardSkinVertex>) -> StandardMeshSkinData {
+    let GltfSkin {
+        joint_names,
+        inverse_bind_matrices,
+    } = skin;
+
+    StandardMeshSkinData {
+        vertices,
+        inverse_bind_matrices: inverse_bind_matrices.into_iter().map(mirror_x_affine).collect(),
+        joint_names: joint_names.into_iter().map(Into::into).collect(),
+    }
+}
+
+// `S · m · S` with `S` mirroring X, the conversion the vertices get; `m` is a column-major glTF matrix
+fn mirror_x_affine(m: [[f32; 4]; 4]) -> Mat4x3<f32> {
+    let sign = |i: usize| if i == 0 { -1.0 } else { 1.0 };
+    Mat4x3::from_array(std::array::from_fn(|column| {
+        std::array::from_fn(|row| m[column][row] * sign(column) * sign(row))
+    }))
+}
+
+// a vertex without joints gets zero weights, which the mesh binds to joint 0
+fn glb_primitive_vertices(primitive: GltfPrimitive) -> (Vec<StandardVertex>, Vec<StandardSkinVertex>, Vec<u32>, bool) {
     let GltfPrimitive {
         positions,
         normals,
         tangents,
         uvs,
         colors,
+        joints,
+        weights,
         indices,
     } = primitive;
+
+    let skin_vertex = |i: usize| StandardSkinVertex {
+        joints: joints.as_ref().map_or([0; 4], |joints| joints[i].map(u32::from)),
+        weights: match &joints {
+            Some(_) => weights.as_ref().map_or([0.0; 4], |weights| weights[i]),
+            None => [0.0; 4],
+        },
+    };
 
     // tangents are only meaningful next to the normals they were authored for
     let tangents = tangents.filter(|_| normals.is_some());
@@ -257,11 +316,18 @@ fn glb_primitive_vertices(primitive: GltfPrimitive) -> (Vec<StandardVertex>, Vec
     };
 
     if normals.is_some() {
-        return ((0..positions.len()).map(vertex).collect(), indices, has_tangents);
+        let skin_vertices = (0..positions.len()).map(skin_vertex).collect();
+        return (
+            (0..positions.len()).map(vertex).collect(),
+            skin_vertices,
+            indices,
+            has_tangents,
+        );
     }
 
     // the glTF spec requires flat normals when they are missing, so every triangle gets its own vertices
     let mut vertices = Vec::with_capacity(indices.len());
+    let skin_vertices = indices.iter().map(|&index| skin_vertex(index as usize)).collect();
 
     for triangle in indices.chunks_exact(3) {
         let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(positions[triangle[i] as usize]));
@@ -282,7 +348,7 @@ fn glb_primitive_vertices(primitive: GltfPrimitive) -> (Vec<StandardVertex>, Vec
 
     let indices = (0..vertices.len() as u32).collect();
 
-    (vertices, indices, false)
+    (vertices, skin_vertices, indices, false)
 }
 
 // todo: generate MikkTSpace tangents (mikktspace crate)
@@ -363,4 +429,29 @@ pub fn calculate_tangent_bitangent(pos: [Vec3<f32>; 3], uv: [Vec2<f32>; 3]) -> (
 
 pub(crate) fn batching_mode(resource: Option<&MeshBatchingResource>) -> MeshBatchingMode {
     resource.map(|resource| resource.mode).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use aphyn_math::Vec3;
+
+    use super::*;
+
+    #[test]
+    fn mirrored_inverse_bind_matrix_matches_mirrored_vertices() {
+        // column-major: rotation of 90 degrees around Y, then an offset of (1, 2, 3)
+        let gltf = [
+            [0.0, 0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 2.0, 3.0, 1.0],
+        ];
+        let mirror = |v: Vec3<f32>| Vec3::new(-v.x, v.y, v.z);
+        let point = Vec3::new(0.5, -1.0, 2.0);
+
+        let original = Mat4x3::from_array(gltf.map(|column| [column[0], column[1], column[2]])).transform_point(point);
+        let mirrored = mirror_x_affine(gltf).transform_point(mirror(point));
+
+        assert_eq!(mirrored, mirror(original));
+    }
 }

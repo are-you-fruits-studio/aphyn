@@ -2,8 +2,8 @@
 //!
 //! Reads mesh geometry from binary glTF 2.0 (`.glb`) files into plain attribute arrays and
 //! triangle-list indices. It wraps the [`gltf`] crate and is the building block the engine's mesh
-//! asset loader uses to turn `.glb` payloads into renderable geometry. Materials, textures, skins
-//! and animations are not read yet.
+//! asset loader uses to turn `.glb` payloads into renderable geometry, including the skin data of a
+//! skinned mesh. Materials, textures and animations are not read yet.
 //!
 //! # How to use
 //!
@@ -96,6 +96,77 @@
 //! assert!(matches!(read_glb_primitives(b"{\"asset\":{}}", None), Err(GltfError::NotGlb)));
 //! ```
 //!
+//! #### Read a skinned mesh
+//!
+//! A primitive's `JOINTS_0` and `WEIGHTS_0` land in [`GltfPrimitive::joints`] and
+//! [`GltfPrimitive::weights`]. [`read_glb_skin`] returns the skin of the first node that places the
+//! named mesh with a skin (`None` when no such node exists): the joint node names, in the order
+//! `JOINTS_0` indexes them, and one inverse bind matrix per joint (column-major, identity when the
+//! file has none). Read the skinned mesh by name, so its vertices stay in bind space.
+//!
+//! ```
+//! # fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+//! #     let mut json = json.as_bytes().to_vec();
+//! #     json.resize(json.len().next_multiple_of(4), b' ');
+//! #     let mut bin = bin.to_vec();
+//! #     bin.resize(bin.len().next_multiple_of(4), 0);
+//! #     let mut out = Vec::new();
+//! #     out.extend(b"glTF");
+//! #     out.extend(2u32.to_le_bytes());
+//! #     out.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
+//! #     out.extend((json.len() as u32).to_le_bytes());
+//! #     out.extend(b"JSON");
+//! #     out.extend(json);
+//! #     out.extend((bin.len() as u32).to_le_bytes());
+//! #     out.extend(b"BIN\0");
+//! #     out.extend(bin);
+//! #     out
+//! # }
+//! # let skinned = |last_joint: u8| {
+//! #     let floats = |values: &[f32]| values.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+//! #     let mut bin = floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+//! #     bin.extend([0, 0, 0, 0, 0, 1, 0, 0, last_joint, 0, 0, 0]);
+//! #     bin.extend(floats(&[1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+//! #     bin.extend(floats(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]));
+//! #     bin.extend(floats(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0]));
+//! #     glb(r#"{
+//! #         "asset": { "version": "2.0" },
+//! #         "buffers": [{ "byteLength": 224 }],
+//! #         "bufferViews": [
+//! #             { "buffer": 0, "byteLength": 36 },
+//! #             { "buffer": 0, "byteOffset": 36, "byteLength": 12 },
+//! #             { "buffer": 0, "byteOffset": 48, "byteLength": 48 },
+//! #             { "buffer": 0, "byteOffset": 96, "byteLength": 128 }
+//! #         ],
+//! #         "accessors": [
+//! #             { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0] },
+//! #             { "bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4" },
+//! #             { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4" },
+//! #             { "bufferView": 3, "componentType": 5126, "count": 2, "type": "MAT4" }
+//! #         ],
+//! #         "meshes": [{ "name": "body", "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 } }] }],
+//! #         "skins": [{ "joints": [1, 2], "inverseBindMatrices": 3 }],
+//! #         "nodes": [{ "mesh": 0, "skin": 0 }, { "name": "root", "children": [2] }, { "name": "tip", "translation": [1, 0, 0] }],
+//! #         "scenes": [{ "nodes": [0, 1] }]
+//! #     }"#, &bin)
+//! # };
+//! # let file = skinned(1);
+//! use aphyn_gltf::{GltfError, read_glb_primitives, read_glb_skin};
+//!
+//! // `file` holds a triangle mesh "body" skinned to the joints "root" and "tip"
+//! let primitives = read_glb_primitives(&file, Some("body")).unwrap();
+//! assert_eq!(primitives[0].joints.as_ref().unwrap()[1], [0, 1, 0, 0]);
+//! assert_eq!(primitives[0].weights.as_ref().unwrap()[1], [0.5, 0.5, 0.0, 0.0]);
+//!
+//! let skin = read_glb_skin(&file, "body").unwrap().unwrap();
+//! assert_eq!(skin.joint_names, ["root", "tip"]);
+//! assert_eq!(skin.inverse_bind_matrices[1][3], [-1.0, 0.0, 0.0, 1.0]);
+//!
+//! // a joint index past the skin's joints is rejected
+//! # let file = skinned(2);
+//! assert!(matches!(read_glb_skin(&file, "body"), Err(GltfError::JointOutOfRange { .. })));
+//! ```
+//!
 //! In a running engine you rarely call this yourself: the mesh asset loader in
 //! `aphyn_asset_loading` reads a mesh asset's `.glb` payload through it, fills in missing
 //! attributes, converts the axes and builds engine vertices.
@@ -125,7 +196,12 @@
 //! the upper 3x3, and both are renormalized. A negative determinant (mirroring) negates the tangent
 //! handedness `w` and swaps the winding of every triangle so faces keep pointing outward. A node
 //! reached twice (a cycle in a malformed file) is [`GltfError::NodeCycle`] instead of endless
-//! recursion.
+//! recursion. `joints` and `weights` are never transformed: they belong to bind space, which is why
+//! a skinned mesh must be read by name.
+//!
+//! **Skins.** [`read_glb_skin`] only checks that every `JOINTS_0` index of the mesh is below the
+//! skin's joint count ([`GltfError::JointOutOfRange`]); weights are passed through unnormalized.
+//! Missing inverse bind matrices are filled with identity so callers always get one per joint.
 
 use std::fmt;
 
@@ -139,7 +215,15 @@ pub struct GltfPrimitive {
     pub tangents: Option<Vec<[f32; 4]>>,
     pub uvs: Option<Vec<[f32; 2]>>,
     pub colors: Option<Vec<[f32; 4]>>,
+    pub joints: Option<Vec<[u16; 4]>>,
+    pub weights: Option<Vec<[f32; 4]>>,
     pub indices: Vec<u32>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GltfSkin {
+    pub joint_names: Vec<String>,
+    pub inverse_bind_matrices: Vec<[[f32; 4]; 4]>,
 }
 
 #[derive(Debug)]
@@ -153,6 +237,7 @@ pub enum GltfError {
     MissingPositions { mesh: String },
     AttributeCountMismatch { mesh: String },
     IndexOutOfRange { mesh: String },
+    JointOutOfRange { mesh: String },
 }
 
 impl fmt::Display for GltfError {
@@ -169,6 +254,9 @@ impl fmt::Display for GltfError {
                 write!(f, "a primitive of mesh \"{mesh}\" has attributes of different lengths")
             }
             GltfError::IndexOutOfRange { mesh } => write!(f, "a primitive of mesh \"{mesh}\" has an index out of range"),
+            GltfError::JointOutOfRange { mesh } => {
+                write!(f, "a primitive of mesh \"{mesh}\" references a joint its skin does not have")
+            }
         }
     }
 }
@@ -176,30 +264,13 @@ impl fmt::Display for GltfError {
 impl std::error::Error for GltfError {}
 
 pub fn read_glb_primitives(glb: &[u8], sub_mesh: Option<&str>) -> Result<Vec<GltfPrimitive>, GltfError> {
-    // todo: maybe support .gltf (JSON with base64 or external buffers)
-    if !glb.starts_with(b"glTF") {
-        return Err(GltfError::NotGlb);
-    }
-
-    let gltf = gltf::Gltf::from_slice(glb).map_err(GltfError::Gltf)?;
-
-    if let Some(uri) = gltf.buffers().find_map(|buffer| match buffer.source() {
-        Source::Uri(uri) => Some(uri.to_string()),
-        Source::Bin => None,
-    }) {
-        return Err(GltfError::ExternalBuffer(uri));
-    }
-
+    let gltf = parse_glb(glb)?;
     let blob = gltf.blob.as_deref();
     let mut primitives = Vec::new();
 
     match sub_mesh {
         Some(name) => {
-            let mesh = gltf
-                .meshes()
-                .find(|mesh| mesh.name() == Some(name))
-                .ok_or_else(|| GltfError::MeshNotFound(name.to_string()))?;
-
+            let mesh = find_mesh(&gltf, name)?;
             read_mesh(&mesh, blob, &Mat4x4::IDENTITY, &mut primitives)?;
         }
         None => {
@@ -216,6 +287,79 @@ pub fn read_glb_primitives(glb: &[u8], sub_mesh: Option<&str>) -> Result<Vec<Glt
     }
 
     Ok(primitives)
+}
+
+pub fn read_glb_skin(glb: &[u8], mesh_name: &str) -> Result<Option<GltfSkin>, GltfError> {
+    let gltf = parse_glb(glb)?;
+    let blob = gltf.blob.as_deref();
+    let mesh = find_mesh(&gltf, mesh_name)?;
+
+    let Some(skin) = gltf
+        .nodes()
+        .filter(|node| node.mesh().is_some_and(|node_mesh| node_mesh.index() == mesh.index()))
+        .find_map(|node| node.skin())
+    else {
+        return Ok(None);
+    };
+
+    let joint_names = skin
+        .joints()
+        .map(|joint| joint.name().unwrap_or_default().to_string())
+        .collect::<Vec<_>>();
+
+    let reader = skin.reader(|buffer| match buffer.source() {
+        Source::Bin => blob,
+        Source::Uri(_) => None,
+    });
+    let mut inverse_bind_matrices = reader
+        .read_inverse_bind_matrices()
+        .map(|iter| iter.collect::<Vec<_>>())
+        .unwrap_or_default();
+    inverse_bind_matrices.resize(joint_names.len(), Mat4x4::<f32>::IDENTITY.into_array());
+
+    for primitive in mesh.primitives() {
+        let reader = primitive.reader(|buffer| match buffer.source() {
+            Source::Bin => blob,
+            Source::Uri(_) => None,
+        });
+
+        if let Some(mut joints) = reader.read_joints(0).map(|joints| joints.into_u16())
+            && joints.any(|joints| joints.iter().any(|&joint| joint as usize >= joint_names.len()))
+        {
+            return Err(GltfError::JointOutOfRange {
+                mesh: mesh_name.to_string(),
+            });
+        }
+    }
+
+    Ok(Some(GltfSkin {
+        joint_names,
+        inverse_bind_matrices,
+    }))
+}
+
+fn parse_glb(glb: &[u8]) -> Result<gltf::Gltf, GltfError> {
+    // todo: maybe support .gltf (JSON with base64 or external buffers)
+    if !glb.starts_with(b"glTF") {
+        return Err(GltfError::NotGlb);
+    }
+
+    let gltf = gltf::Gltf::from_slice(glb).map_err(GltfError::Gltf)?;
+
+    if let Some(uri) = gltf.buffers().find_map(|buffer| match buffer.source() {
+        Source::Uri(uri) => Some(uri.to_string()),
+        Source::Bin => None,
+    }) {
+        return Err(GltfError::ExternalBuffer(uri));
+    }
+
+    Ok(gltf)
+}
+
+fn find_mesh<'a>(gltf: &'a gltf::Gltf, name: &str) -> Result<gltf::Mesh<'a>, GltfError> {
+    gltf.meshes()
+        .find(|mesh| mesh.name() == Some(name))
+        .ok_or_else(|| GltfError::MeshNotFound(name.to_string()))
 }
 
 fn read_node(
@@ -276,12 +420,16 @@ fn read_mesh(
         let tangents = reader.read_tangents().map(|iter| iter.collect::<Vec<_>>());
         let uvs = reader.read_tex_coords(0).map(|iter| iter.into_f32().collect::<Vec<_>>());
         let colors = reader.read_colors(0).map(|iter| iter.into_rgba_f32().collect::<Vec<_>>());
+        let joints = reader.read_joints(0).map(|iter| iter.into_u16().collect::<Vec<_>>());
+        let weights = reader.read_weights(0).map(|iter| iter.into_f32().collect::<Vec<_>>());
 
         let lengths = [
             normals.as_ref().map(Vec::len),
             tangents.as_ref().map(Vec::len),
             uvs.as_ref().map(Vec::len),
             colors.as_ref().map(Vec::len),
+            joints.as_ref().map(Vec::len),
+            weights.as_ref().map(Vec::len),
         ];
 
         if lengths.into_iter().flatten().any(|len| len != count) {
@@ -303,6 +451,8 @@ fn read_mesh(
             tangents,
             uvs,
             colors,
+            joints,
+            weights,
             indices: to_triangle_list(mode, &indices),
         };
 

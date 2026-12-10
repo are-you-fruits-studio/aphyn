@@ -151,7 +151,7 @@
 //! #### Bounds and frustum culling
 //!
 //! [`Aabb`] is an `f32` axis-aligned box; [`transformed`](Aabb::transformed) bounds the box
-//! after an affine matrix. [`Frustum::from_world_to_clip`] extracts the six inward planes of a
+//! after an affine matrix and [`union`](Aabb::union) bounds two boxes. [`Frustum::from_world_to_clip`] extracts the six inward planes of a
 //! projection (times view) matrix, and [`intersects_aabb`](Frustum::intersects_aabb) is a
 //! conservative test: it never rejects a box that touches the frustum, but may accept one just
 //! outside a corner.

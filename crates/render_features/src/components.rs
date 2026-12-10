@@ -1,5 +1,5 @@
 use aphyn_asset_storage::AssetHandle;
-use aphyn_ecs::Component;
+use aphyn_ecs::{Component, EntityId};
 use aphyn_ffi::FfiVec;
 use aphyn_math::Vec3;
 use aphyn_reflection::*;
@@ -16,6 +16,18 @@ pub struct MaterialComponent {
 #[derive(Default, Component, Clone, Serializable, Reflectable)]
 pub struct MeshComponent {
     pub mesh: AssetHandle<StandardMesh>,
+}
+
+#[repr(C)]
+#[derive(Default, Component, Clone, Serializable, Reflectable)]
+pub struct SkinnedMeshComponent {
+    pub joints: FfiVec<EntityId>,
+}
+
+#[repr(C)]
+#[derive(Default, Component, Clone, Serializable, Reflectable)]
+pub struct SkinnedMeshJointResolverComponent {
+    pub skeleton_root: EntityId,
 }
 
 #[repr(C)]

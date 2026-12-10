@@ -67,6 +67,41 @@
 //! render_api.convert_mesh(&mut mesh, MeshBatchingMode::Gpu);
 //! ```
 //!
+//! #### Skinned meshes
+//!
+//! [`create_skinned_mesh`](RenderApiResource::create_skinned_mesh) also takes a
+//! [`StandardMeshSkinData`]: one [`StandardSkinVertex`] (4 joint indices and weights) per vertex, an
+//! inverse bind matrix per joint (bind-pose mesh space to joint space) and the joint names. The mesh
+//! keeps it as a [`StandardMeshSkin`] ([`skin`](StandardMesh::skin)). Weights are sanitized on the way
+//! in ([`StandardSkinVertex::sanitized`]): weights of joints past the joint count are dropped, the rest
+//! sum to 1, and a vertex left without weight follows joint 0. A skin whose vertex count differs from
+//! the mesh's is logged and dropped. The skin also keeps, per joint, the mesh-space bounds of the
+//! vertices that joint influences ([`joint_bounds`](StandardMeshSkin::joint_bounds)), so a renderer can
+//! bound the deformed mesh from the joint matrices alone.
+//!
+//! Deforming is a compute pass: [`create_skinned_vertices`](RenderApiResource::create_skinned_vertices)
+//! makes the per-instance output ([`SkinnedVertices`]), and [`skin_mesh`](RenderApiResource::skin_mesh)
+//! writes `Σ weight · joint_matrices[joint]` applied to every vertex into
+//! [`SkinnedVertices::vertices`], a `StandardVertex` buffer drawn with the mesh's index buffer and
+//! `base_vertex` 0. `aphyn_render_features` does this for entities with a `SkinnedMeshComponent`.
+//!
+//! ```ignore
+//! use aphyn_math::Mat4x3;
+//! use aphyn_render::{MeshBatchingMode, StandardMeshSkinData, StandardSkinVertex};
+//!
+//! // `vertices` and `indices` as above, every vertex fully bound to joint 0
+//! let skin = StandardMeshSkinData {
+//!     vertices: vec![StandardSkinVertex { joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }; vertices.len()],
+//!     inverse_bind_matrices: vec![Mat4x3::IDENTITY],
+//!     joint_names: vec!["root".into()],
+//! };
+//! let mesh = render_api.create_skinned_mesh(MeshBatchingMode::Cpu, &vertices, &indices, skin, None);
+//!
+//! let skinned = render_api.create_skinned_vertices(&mesh).unwrap();
+//! // per joint: the joint's world matrix times its inverse bind matrix
+//! render_api.skin_mesh(&mesh, &[Mat4x3::offset(aphyn_math::Vec3::new(0.0, 1.0, 0.0))], &skinned);
+//! ```
+//!
 //! #### Uploading a texture to the GPU
 //!
 //! Upload raw pixel bytes as a [`StandardTexture`]. The [`FilterMode`] selects how the texture is
@@ -554,12 +589,29 @@
 //! (`x` capped at 65535 workgroups of 64). Each copy writes its params uniform and submits, so the
 //! defrag passes and batch copy of a frame run in order and before later draws.
 //!
+//! #### Mesh skinning
+//!
+//! The arena also owns `mesh_skinning.wgsl`, dispatched by [`RenderApiResource::skin_mesh`] with one
+//! invocation per vertex (same 2D workgroup layout). It binds four storage buffers: the
+//! [`SkinnedVertices`]' own data buffer (a 16-byte header `vertex_count, src_vertex_start, joint_count`,
+//! then 3 rows of 16 bytes per joint matrix), the source vertices (the mesh's own vertex buffer, or its
+//! arena page with `src_vertex_start` = the slot's first vertex, resolved at dispatch so a defrag that ran
+//! earlier in the frame is respected), the skin's vertex buffer (the [`StandardMeshSkin`] uploads its
+//! [`StandardSkinVertex`]es into a storage buffer of its own, outside the arena) and the output. Every
+//! [`SkinnedVertices`] has its own data buffer because buffer writes go through the queue: a shared one
+//! would hold only the last write when the frame is submitted. The shader copies the 16 vertex words,
+//! then overwrites position (blended matrix), normal (cofactor of the blended 3x3 times the sign of its
+//! determinant, which handles non-uniform scale), tangent direction (blended 3x3) and tangent
+//! handedness (flipped by a mirroring matrix). Joint indices are clamped to the joint count.
+//! [`SkinnedVertices::fits`] compares the vertex and joint counts it was created for; `skin_mesh`
+//! refuses a mismatch and an arena slot whose vertex count no longer matches the mesh.
+//!
 //! #### GPU assets and buffers
 //!
 //! The asset types hold core handles directly in `#[repr(C)]` fields and expose them through
 //! accessors: [`StandardTexture`] its texture and sampler, [`StandardMesh`] its storage (a private
 //! `MeshStorage`: its own vertex and index buffer, or an arena page and slot id), the RAM copy of its
-//! vertices and indices and the AABB computed once in `new` (not serialized), [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
+//! vertices and indices, the AABB computed once in `new` (not serialized) and its optional skin, [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
 //! its uniform and lights buffers, [`Shader`] its `GpuShader`, and [`ComputeShader`] its
 //! `GpuComputeShader`. Meshes, textures and both shader kinds keep their optional asset metadata so the
 //! asset can be saved back.
@@ -748,7 +800,7 @@
 //! shaders `mesh_defrag.wgsl` and `mesh_batch_copy.wgsl`; its `MeshCopyRequest` must match
 //! [`BatchRequest`], and `MESH_VERTEX_WORDS` / `INSTANCE_WORDS` the sizes of [`StandardVertex`] and
 //! [`StandardInstance`]. The `engine_shaders_are_valid` unit test
-//! composes every library, `mip_fill_shader.wgsl`, the four `spd_downsample.wgsl` variants, `shader_shadow_caster.wgsl`, `shader_skybox_gradient.wgsl`, both mesh copy shaders, and the seven `shader_standard.wgsl` define sets,
+//! composes every library, `mip_fill_shader.wgsl`, the four `spd_downsample.wgsl` variants, `shader_shadow_caster.wgsl`, `shader_skybox_gradient.wgsl`, both mesh copy shaders, `mesh_skinning.wgsl`, and the seven `shader_standard.wgsl` define sets,
 //! and `custom_shader_with_user_library_is_valid` composes a custom standard shader with a user
 //! library; both validate with `naga`, so no GPU is needed. The composer uses std types because it
 //! runs at shader creation and is not stored in the world.
@@ -775,6 +827,9 @@ pub use buffers::*;
 
 mod mesh_arena;
 pub use mesh_arena::*;
+
+mod skinning;
+pub use skinning::*;
 
 // todo
 // pub use render_graph::*;
