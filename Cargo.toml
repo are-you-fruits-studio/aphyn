@@ -48,7 +48,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.28.0"
+version = "0.28.1"
 license = "MIT OR Apache-2.0"
 
 [package]
