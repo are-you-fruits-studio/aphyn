@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use aphyn_animation::AnimationClip;
-use aphyn_asset_storage::AssetStorageResource;
+use aphyn_asset_storage::{AssetStorageResource, StructAssetsStorage};
 use aphyn_audio::AudioClip;
 use aphyn_ecs::*;
 use aphyn_ffi::{FfiIndexMap, FfiString};
@@ -15,7 +15,10 @@ use aphyn_serialization::*;
 use aphyn_serialization_ecs::SerializersResource;
 use aphyn_ui::Font;
 
-use crate::{AssetHandleCtx, AssetHandleCtxKey, EntityIdCtx, EntityIdCtxKey, save_load_with_asset_serializers_from_world};
+use crate::{
+    AssetHandleCtx, AssetHandleCtxKey, EntityIdCtx, EntityIdCtxKey, StructAssetHandleCtx, StructAssetHandleCtxKey,
+    save_load_with_asset_serializers_from_world,
+};
 
 pub fn deserialize_entities_no_deps(
     mut ctx: SerializerCtx<PureSerializerCtxState>,
@@ -79,6 +82,7 @@ pub fn instantiate_serialized_entities(
         let cubemap_entry = res
             .get::<AssetStorageResource<StandardCubemap>>()
             .map(AssetHandleCtx::Registered);
+        let struct_entry = res.get::<StructAssetsStorage>().map(StructAssetHandleCtx::Registered);
 
         let mut context = ContextData::new().with::<EntityIdCtxKey>(&entity_ids);
         insert_optional::<AssetHandleCtxKey<StandardTexture>>(&mut context, &entries.0);
@@ -95,6 +99,7 @@ pub fn instantiate_serialized_entities(
         insert_optional::<AssetHandleCtxKey<Scene>>(&mut context, &scene_entry);
         insert_optional::<AssetHandleCtxKey<StandardTextureArray>>(&mut context, &texture_array_entry);
         insert_optional::<AssetHandleCtxKey<StandardCubemap>>(&mut context, &cubemap_entry);
+        insert_optional::<StructAssetHandleCtxKey>(&mut context, &struct_entry);
 
         let mut err_handler = |err| println!("[{}:{}] {err}", file!(), line!());
         let mut serializer_ctx = serializers.to_ctx_state(&context, res.types()).into_ctx(&mut err_handler);
@@ -270,5 +275,63 @@ impl<'a> EntityIdDecoder<'a> {
             Self::World(ent) => ent.decode_entity_from_id(id),
             Self::Restricted(map) => map.get(&id).copied().unwrap_or(EntityId::EMPTY),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aphyn_asset_storage::{StructAssetHandle, StructAssetsStorage};
+    use aphyn_ecs::*;
+    use aphyn_ffi::FfiIndexMap;
+    use aphyn_prefab::{SerializedEntities, SerializedEntityComponents};
+    use aphyn_serialization::*;
+    use aphyn_serialization_ecs::SerializersResourceBuilder;
+
+    use super::instantiate_serialized_entities;
+    use crate::{StructAssetHandleSerializer, register_asset_loading_serializers};
+
+    struct Stats;
+
+    #[repr(C)]
+    #[derive(Component, Default, Serializable)]
+    struct Unit {
+        stats: StructAssetHandle<Stats>,
+    }
+
+    #[test]
+    fn instantiated_component_resolves_its_struct_asset() {
+        let mut builder = WorldDataBuilder::default();
+        let types = builder.types().clone();
+
+        let mut serializers = SerializersResourceBuilder::default();
+        register_asset_loading_serializers(&types, &mut serializers);
+        serializers.register(&types, "test::Unit", StandardSerializer::<Unit>::default());
+        serializers.register(
+            &types,
+            "aphyn::StructAssetHandle<test::Stats>",
+            StructAssetHandleSerializer::<Stats>::new(),
+        );
+        builder.immutable_resources().insert(serializers);
+
+        let mut storage = StructAssetsStorage::new();
+        let stats = storage.insert(Stats, &types);
+        storage.register("stats/a.asset".into(), stats);
+        builder.resources_mut().insert(storage);
+
+        let mut components = FfiIndexMap::default();
+        components.insert(
+            "test::Unit".into(),
+            SerializedValue::from_json(&serde_json::json!({ "stats": "stats/a.asset" })),
+        );
+        let mut entities = FfiIndexMap::default();
+        entities.insert(1, SerializedEntityComponents(components));
+
+        let mut world = builder.build();
+        let mut world = world.as_mut();
+        let imm = world.immutable_resources();
+        let (res, mut ent, _) = world.as_tuple_mut();
+        let ids = instantiate_serialized_entities(res.as_ref(), imm, ent.as_mut(), &SerializedEntities(entities));
+
+        assert_eq!(ent.get_component::<Unit>(ids[&1]).unwrap().stats, stats);
     }
 }

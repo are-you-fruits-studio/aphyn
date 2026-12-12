@@ -324,7 +324,7 @@
 //!
 //! Struct assets live type-erased in one `StructAssetsStorage`, so every builder above adds a single
 //! non-generic entry for them, whatever the game's types: [`StructAssetHandleCtx`] (key
-//! [`StructAssetHandleCtxKey`]; `Registered` for saving, `RegisteredLocked` for single loads,
+//! [`StructAssetHandleCtxKey`]; `Registered` for saving and instantiating, `RegisteredLocked` for single loads,
 //! `LoadTransitively` for transitive loads) and, in [`load_asset_single`], a [`DirectStructAssetLoadCtx`].
 //! The struct entry and the `AssetHandleCtx` entries sit in the same context, so a struct asset's
 //! `AssetHandle` fields and any asset's `StructAssetHandle` fields load and save through each other.
@@ -451,7 +451,8 @@
 //! new entities (`0` is the empty entity) and whose `AssetHandleCtx::Registered` entry per asset
 //! type resolves an asset key to the handle already registered under it in the world's
 //! `AssetStorageResource` (textures, texture arrays, cube maps, materials, meshes, audio clips, shaders, compute shaders, fonts,
-//! prefabs, multi-prefabs). It loads nothing: a key that isn't registered, or a missing storage (no entry), reports an error and leaves
+//! prefabs, multi-prefabs) and a `StructAssetHandleCtx::Registered` entry does the same for struct
+//! assets. It loads nothing: a key that isn't registered, or a missing storage (no entry), reports an error and leaves
 //! the handle empty. [`instantiate_prefab`] returns the
 //! entity of the first id (the root); [`instantiate_multi_prefab`] returns nothing.
 //! [`record_serialized_entities`] serializes the given entities with entity references mapped
