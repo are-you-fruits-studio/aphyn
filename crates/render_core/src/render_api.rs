@@ -33,6 +33,9 @@ use crate::{
         GpuVertexBufferLayout, GpuVertexBufferLayoutEntryTy,
     },
     compute_pipeline_name,
+    pending_commands::{
+        AttachmentKey, ComputePassState, GpuSyncBatchingMode, PendingCommands, RenderPassDraw, RenderPassKey, RenderPassState,
+    },
 };
 
 #[repr(C)]
@@ -866,6 +869,10 @@ fn supports_indirect_draws(adapter: &wgpu::Adapter) -> bool {
         .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
 }
 
+fn is_debug_groups_env_set() -> bool {
+    std::env::var("APHYN_RENDER_DEBUG_GROUPS").is_ok_and(|value| value == "1" || value == "true")
+}
+
 fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)> {
     let mut required_limits = wgpu::Limits::default();
 
@@ -892,47 +899,6 @@ fn request_device(adapter: &wgpu::Adapter) -> Option<(wgpu::Device, wgpu::Queue)
     }
 }
 
-struct PendingCommands {
-    should_batch: bool,
-    encoder: Option<wgpu::CommandEncoder>,
-    buffers: Vec<wgpu::CommandBuffer>,
-}
-
-impl Default for PendingCommands {
-    fn default() -> Self {
-        Self {
-            should_batch: true,
-            encoder: None,
-            buffers: Vec::new(),
-        }
-    }
-}
-
-impl PendingCommands {
-    fn is_empty(&self) -> bool {
-        self.encoder.is_none() && self.buffers.is_empty()
-    }
-
-    // submits under the lock, so commands recorded by several threads reach the queue in recording order
-    fn submit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        if self.is_empty() {
-            return true;
-        }
-
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
-        let batched = self.encoder.take().map(wgpu::CommandEncoder::finish);
-        queue.submit(self.buffers.drain(..).chain(batched));
-
-        if let Some(err) = pollster::block_on(scope.pop()) {
-            println!("failed to submit commands: {err}");
-            return false;
-        }
-
-        true
-    }
-}
-
 struct RenderApiInner {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -943,6 +909,7 @@ struct RenderApiInner {
     // never locked while `state` is held
     commands: Mutex<PendingCommands>,
     supports_indirect_draws: bool,
+    has_debug_groups: bool,
 }
 
 impl RenderApiInner {
@@ -1007,6 +974,7 @@ impl RenderApiInner {
             state: Default::default(),
             commands: Default::default(),
             supports_indirect_draws,
+            has_debug_groups: is_debug_groups_env_set(),
         })
     }
 
@@ -1021,19 +989,20 @@ impl RenderApiInner {
             surface: None,
             state: Default::default(),
             commands: Default::default(),
+            has_debug_groups: is_debug_groups_env_set(),
         })
     }
 
-    fn should_batch_command_buffers(&self) -> bool {
-        self.commands.lock().unwrap().should_batch
+    fn sync_batching_mode(&self) -> GpuSyncBatchingMode {
+        self.commands.lock().unwrap().mode
     }
 
-    fn set_should_batch_command_buffers(&self, should_batch: bool) {
+    fn set_sync_batching_mode(&self, mode: GpuSyncBatchingMode) {
         let mut commands = self.commands.lock().unwrap();
 
-        if commands.should_batch != should_batch {
+        if commands.mode != mode {
             commands.submit(&self.device, &self.queue);
-            commands.should_batch = should_batch;
+            commands.mode = mode;
         }
     }
 
@@ -1042,28 +1011,21 @@ impl RenderApiInner {
     }
 
     fn record(&self, error_context: &str, encode: impl FnOnce(&mut wgpu::CommandEncoder)) -> bool {
-        let create_encoder = |label| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
-        };
-
         {
             let mut commands = self.commands.lock().unwrap();
 
-            if commands.should_batch {
+            if commands.mode.has_shared_encoder() {
                 // wgpu reports errors of a shared encoder only when it is finished, at the flush
-                encode(
-                    commands
-                        .encoder
-                        .get_or_insert_with(|| create_encoder("aphyn batched command encoder")),
-                );
+                encode(commands.shared_encoder(&self.device));
                 return true;
             }
         }
 
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
 
-        let mut encoder = create_encoder("aphyn command encoder");
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("aphyn command encoder"),
+        });
         encode(&mut encoder);
         let buffer = encoder.finish();
 
@@ -1072,9 +1034,75 @@ impl RenderApiInner {
             return false;
         }
 
-        self.commands.lock().unwrap().buffers.push(buffer);
+        self.commands.lock().unwrap().push_buffer(&self.device, &self.queue, buffer)
+    }
 
-        true
+    // a pass without a key is never shared with other operations
+    fn record_render_pass(
+        &self,
+        error_context: &str,
+        key: Option<RenderPassKey>,
+        attachment_size: Option<[usize; 2]>,
+        desc: &wgpu::RenderPassDescriptor,
+        encode: impl FnOnce(&mut wgpu::RenderPass, &mut RenderPassState),
+    ) -> bool {
+        if let Some(key) = key {
+            let mut commands = self.commands.lock().unwrap();
+
+            if commands.mode == GpuSyncBatchingMode::Passes {
+                let (pass, state) = commands.shared_render_pass(&self.device, key, attachment_size, desc);
+
+                if self.has_debug_groups {
+                    pass.push_debug_group(desc.label.unwrap_or_default());
+                }
+                encode(pass, state);
+                if self.has_debug_groups {
+                    pass.pop_debug_group();
+                }
+
+                return true;
+            }
+        }
+
+        self.record(error_context, |encoder| {
+            encode(
+                &mut encoder.begin_render_pass(desc),
+                &mut RenderPassState::new(attachment_size),
+            );
+        })
+    }
+
+    fn record_compute_pass(
+        &self,
+        error_context: &str,
+        label: &str,
+        encode: impl FnOnce(&mut wgpu::ComputePass, &mut ComputePassState),
+    ) -> bool {
+        {
+            let mut commands = self.commands.lock().unwrap();
+
+            if commands.mode == GpuSyncBatchingMode::Passes {
+                let (pass, state) = commands.shared_compute_pass(&self.device);
+
+                if self.has_debug_groups {
+                    pass.push_debug_group(label);
+                }
+                encode(pass, state);
+                if self.has_debug_groups {
+                    pass.pop_debug_group();
+                }
+
+                return true;
+            }
+        }
+
+        self.record(error_context, |encoder| {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: None,
+            });
+            encode(&mut pass, &mut ComputePassState::default());
+        })
     }
 
     fn surface_size(&self) -> [usize; 2] {
@@ -1573,8 +1601,8 @@ impl RenderApiInner {
             .iter()
             .map(|color| mip_size(color.texture, color.mip_level))
             .chain(depth.map(|depth| mip_size(depth.texture, depth.mip_level)));
-        let first_size = sizes.next();
-        if sizes.any(|size| Some(size) != first_size) {
+        let attachment_size = sizes.next();
+        if sizes.any(|size| Some(size) != attachment_size) {
             return false;
         }
 
@@ -1636,14 +1664,35 @@ impl RenderApiInner {
                 stencil_ops: None,
             });
 
-        self.record("failed to clear textures", |encoder| {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        // draws have at most one color target, so they can't join a clear of several
+        let key = (colors.len() <= 1).then(|| RenderPassKey {
+            target: colors.first().map(|color| AttachmentKey {
+                texture: color.texture.id,
+                mip_level: color.mip_level,
+                layer: color.layer,
+            }),
+            depth: depth.map(|depth| AttachmentKey {
+                texture: depth.texture.id,
+                mip_level: depth.mip_level,
+                layer: depth.layer,
+            }),
+            is_loading: false,
+            is_depth_read_only: false,
+            is_depth_bound: false,
+        });
+
+        self.record_render_pass(
+            "failed to clear textures",
+            key,
+            attachment_size,
+            &wgpu::RenderPassDescriptor {
                 label: Some(label.unwrap_or("aphyn clear pass")),
                 color_attachments: &color_attachments,
                 depth_stencil_attachment,
                 ..Default::default()
-            });
-        })
+            },
+            |_, _| {},
+        )
     }
 
     fn copy_texture(&self, src: &GpuTexture, dst: &GpuTexture) -> bool {
@@ -2041,17 +2090,11 @@ impl RenderApiInner {
             (shader.pipeline().clone(), bind_groups, indirect_buffer)
         };
 
-        self.record("failed to dispatch", |encoder| {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(label_from_ffi(label).unwrap_or("aphyn compute pass")),
-                timestamp_writes: None,
-            });
+        let label = label_from_ffi(label).unwrap_or("aphyn compute pass");
 
-            compute_pass.set_pipeline(&pipeline);
-            for (i, bind_group) in bind_groups.iter().enumerate() {
-                compute_pass.set_bind_group(i as u32, bind_group, &[]);
-            }
-            dispatch(&mut compute_pass, indirect_buffer.as_ref());
+        self.record_compute_pass("failed to dispatch", label, |compute_pass, state| {
+            state.apply(compute_pass, &pipeline, &bind_groups);
+            dispatch(compute_pass, indirect_buffer.as_ref());
         })
     }
 
@@ -2161,33 +2204,20 @@ impl RenderApiInner {
             !shader_handle.desc.depth_write && pass_depth.is_some_and(|depth| matches!(depth.ops, GpuPassOps::Load));
 
         // wgpu reports these only when the encoder is finished, which for a batched encoder would drop the whole batch
-        let attachments = pass_target
-            .map(|target| (target.view, target.mip_level, target.layer))
-            .into_iter()
-            .chain(pass_depth.map(|depth| (depth.view, depth.mip_level, depth.layer)));
-        let mut writable_attachments = pass_target
-            .map(|target| (target.view, target.mip_level, target.layer))
-            .into_iter()
-            .chain(
-                pass_depth
-                    .filter(|_| !is_depth_read_only)
-                    .map(|depth| (depth.view, depth.mip_level, depth.layer)),
-            );
-        let is_attachment_bound = writable_attachments.any(|(attachment, attachment_mip_level, attachment_layer)| {
-            bind_group_entries.iter().any(|entry| match entry.resource {
-                FfiBinding::Texture {
-                    texture,
-                    mip_level,
-                    layer,
-                } => {
-                    texture.id == attachment.id
-                        && mip_level.into_option().is_none_or(|level| level == attachment_mip_level)
-                        && layer.into_option().is_none_or(|layer| layer == attachment_layer)
-                }
-                _ => false,
-            })
+        let target_key = pass_target.map(|target| AttachmentKey {
+            texture: target.view.id,
+            mip_level: target.mip_level,
+            layer: target.layer,
         });
-        if is_attachment_bound {
+        let depth_key = pass_depth.map(|depth| AttachmentKey {
+            texture: depth.view.id,
+            mip_level: depth.mip_level,
+            layer: depth.layer,
+        });
+        let is_depth_bound = depth_key.is_some_and(|depth| is_attachment_bound(bind_group_entries, depth));
+        if target_key.is_some_and(|target| is_attachment_bound(bind_group_entries, target))
+            || (is_depth_bound && !is_depth_read_only)
+        {
             return false;
         }
 
@@ -2199,9 +2229,10 @@ impl RenderApiInner {
 
         let attachment_size = match &surface_target {
             Some(surface) => Some(surface.size),
-            None => attachments
-                .map(|(attachment, mip_level, _)| attachment.size.map(|x| (x >> mip_level).max(1)))
-                .next(),
+            None => pass_target
+                .map(|target| (target.view, target.mip_level))
+                .or(pass_depth.map(|depth| (depth.view, depth.mip_level)))
+                .map(|(attachment, mip_level)| attachment.size.map(|x| (x >> mip_level).max(1))),
         };
         let is_scissor_outside = scissor.zip(attachment_size).is_some_and(|(scissor, [width, height])| {
             scissor.x.checked_add(scissor.width).is_none_or(|end| end > width)
@@ -2210,6 +2241,17 @@ impl RenderApiInner {
         if is_scissor_outside {
             return false;
         }
+
+        // merging draws that write storage resources would drop the barriers between them or fail the pass validation
+        let can_share_pass = surface_target.is_none() && !has_writable_storage_bindings(shader_handle.bind_group_layouts());
+        let key = can_share_pass.then(|| RenderPassKey {
+            target: target_key,
+            depth: depth_key,
+            is_loading: pass_target.is_none_or(|target| matches!(target.ops, GpuPassOps::Load))
+                && pass_depth.is_none_or(|depth| matches!(depth.ops, GpuPassOps::Load)),
+            is_depth_read_only,
+            is_depth_bound,
+        });
 
         let (pipeline, bind_groups, target, depth, vertex_buffers, index_buffer, indirect_buffer) = {
             let mut state = self.state.lock().unwrap();
@@ -2339,46 +2381,55 @@ impl RenderApiInner {
                 stencil_ops: None,
             });
 
-        self.record("failed to draw", |encoder| {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        self.record_render_pass(
+            "failed to draw",
+            key,
+            attachment_size,
+            &wgpu::RenderPassDescriptor {
                 label: Some(label_from_ffi(label).unwrap_or("aphyn render pass")),
                 color_attachments: &color_attachments,
                 depth_stencil_attachment,
                 ..Default::default()
-            });
-
-            render_pass.set_pipeline(&pipeline);
-            for (i, bind_group) in bind_groups.iter().enumerate() {
-                render_pass.set_bind_group(i as u32, bind_group, &[]);
-            }
-            for (i, buffer) in vertex_buffers.iter().enumerate() {
-                render_pass.set_vertex_buffer(i as u32, buffer.slice(..));
-            }
-            if let Some(buffer) = index_buffer {
-                render_pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            if let Some(viewport) = viewport {
-                render_pass.set_viewport(
-                    viewport.x,
-                    viewport.y,
-                    viewport.width,
-                    viewport.height,
-                    viewport.min_depth,
-                    viewport.max_depth,
+            },
+            |render_pass, state| {
+                state.apply(
+                    render_pass,
+                    &RenderPassDraw {
+                        pipeline: &pipeline,
+                        bind_groups: &bind_groups,
+                        vertex_buffers: &vertex_buffers,
+                        index_buffer: index_buffer.as_ref(),
+                        viewport: viewport.copied(),
+                        scissor: scissor.copied(),
+                    },
                 );
-            }
-            if let Some(scissor) = scissor {
-                render_pass.set_scissor_rect(
-                    scissor.x as u32,
-                    scissor.y as u32,
-                    scissor.width as u32,
-                    scissor.height as u32,
-                );
-            }
-
-            draw(&mut render_pass, indirect_buffer.as_ref());
-        })
+                draw(render_pass, indirect_buffer.as_ref());
+            },
+        )
     }
+}
+
+fn is_attachment_bound(bind_group_entries: &[FfiBindGroupEntry], attachment: AttachmentKey) -> bool {
+    bind_group_entries.iter().any(|entry| match entry.resource {
+        FfiBinding::Texture {
+            texture,
+            mip_level,
+            layer,
+        } => {
+            texture.id == attachment.texture
+                && mip_level.into_option().is_none_or(|level| level == attachment.mip_level)
+                && layer.into_option().is_none_or(|layer| layer == attachment.layer)
+        }
+        _ => false,
+    })
+}
+
+fn has_writable_storage_bindings(layouts: &[FfiVec<GpuBindGroupLayoutEntry>]) -> bool {
+    layouts.iter().flat_map(|layout| layout.iter()).any(|entry| match entry.ty {
+        GpuBindingTy::StorageBuffer { read_only } => !read_only,
+        GpuBindingTy::StorageTexture { access, .. } => access != GpuStorageTextureAccess::ReadOnly,
+        _ => false,
+    })
 }
 
 // the indirect usage conflicts with a writable storage binding of the same buffer
@@ -2654,8 +2705,8 @@ struct RenderApiVTable {
     ) -> FfiOption<FfiVec<u8>>,
     read_buffer_fn: unsafe extern "C-unwind" fn(this: *const c_void, id: VersionIndex, size: usize) -> FfiOption<FfiVec<u8>>,
     flush_fn: unsafe extern "C-unwind" fn(this: *const c_void),
-    should_batch_command_buffers_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> bool,
-    set_should_batch_command_buffers_fn: unsafe extern "C-unwind" fn(this: *const c_void, should_batch: bool),
+    sync_batching_mode_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> GpuSyncBatchingMode,
+    set_sync_batching_mode_fn: unsafe extern "C-unwind" fn(this: *const c_void, mode: GpuSyncBatchingMode),
     clone_fn: unsafe extern "C-unwind" fn(this: *const c_void) -> FfiDroppable,
 }
 
@@ -2909,11 +2960,11 @@ impl RenderApi {
         unsafe extern "C-unwind" fn ffi_flush(this: *const c_void) {
             unsafe { inner_ref(this) }.flush();
         }
-        unsafe extern "C-unwind" fn ffi_should_batch_command_buffers(this: *const c_void) -> bool {
-            unsafe { inner_ref(this) }.should_batch_command_buffers()
+        unsafe extern "C-unwind" fn ffi_sync_batching_mode(this: *const c_void) -> GpuSyncBatchingMode {
+            unsafe { inner_ref(this) }.sync_batching_mode()
         }
-        unsafe extern "C-unwind" fn ffi_set_should_batch_command_buffers(this: *const c_void, should_batch: bool) {
-            unsafe { inner_ref(this) }.set_should_batch_command_buffers(should_batch)
+        unsafe extern "C-unwind" fn ffi_set_sync_batching_mode(this: *const c_void, mode: GpuSyncBatchingMode) {
+            unsafe { inner_ref(this) }.set_sync_batching_mode(mode)
         }
         unsafe extern "C-unwind" fn ffi_clone(this: *const c_void) -> FfiDroppable {
             FfiDroppable::new(Arc::clone(unsafe { &*(this as *const Arc<RenderApiInner>) }))
@@ -2951,8 +3002,8 @@ impl RenderApi {
                 read_texture_fn: ffi_read_texture,
                 read_buffer_fn: ffi_read_buffer,
                 flush_fn: ffi_flush,
-                should_batch_command_buffers_fn: ffi_should_batch_command_buffers,
-                set_should_batch_command_buffers_fn: ffi_set_should_batch_command_buffers,
+                sync_batching_mode_fn: ffi_sync_batching_mode,
+                set_sync_batching_mode_fn: ffi_set_sync_batching_mode,
                 clone_fn: ffi_clone,
             }),
         }
@@ -2985,12 +3036,12 @@ impl RenderApi {
         unsafe { (self.vtable.flush_fn)(self.data.get()) }
     }
 
-    pub fn should_batch_command_buffers(&self) -> bool {
-        unsafe { (self.vtable.should_batch_command_buffers_fn)(self.data.get()) }
+    pub fn sync_batching_mode(&self) -> GpuSyncBatchingMode {
+        unsafe { (self.vtable.sync_batching_mode_fn)(self.data.get()) }
     }
 
-    pub fn set_should_batch_command_buffers(&self, should_batch: bool) {
-        unsafe { (self.vtable.set_should_batch_command_buffers_fn)(self.data.get(), should_batch) }
+    pub fn set_sync_batching_mode(&self, mode: GpuSyncBatchingMode) {
+        unsafe { (self.vtable.set_sync_batching_mode_fn)(self.data.get(), mode) }
     }
 
     pub fn create_vertex_buffer(&self, label: Option<&str>, len: usize, layout: GpuVertexBufferLayout) -> GpuVertexBuffer {
@@ -4814,7 +4865,7 @@ mod tests {
         let Some(api) = RenderApi::new_headless() else {
             return;
         };
-        api.set_should_batch_command_buffers(false);
+        api.set_sync_batching_mode(GpuSyncBatchingMode::QueueUploads);
 
         let writing = GpuShaderDesc {
             depth_compare: GpuCompareFunction::Always,
@@ -5007,8 +5058,8 @@ mod tests {
             return;
         };
 
-        for should_batch in [true, false] {
-            api.set_should_batch_command_buffers(should_batch);
+        for mode in SYNC_BATCHING_MODES {
+            api.set_sync_batching_mode(mode);
 
             std::thread::scope(|scope| {
                 for _ in 0..4 {
@@ -5040,17 +5091,24 @@ mod tests {
         }
     }
 
+    const SYNC_BATCHING_MODES: [GpuSyncBatchingMode; 4] = [
+        GpuSyncBatchingMode::Passes,
+        GpuSyncBatchingMode::CommandBuffers,
+        GpuSyncBatchingMode::QueueUploads,
+        GpuSyncBatchingMode::None,
+    ];
+
     fn has_pending_commands(api: &RenderApi) -> bool {
         !api.inner().commands.lock().unwrap().is_empty()
     }
 
     #[test]
-    fn batches_command_buffers_by_default() {
+    fn batches_passes_by_default() {
         let Some(api) = RenderApi::new_headless() else {
             return;
         };
 
-        assert!(api.should_batch_command_buffers());
+        assert_eq!(api.sync_batching_mode(), GpuSyncBatchingMode::Passes);
     }
 
     #[test]
@@ -5075,8 +5133,8 @@ mod tests {
             ..pass_without_target(&shader)
         };
 
-        for should_batch in [true, false] {
-            api.set_should_batch_command_buffers(should_batch);
+        for mode in SYNC_BATCHING_MODES {
+            api.set_sync_batching_mode(mode);
 
             let pending_after: [&dyn Fn() -> bool; 5] = [
                 &|| api.draw(&pass, 0..3, 0..1),
@@ -5091,7 +5149,8 @@ mod tests {
                 assert!(op());
 
                 // the last op flushes even without a surface
-                assert_eq!(has_pending_commands(&api), i < 4, "{should_batch} {i}");
+                let is_pending = i < 4 && mode != GpuSyncBatchingMode::None;
+                assert_eq!(has_pending_commands(&api), is_pending, "{mode:?} {i}");
                 api.flush();
             }
 
@@ -5122,17 +5181,299 @@ mod tests {
         let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
 
         assert!(api.clear_color_texture(None, &target, 0, 0, [0.0; 4]));
-        api.set_should_batch_command_buffers(true);
+        api.set_sync_batching_mode(GpuSyncBatchingMode::Passes);
         assert!(has_pending_commands(&api));
 
-        api.set_should_batch_command_buffers(false);
+        api.set_sync_batching_mode(GpuSyncBatchingMode::QueueUploads);
         assert!(!has_pending_commands(&api));
-        assert!(!api.should_batch_command_buffers());
+        assert_eq!(api.sync_batching_mode(), GpuSyncBatchingMode::QueueUploads);
 
         assert!(api.clear_color_texture(None, &target, 0, 0, [0.0; 4]));
-        api.set_should_batch_command_buffers(true);
+        api.set_sync_batching_mode(GpuSyncBatchingMode::Passes);
         assert!(!has_pending_commands(&api));
-        assert!(api.should_batch_command_buffers());
+        assert_eq!(api.sync_batching_mode(), GpuSyncBatchingMode::Passes);
+    }
+
+    fn load_pass<'a>(shader: &'a GpuShader, target: &'a GpuTexture) -> GpuRenderPass<'a> {
+        GpuRenderPass {
+            target: Some(GpuRenderPassTarget {
+                view: target,
+                mip_level: 0,
+                layer: 0,
+                ops: GpuPassOps::Load,
+            }),
+            ..pass_without_target(shader)
+        }
+    }
+
+    fn begun_passes(api: &RenderApi) -> usize {
+        std::mem::take(&mut api.inner().commands.lock().unwrap().begun_passes)
+    }
+
+    #[test]
+    fn merges_consecutive_render_passes_with_the_same_attachments() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
+        let other = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 2);
+        let draw = |pass: &GpuRenderPass| assert!(api.draw(pass, 0..3, 0..1));
+
+        assert!(api.clear_color_texture(None, &target, 0, 0, [0.0; 4]));
+        draw(&load_pass(&shader, &target));
+        draw(&load_pass(&shader, &target));
+        assert_eq!(begun_passes(&api), 1, "clear and draws");
+
+        draw(&load_pass(&shader, &other));
+        draw(&load_pass(&shader, &target));
+        assert_eq!(begun_passes(&api), 2, "other target");
+
+        let mut other_mip = load_pass(&shader, &target);
+        other_mip.target.as_mut().unwrap().mip_level = 1;
+        draw(&other_mip);
+        assert_eq!(begun_passes(&api), 1, "other mip level");
+
+        assert!(api.clear_color_texture(None, &target, 1, 0, [0.0; 4]));
+        assert_eq!(begun_passes(&api), 1, "clear");
+
+        draw(&load_pass(&shader, &target));
+        assert!(api.copy_texture(&target, &other));
+        draw(&load_pass(&shader, &target));
+        assert_eq!(begun_passes(&api), 2, "copy in between");
+
+        assert!(api.inner().flush());
+        draw(&load_pass(&shader, &target));
+        assert_eq!(begun_passes(&api), 1, "flush in between");
+
+        assert!(api.inner().flush());
+        assert!(!has_pending_commands(&api));
+    }
+
+    #[test]
+    fn merged_draws_do_not_leak_state() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_shader(None, UNIFORM_COLOR_WGSL, GpuShaderDesc::default()).unwrap();
+        let white = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 1], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let [red, blue] = [[1.0f32, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]].map(|rgba| {
+            let buffer = api.create_uniform_storage_buffer(None, 16);
+            let bytes = rgba.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<_>>();
+            assert!(api.write_uniform_storage_buffer_with(&buffer, 0, 16, |mut writer| writer.copy_from_slice(&bytes)));
+            buffer
+        });
+        let red: &[&[_]] = &[&[(0, GpuBinding::Buffer(&red))]];
+        let blue: &[&[_]] = &[&[(0, GpuBinding::Buffer(&blue))]];
+        let column = |x| GpuScissor {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+
+        for mode in SYNC_BATCHING_MODES {
+            api.set_sync_batching_mode(mode);
+
+            assert!(api.clear_color_texture(None, &target, 0, 0, [0.0; 4]));
+            let passes = [
+                GpuRenderPass {
+                    scissor: Some(column(0)),
+                    ..load_pass(&white, &target)
+                },
+                GpuRenderPass {
+                    bind_groups: red,
+                    ..load_pass(&shader, &target)
+                },
+                GpuRenderPass {
+                    bind_groups: blue,
+                    scissor: Some(column(1)),
+                    ..load_pass(&shader, &target)
+                },
+                GpuRenderPass {
+                    viewport: Some(GpuViewport {
+                        x: 2.0,
+                        y: 0.0,
+                        width: 1.0,
+                        height: 1.0,
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                    }),
+                    ..load_pass(&white, &target)
+                },
+                GpuRenderPass {
+                    bind_groups: blue,
+                    scissor: Some(column(3)),
+                    ..load_pass(&shader, &target)
+                },
+            ];
+            for pass in &passes {
+                assert!(api.draw(pass, 0..3, 0..1));
+            }
+            assert_eq!(begun_passes(&api), (mode == GpuSyncBatchingMode::Passes) as usize, "{mode:?}");
+
+            assert_eq!(
+                read_texture_rgba8(&api, &target, 0),
+                [[255, 0, 0, 255], [0, 0, 255, 255], [255; 4], [0, 0, 255, 255]].concat(),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn merges_read_only_depth_draws_unless_they_sample_the_depth() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let desc = |depth_write| GpuShaderDesc {
+            depth_compare: GpuCompareFunction::Always,
+            depth_write,
+            ..Default::default()
+        };
+        let writing = api.create_shader(None, FULLSCREEN_WGSL, desc(true)).unwrap();
+        let read_only = api.create_shader(None, FULLSCREEN_WGSL, desc(false)).unwrap();
+        let sampling = api.create_shader(None, SAMPLE_DEPTH_WGSL, desc(false)).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let depth = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Depth32Float, 1);
+        let depth_binding = GpuBinding::Texture {
+            texture: &depth,
+            mip_level: None,
+            layer: None,
+        };
+        let depth_groups: &[&[_]] = &[&[(0, depth_binding)]];
+        let no_groups: &[&[_]] = &[];
+
+        let draw = |shader, bind_groups| {
+            let pass = GpuRenderPass {
+                depth: Some(GpuRenderPassDepth {
+                    view: &depth,
+                    mip_level: 0,
+                    layer: 0,
+                    ops: GpuPassOps::Load,
+                }),
+                bind_groups,
+                ..load_pass(shader, &target)
+            };
+            assert!(api.draw(&pass, 0..3, 0..1));
+            begun_passes(&api)
+        };
+
+        assert_eq!(draw(&writing, no_groups), 1);
+        assert_eq!(draw(&read_only, no_groups), 0);
+        assert_eq!(draw(&sampling, depth_groups), 1);
+        assert_eq!(draw(&read_only, no_groups), 0);
+        assert_eq!(draw(&sampling, depth_groups), 0);
+        assert_eq!(draw(&writing, no_groups), 1);
+
+        assert!(api.inner().flush());
+    }
+
+    const COUNT_FRAGMENTS_WGSL: &str = r#"
+        @group(0) @binding(0) var<storage, read_write> counter: atomic<u32>;
+
+        @vertex
+        fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+            let uv = vec2f(f32((index << 1) & 2), f32(index & 2));
+            return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+        }
+
+        @fragment
+        fn fs_main() -> @location(0) vec4f {
+            atomicAdd(&counter, 1);
+            return vec4f(1.0);
+        }
+    "#;
+
+    #[test]
+    fn draws_writing_storage_do_not_share_a_pass() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let counting = api
+            .create_shader(None, COUNT_FRAGMENTS_WGSL, GpuShaderDesc::default())
+            .unwrap();
+        let reading = api.create_shader(None, UNIFORM_COLOR_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+        let counter = api.create_uniform_storage_buffer(None, 16);
+        let bind_groups: &[&[_]] = &[&[(0, GpuBinding::Buffer(&counter))]];
+
+        for mode in SYNC_BATCHING_MODES {
+            api.set_sync_batching_mode(mode);
+            assert!(api.write_uniform_storage_buffer_with(&counter, 0, 16, |mut bytes| bytes.fill(0)));
+
+            for shader in [&reading, &counting, &counting, &reading] {
+                let pass = GpuRenderPass {
+                    bind_groups,
+                    ..load_pass(shader, &target)
+                };
+                assert!(api.draw(&pass, 0..3, 0..1));
+            }
+
+            let data = api.read_uniform_storage_buffer(&counter).unwrap();
+            assert_eq!(data.to_vec()[..4], 32u32.to_le_bytes(), "{mode:?}");
+        }
+    }
+
+    const DOUBLE_WGSL: &str = r#"
+        @group(0) @binding(0) var<storage, read> src: array<u32>;
+        @group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+
+        @compute @workgroup_size(1)
+        fn cs_main() {
+            dst[0] = src[0] * 2;
+        }
+    "#;
+
+    #[test]
+    fn merged_dispatches_see_each_others_writes() {
+        let Some(api) = RenderApi::new_headless() else {
+            return;
+        };
+
+        let shader = api.create_compute_shader(None, DOUBLE_WGSL).unwrap();
+        let [a, b] = [(); 2].map(|_| api.create_uniform_storage_buffer(None, 4));
+
+        for mode in SYNC_BATCHING_MODES {
+            api.set_sync_batching_mode(mode);
+            assert!(api.write_uniform_storage_buffer_with(&a, 0, 4, |mut bytes| bytes.copy_from_slice(&1u32.to_le_bytes())));
+
+            for i in 0..10 {
+                let (src, dst) = if i % 2 == 0 { (&a, &b) } else { (&b, &a) };
+                assert!(api.dispatch(&GpuComputePass {
+                    label: None,
+                    shader: &shader,
+                    bind_groups: &[&[(0, GpuBinding::Buffer(src)), (1, GpuBinding::Buffer(dst))]],
+                    workgroups: [1, 1, 1],
+                }));
+            }
+            assert_eq!(begun_passes(&api), (mode == GpuSyncBatchingMode::Passes) as usize, "{mode:?}");
+
+            let data = api.read_uniform_storage_buffer(&a).unwrap();
+            assert_eq!(data.to_vec()[..4], 1024u32.to_le_bytes(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn records_debug_groups() {
+        let Some(mut inner) = RenderApiInner::new_headless() else {
+            return;
+        };
+        inner.has_debug_groups = true;
+        let api = RenderApi::from_inner(inner);
+
+        let shader = api.create_shader(None, FULLSCREEN_WGSL, GpuShaderDesc::default()).unwrap();
+        let target = api.create_texture(None, [4, 4], GpuTextureDimension::D2, GpuTextureFormat::Rgba8Unorm, 1);
+
+        assert!(api.clear_color_texture(Some("clear"), &target, 0, 0, [0.0; 4]));
+        assert!(api.draw(&load_pass(&shader, &target), 0..3, 0..1));
+        assert_eq!(begun_passes(&api), 1);
+        assert!(api.inner().flush());
+        assert_eq!(read_texture_rgba8(&api, &target, 0), [255; 4].repeat(16));
     }
 
     const UNIFORM_COLOR_WGSL: &str = r#"
@@ -5181,24 +5522,16 @@ mod tests {
             assert!(api.draw(&pass, 0..3, 0..1));
         };
 
-        for should_batch in [true, false] {
-            api.set_should_batch_command_buffers(should_batch);
+        for mode in SYNC_BATCHING_MODES {
+            api.set_sync_batching_mode(mode);
 
             write_color([1.0, 0.0, 0.0, 1.0]);
             draw_into(&first);
             write_color([0.0, 0.0, 1.0, 1.0]);
             draw_into(&second);
 
-            assert_eq!(
-                read_texture_rgba8(&api, &first, 0),
-                [255, 0, 0, 255].repeat(16),
-                "{should_batch}"
-            );
-            assert_eq!(
-                read_texture_rgba8(&api, &second, 0),
-                [0, 0, 255, 255].repeat(16),
-                "{should_batch}"
-            );
+            assert_eq!(read_texture_rgba8(&api, &first, 0), [255, 0, 0, 255].repeat(16), "{mode:?}");
+            assert_eq!(read_texture_rgba8(&api, &second, 0), [0, 0, 255, 255].repeat(16), "{mode:?}");
         }
     }
 

@@ -51,16 +51,38 @@
 //! Writing a buffer between two draws therefore still lands between them. Creating or dropping
 //! resources, resizing and vsync submit nothing.
 //!
-//! [`RenderApi::set_should_batch_command_buffers`] picks how commands are pending. `true`, the
-//! default, records everything into one shared command encoder. wgpu validates its passes only when
-//! it is finished, at the flush, so a draw or dispatch then returns `false` only for what the API
+//! [`RenderApi::set_sync_batching_mode`] takes a [`GpuSyncBatchingMode`] that picks how much of the
+//! pending work is merged. Each mode includes the ones below it, and all of them give the same image,
+//! so a weaker one helps to debug a frame. Switching submits the pending commands first.
+//!
+//! - `Passes` (the default): everything is recorded into one shared command encoder, and consecutive
+//!   draws, clears and dispatches also share a pass where possible (see below).
+//! - `CommandBuffers`: one shared command encoder, but every operation has its own pass.
+//! - `QueueUploads`: every operation is encoded into its own command buffer, and a flush uploads them
+//!   in one `queue.submit`.
+//! - `None`: like `QueueUploads`, but every operation is submitted right away, so nothing is ever pending.
+//!
+//! With a shared encoder, wgpu validates the passes only when it is finished, at the flush, so a draw or
+//! dispatch then returns `false` only for what the API
 //! checks before encoding (missing resources, mismatched bindings or vertex layouts, failed pipelines,
 //! a buffer smaller than the binding the shader declares, a texture both bound and rendered into
 //! (except a read-only depth attachment, see below), a
 //! scissor outside the target). Any other error is printed
-//! at the flush and drops everything pending. `false` encodes every operation into its own command
-//! buffer inside an error scope, so each returns `false` on its own validation error, and flushes
-//! submit the buffers together. Switching submits the pending commands first.
+//! at the flush and drops everything pending. `QueueUploads` and `None` encode every operation inside an
+//! error scope, so each returns `false` on its own validation error.
+//!
+//! In `Passes` mode the last pass stays open, and the next operation joins it or ends it; operations are
+//! never reordered. Dispatches join an open compute pass. A draw joins an open render pass, also one
+//! started by a clear, when it has the same target and depth attachments (texture, mip level and layer)
+//! and only `Load` ops. To keep passes long, group draws by target and write buffers before the first
+//! of them, because these end the open pass:
+//!
+//! - a flush, and so every buffer or texture write and read, and every texture or buffer copy;
+//! - an operation of the other kind, other attachments, or a `Clear` op, which starts a new pass;
+//! - a draw that samples its read-only depth attachment after draws that did not attach it read-only,
+//!   and a depth-writing draw after such a read-only pass;
+//! - a draw whose shader has a writable storage binding, a clear of several color textures, and
+//!   [`RenderApi::draw_to_surface`]. These always get a pass of their own.
 //!
 //! Every `create_*` method takes an optional label first. It names the resource in validation errors
 //! and graphics debuggers; `None` falls back to a generic name such as `aphyn texture`. Bind group
@@ -69,6 +91,11 @@
 //! where an unlabeled resource shows as its kind. Passes are labeled the same way: [`GpuRenderPass`] and
 //! [`GpuComputePass`] have a `label` field, and the clear methods take a label first. It names the wgpu
 //! pass; `None` falls back to `aphyn render pass`, `aphyn compute pass` or `aphyn clear pass`.
+//! Passes that may be shared (`GpuSyncBatchingMode::Passes`) are named `aphyn batched render pass` and
+//! `aphyn batched compute pass` instead. Run with the `APHYN_RENDER_DEBUG_GROUPS` env var set to `1` or
+//! `true` to wrap every operation in them in a debug group with its own label, visible in graphics
+//! debuggers such as RenderDoc. It is read when the API is created and is off by default, because it
+//! adds two commands per operation.
 //!
 //! [`RenderApiNew::create_shader`] returns `None` unless every `@location` input of `fs_main` is a
 //! `@location` output of `vs_main` with the same type. Extra outputs are allowed. Pipeline errors,
@@ -144,7 +171,7 @@
 //!
 //! All [`RenderApiNew`] methods and buffer writes take shared references, and the API is
 //! `Send + Sync`, so it can be used from several threads. All threads share the pending commands;
-//! with batching off, draws and dispatches from different threads encode in parallel. The `writer` closure of a `write_*_buffer_with`
+//! without a shared encoder (`QueueUploads` and `None`), draws and dispatches from different threads encode in parallel. The `writer` closure of a `write_*_buffer_with`
 //! method runs without any lock held, so it may call back into the API.
 //!
 //! [`RenderApiNew::clone`] returns another handle to the same device and resources, so resources
@@ -365,7 +392,8 @@
 //! only, which is why shared layouts are named by their entries rather than by a shader. Pass labels
 //! cross the same way, inside `FfiRenderPass` / `FfiComputePass` or as a clear's argument. The single-texture
 //! clears are built on the wrapper side and cross as one `clear_textures` call. Texture
-//! views and command encoders keep fixed labels; a batched encoder holds passes of many operations.
+//! views and command encoders keep fixed labels; a batched encoder holds passes of many operations, and a
+//! shared pass holds many operations, whose labels only show as debug groups (`has_debug_groups`).
 //!
 //! Each `TextureResource` has a view of all mip levels and one view per level, both in the texture's own
 //! view dimension, and for arrays and cubes also one 2D view per layer and one per (mip level, layer), all
@@ -413,8 +441,8 @@
 //! closures run unlocked, so neither does this; the wgpu objects cloned out of the state are not
 //! handles, and wgpu keeps them alive on its own.
 //! A third `Mutex` guards `PendingCommands`. It is never locked while the state is held (`encode_pass`
-//! releases the state before recording), and may be locked while the surface is held. Batched recording
-//! encodes under it, so batched draws from several threads serialize; unbatched ones encode unlocked and
+//! releases the state before recording), and may be locked while the surface is held. Recording into
+//! the shared encoder or an open pass happens under it, so batched draws from several threads serialize; unbatched ones encode unlocked and
 //! lock only to append. Submitting runs under it, so commands reach the queue in the order they were
 //! appended.
 //! `read_texture` and `read_buffer` (behind `read_uniform_storage_buffer`) copy into a fresh `MAP_READ`
@@ -454,8 +482,10 @@
 //!
 //! #### Draws
 //!
-//! Every draw, dispatch, clear and copy encodes through `RenderApiInner::record`, which appends to
-//! `PendingCommands` (the shared encoder, or a finished command buffer when batching is off), and
+//! Copies encode through `RenderApiInner::record`, which appends to `PendingCommands` (the shared encoder,
+//! or a finished command buffer, depending on the `GpuSyncBatchingMode`). Draws and clears go through
+//! `record_render_pass` and dispatches through `record_compute_pass`, which use the open pass in `Passes`
+//! mode and fall back to `record` with a pass of their own otherwise.
 //! `PendingCommands::submit` submits them. Draws and dispatches resolve their bind groups through the
 //! caches (`resolve_bind_groups`, shared by both) and a draw its pipeline too. `encode_pass` rejects empty vertex and index buffers before any wgpu
 //! call, because wgpu panics on slices of empty buffers. It also rejects a texture that is both bound
@@ -474,6 +504,24 @@
 //! A `Queue::write_buffer` lands before the next submit, so the writes, `write_texture` and the reads
 //! flush first; without that, every draw recorded before the write would silently read its data.
 //!
+//! #### Shared passes
+//!
+//! `PendingCommands::open_pass` is a wgpu pass with its lifetime forgotten, which locks the shared encoder
+//! until it is dropped. `shared_encoder` and `submit` drop it first, so always get the encoder through
+//! them. `RenderPassKey::can_join` decides whether a draw joins. The attachments are compared by
+//! `VersionIndex`, which is never reused, so a released texture can't match a new one. A draw that doesn't
+//! write depth may join a pass with writable depth unless it binds that depth. Surface draws, shaders with
+//! writable storage bindings and clears of several colors have no key and are never shared.
+//!
+//! wgpu tracks resource usage per render pass but per dispatch in a compute pass. Dispatches therefore
+//! still get barriers between them, while two draws in one pass don't, and one of them writing a resource
+//! that the other reads fails validation. That is why writable storage bindings rule out sharing; the
+//! attachments need no extra check, since every draw is already checked against the same ones.
+//!
+//! `RenderPassState` and `ComputePassState` remember the pipeline, bind groups, buffers, viewport and
+//! scissor set in the pass and skip setting them again. A draw without a viewport or scissor gets the full
+//! attachment, so it doesn't inherit those of the previous draw. Any new per-draw state must be added there.
+//!
 //! #### Buffer sizes
 //!
 //! Vertex and index buffers are allocated with their exact size. A uniform or storage buffer is
@@ -484,6 +532,9 @@
 
 mod buffers;
 pub use buffers::*;
+
+mod pending_commands;
+pub use pending_commands::*;
 
 mod render_api;
 pub use render_api::*;
