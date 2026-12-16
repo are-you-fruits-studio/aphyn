@@ -131,6 +131,8 @@ In the editor, create a scene from the Project window's create menu and open it 
 
 A missing file means default settings. A file that cannot be read or parsed is reported on stderr, and the defaults are used. In the editor, the simulated world gets the project's `project_settings.asset`, with the bootstrap key replaced by the selected scene in play mode.
 
+To start a dev build with another scene without editing the file, set `APHYN_OVERRIDE_BOOTSTRAP_SCENE` to its asset key before running the game (`$env:APHYN_OVERRIDE_BOOTSTRAP_SCENE = "scenes/test.asset"`). The variable is read at runtime; the game prints a line when it applies, and an empty value means no bootstrap scene. Release builds and the editor ignore it.
+
 ### Requirements and errors
 
 - `cargo` must be in your `PATH`.

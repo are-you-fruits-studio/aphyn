@@ -48,6 +48,25 @@
 //! assert_eq!(load_project_settings_file(&missing), ProjectSettings::default());
 //! ```
 //!
+//! #### Overriding the bootstrap scene
+//!
+//! In dev builds, [`load_project_settings`] replaces the bootstrap scene key with the value of the
+//! `APHYN_OVERRIDE_BOOTSTRAP_SCENE` env var ([`BOOTSTRAP_SCENE_OVERRIDE_ENV`]) when it is set, read at runtime, and
+//! prints a line saying so. An empty value means no bootstrap scene. Release builds ignore the variable, and so
+//! does the editor (it reads the project file with [`load_project_settings_file`]). [`override_bootstrap_scene`]
+//! applies such a value:
+//!
+//! ```
+//! use aphyn_project_settings::*;
+//!
+//! let mut settings = ProjectSettings::default();
+//! override_bootstrap_scene(&mut settings, "scenes/test.asset");
+//! assert_eq!(settings.bootstrap_scene, aphyn_ffi::FfiOption::Some("scenes/test.asset".into()));
+//!
+//! override_bootstrap_scene(&mut settings, "");
+//! assert_eq!(settings.bootstrap_scene, aphyn_ffi::FfiOption::None);
+//! ```
+//!
 //! # How to maintain
 //!
 //! - [`ProjectSettings`] is serialized with `PureSerializerCtxState`, so its fields must have static serializers;
@@ -56,6 +75,8 @@
 //!   [`ProjectSettings`] stay `#[repr(C)]` with FFI-safe fields.
 //! - `option_env!` is evaluated when this crate compiles, and cargo tracks the env var: switching between dev
 //!   and release builds recompiles this crate and its dependents (the launcher, the `aphyn` facade, the game).
+//! - The env var override is applied only in [`load_project_settings`], so callers of [`load_project_settings_file`]
+//!   (the editor, `aphyn_editor build` packing) never see it and cannot write it back into the project file.
 //! - `app_data.bin` is compact JSON for now (see the `todo` in [`store_project_settings_file`]).
 
 use std::path::{Path, PathBuf};
@@ -66,6 +87,7 @@ use aphyn_serialization::*;
 
 pub const PROJECT_SETTINGS_FILE_NAME: &str = "project_settings.asset";
 pub const APP_DATA_FILE_NAME: &str = "app_data.bin";
+pub const BOOTSTRAP_SCENE_OVERRIDE_ENV: &str = "APHYN_OVERRIDE_BOOTSTRAP_SCENE";
 
 pub const IS_RELEASE: bool = is_release_value(option_env!("APHYN_APP_RELEASE"));
 
@@ -103,7 +125,27 @@ pub fn project_settings_path() -> PathBuf {
 }
 
 pub fn load_project_settings() -> ProjectSettings {
-    load_project_settings_file(project_settings_path())
+    let mut settings = load_project_settings_file(project_settings_path());
+
+    if !IS_RELEASE {
+        match std::env::var(BOOTSTRAP_SCENE_OVERRIDE_ENV) {
+            Ok(value) => {
+                override_bootstrap_scene(&mut settings, &value);
+                println!("bootstrap scene overridden by {BOOTSTRAP_SCENE_OVERRIDE_ENV}: {value:?}");
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(err) => eprintln!("ignoring {BOOTSTRAP_SCENE_OVERRIDE_ENV}. {err}"),
+        }
+    }
+
+    settings
+}
+
+pub fn override_bootstrap_scene(settings: &mut ProjectSettings, value: &str) {
+    settings.bootstrap_scene = match value.is_empty() {
+        true => FfiOption::None,
+        false => FfiOption::Some(value.into()),
+    };
 }
 
 pub fn serialize_project_settings(settings: &ProjectSettings) -> serde_json::Value {
