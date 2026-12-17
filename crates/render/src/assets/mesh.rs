@@ -246,7 +246,7 @@ impl StandardMesh {
         skin: Option<StandardMeshSkinData>,
         meta: Option<StandardMeshAssetMetadata>,
     ) -> Self {
-        let aabb = Aabb::from_points(vertices.iter().map(|vertex| Vec3::from_array(vertex.position))).unwrap_or_default();
+        let aabb = vertices_aabb(vertices);
         let label = meta
             .as_ref()
             .map(|meta| meta.raw_mesh.as_str())
@@ -283,6 +283,43 @@ impl StandardMesh {
         let storage = create_storage(core, &self.arena, mode, label, &self.vertices, &self.indices);
         let old = std::mem::replace(&mut self.storage, storage);
         free_storage(&self.arena, old);
+    }
+
+    // rejects (and keeps the mesh as is) a changed vertex or index count and an index out of the vertex range
+    pub(crate) fn update(&mut self, core: &RenderApi, vertices: &[StandardVertex], indices: Option<&[u32]>) -> bool {
+        if vertices.len() != self.vertices.len() as usize {
+            return false;
+        }
+        if let Some(indices) = indices {
+            let vertex_count = vertices.len();
+            if indices.len() != self.indices.len() as usize || indices.iter().any(|&index| index as usize >= vertex_count) {
+                return false;
+            }
+        }
+
+        match &self.storage {
+            MeshStorage::Own {
+                vertex_buffer,
+                index_buffer,
+            } => {
+                crate::write_buffer_bytes(core, vertex_buffer, 0, aphyn_utils::mem::as_bytes_slice(vertices));
+                if let Some(indices) = indices {
+                    crate::write_buffer_bytes(core, index_buffer, 0, aphyn_utils::mem::as_bytes_slice(indices));
+                }
+            }
+            &MeshStorage::Arena { page, slot } => self.arena.lock().write(core, page, slot, vertices, indices),
+        }
+
+        self.vertices.as_mut_slice().copy_from_slice(vertices);
+        if let Some(indices) = indices {
+            self.indices.as_mut_slice().copy_from_slice(indices);
+        }
+        self.aabb = vertices_aabb(vertices);
+        if let Some(skin) = self.skin.as_mut() {
+            skin.joint_bounds = joint_bounds(vertices, &skin.vertices, skin.joint_count()).into();
+        }
+
+        true
     }
 
     pub fn meta(&self) -> Option<&StandardMeshAssetMetadata> {
@@ -341,6 +378,10 @@ impl Drop for StandardMesh {
             self.arena.lock().free(page, slot);
         }
     }
+}
+
+fn vertices_aabb(vertices: &[StandardVertex]) -> Aabb {
+    Aabb::from_points(vertices.iter().map(|vertex| Vec3::from_array(vertex.position))).unwrap_or_default()
 }
 
 fn create_storage(
@@ -422,5 +463,85 @@ mod tests {
 
         let x_range = |min: f32, max: f32| FfiOption::Some(Aabb::new(Vec3::new(min, 0.0, 0.0), Vec3::new(max, 0.0, 0.0)));
         assert_eq!(bounds, [x_range(0.0, 1.0), x_range(1.0, 2.0), FfiOption::None]);
+    }
+
+    fn vertex_at(x: f32) -> StandardVertex {
+        StandardVertex {
+            position: [x, 0.0, 0.0],
+            ..Default::default()
+        }
+    }
+
+    fn assert_data(mesh: &StandardMesh, xs: [f32; 3], indices: [u32; 3]) {
+        let positions = mesh.vertices().iter().map(|vertex| vertex.position[0]).collect::<Vec<_>>();
+        assert_eq!(positions, xs);
+        assert_eq!(mesh.indices(), indices);
+        let (min, max) = (
+            xs.into_iter().fold(f32::MAX, f32::min),
+            xs.into_iter().fold(f32::MIN, f32::max),
+        );
+        assert_eq!(mesh.aabb(), Aabb::new(Vec3::new(min, 0.0, 0.0), Vec3::new(max, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn update_overwrites_data_in_place_and_rejects_mismatches() {
+        let Some(core) = RenderApi::new_headless() else {
+            return;
+        };
+        let arena = FfiArc::new(FfiSpinLock::new(MeshArena::new(&core)));
+
+        for mode in [MeshBatchingMode::Cpu, MeshBatchingMode::Gpu] {
+            let mut mesh = StandardMesh::new(&core, &arena, mode, &[0.0, 1.0, 2.0].map(vertex_at), &[0, 1, 2], None, None);
+            let location = mesh.arena_location();
+
+            assert!(mesh.update(&core, &[3.0, 5.0, 4.0].map(vertex_at), None));
+            assert_data(&mesh, [3.0, 5.0, 4.0], [0, 1, 2]);
+
+            assert!(mesh.update(&core, &[-1.0, 0.0, 1.0].map(vertex_at), Some(&[2, 1, 0])));
+            assert_data(&mesh, [-1.0, 0.0, 1.0], [2, 1, 0]);
+            assert_eq!(mesh.arena_location(), location, "the storage is kept");
+            assert_eq!(mesh.mode(), mode);
+
+            assert!(!mesh.update(&core, &[7.0, 8.0].map(vertex_at), None), "vertex count changed");
+            assert!(
+                !mesh.update(&core, &[7.0, 8.0, 9.0].map(vertex_at), Some(&[0, 1])),
+                "index count changed"
+            );
+            assert!(
+                !mesh.update(&core, &[7.0, 8.0, 9.0].map(vertex_at), Some(&[0, 1, 3])),
+                "index out of range"
+            );
+            assert_data(&mesh, [-1.0, 0.0, 1.0], [2, 1, 0]);
+        }
+    }
+
+    #[test]
+    fn update_refreshes_joint_bounds() {
+        let Some(core) = RenderApi::new_headless() else {
+            return;
+        };
+        let arena = FfiArc::new(FfiSpinLock::new(MeshArena::new(&core)));
+        let skin = |joint: u32| StandardSkinVertex {
+            joints: [joint, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        let skin = StandardMeshSkinData {
+            vertices: vec![skin(0), skin(0), skin(1)],
+            inverse_bind_matrices: vec![Mat4x3::IDENTITY; 2],
+            joint_names: Vec::new(),
+        };
+        let mut mesh = StandardMesh::new(
+            &core,
+            &arena,
+            MeshBatchingMode::Cpu,
+            &[0.0, 1.0, 2.0].map(vertex_at),
+            &[0, 1, 2],
+            Some(skin),
+            None,
+        );
+
+        assert!(mesh.update(&core, &[4.0, 6.0, 9.0].map(vertex_at), None));
+        let x_range = |min: f32, max: f32| FfiOption::Some(Aabb::new(Vec3::new(min, 0.0, 0.0), Vec3::new(max, 0.0, 0.0)));
+        assert_eq!(mesh.skin().unwrap().joint_bounds(), [x_range(4.0, 6.0), x_range(9.0, 9.0)]);
     }
 }

@@ -448,6 +448,30 @@ impl MeshArena {
         (page as u32, self.pages[page].allocate(core, vertices, indices))
     }
 
+    // overwrites the slot's data in place, the counts must match the slot's
+    pub(crate) fn write(&self, core: &RenderApi, page: u32, id: u32, vertices: &[StandardVertex], indices: Option<&[u32]>) {
+        let slot = self.slot(page, id);
+        if slot.is_empty() {
+            return;
+        }
+
+        let arena_page = &self.pages[page as usize];
+        crate::write_buffer_bytes(
+            core,
+            &arena_page.vertices,
+            slot.vertex_start as usize * size_of::<StandardVertex>(),
+            as_bytes_slice(vertices),
+        );
+        if let Some(indices) = indices {
+            crate::write_buffer_bytes(
+                core,
+                &arena_page.indices,
+                slot.index_start as usize * size_of::<u32>(),
+                as_bytes_slice(indices),
+            );
+        }
+    }
+
     pub(crate) fn free(&mut self, page: u32, id: u32) {
         if let Some(page) = self.pages.get_mut(page as usize) {
             page.layout.free(id);

@@ -65,7 +65,19 @@
 //!
 //! // Same handle and data, now in the GPU-batched mesh arena.
 //! render_api.convert_mesh(&mut mesh, MeshBatchingMode::Gpu);
+//!
+//! // New positions for the same 3 vertices; `None` keeps the indices.
+//! let moved = vertices.map(|v| StandardVertex { position: [v.position[0], v.position[1], 1.0], ..v });
+//! assert!(render_api.update_mesh(&mut mesh, &moved, None));
 //! ```
+//!
+//! [`update_mesh`](RenderApiResource::update_mesh) overwrites a mesh's data in place: all of its
+//! vertices, and all of its indices when given. The counts cannot change, and every new index must be
+//! below the vertex count; otherwise it returns `false` and leaves the mesh as it was. The new data is
+//! written into the mesh's existing storage (its own buffers, or its arena slot, which keeps its page
+//! and range), and the RAM copy, the AABB and a skin's [`joint_bounds`](StandardMeshSkin::joint_bounds)
+//! are refreshed with it. The skin itself and the asset metadata are kept. GPU writes go after the
+//! commands already recorded, so draws recorded before the update still see the old data.
 //!
 //! #### Skinned meshes
 //!
@@ -611,7 +623,8 @@
 //! The asset types hold core handles directly in `#[repr(C)]` fields and expose them through
 //! accessors: [`StandardTexture`] its texture and sampler, [`StandardMesh`] its storage (a private
 //! `MeshStorage`: its own vertex and index buffer, or an arena page and slot id), the RAM copy of its
-//! vertices and indices, the AABB computed once in `new` (not serialized) and its optional skin, [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
+//! vertices and indices, the AABB computed in `new` (not serialized; `update` recomputes it, with
+//! the skin's joint bounds, right after overwriting the RAM copy) and its optional skin, [`StandardInstanceBuffer`] its vertex buffer, [`StandardGlobalBindings`]
 //! its uniform and lights buffers, [`Shader`] its `GpuShader`, and [`ComputeShader`] its
 //! `GpuComputeShader`. Meshes, textures and both shader kinds keep their optional asset metadata so the
 //! asset can be saved back.

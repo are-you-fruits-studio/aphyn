@@ -218,6 +218,10 @@ impl RenderApiResource {
         mesh.set_mode(&self.core, mode);
     }
 
+    pub fn update_mesh(&self, mesh: &mut StandardMesh, vertices: &[StandardVertex], indices: Option<&[u32]>) -> bool {
+        mesh.update(&self.core, vertices, indices)
+    }
+
     pub fn mesh_arena(&self) -> FfiSpinLockGuard<'_, MeshArena> {
         self.mesh_arena.lock()
     }
