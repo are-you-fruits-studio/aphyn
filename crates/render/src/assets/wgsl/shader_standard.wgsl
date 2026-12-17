@@ -1,4 +1,5 @@
-#include "aphyn/standard_bindings.wgsl"
+#include "aphyn/frame_bindings.wgsl"
+#include "aphyn/standard_material_bindings.wgsl"
 #include "aphyn/pbr.wgsl"
 #include "aphyn/shadows.wgsl"
 #include "aphyn/clusters.wgsl"

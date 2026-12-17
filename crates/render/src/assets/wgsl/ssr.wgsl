@@ -1,4 +1,5 @@
-#include "aphyn/standard_bindings.wgsl"
+#include "aphyn/frame_bindings.wgsl"
+#include "aphyn/standard_material_bindings.wgsl"
 #include "aphyn/ssr_march.wgsl"
 
 // the trace pass's result at this pixel: the trace texels weighted bilinearly and by how close their depth is to the pixel's

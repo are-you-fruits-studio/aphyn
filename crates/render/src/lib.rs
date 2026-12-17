@@ -235,7 +235,11 @@
 //! missing ones and ones of another kind get the default) and builds the GPU data: one uniform buffer
 //! per mapped `(group, binding)` of every pass, sized from the shader's reflected layout. A pass whose
 //! mapping does not match its shader (unknown input or member, wrong type, a material binding left
-//! unmapped) is printed and disabled. `Vec4` and `Color` values are uploaded as is (a `vec4<f32>`), so colors are linear.
+//! unmapped) is printed and disabled. Core reflects only the bindings the shader's entry points use,
+//! so a mapping to a binding the shader doesn't use is treated as if it didn't exist: it is skipped,
+//! not checked, and nothing is bound for it. That lets one template serve shader variants that use
+//! fewer of its inputs (the unlit standard variants sample only `color_tex`), and a binding the
+//! shader includes but doesn't use needs no mapping. `Vec4` and `Color` values are uploaded as is (a `vec4<f32>`), so colors are linear.
 //!
 //! Read and write values with the typed accessors (`get_f32`, `get_vec4`, `get_color`, `get_texture`, `get_texture_array`,
 //! `get_cubemap` and their `*_mut` forms); they return `None` when the name is missing or holds another kind of value. Every
@@ -373,9 +377,11 @@
 //!   `octahedral_environment_uv` (the uv of a direction in an octahedral environment map). `GlobalData` carries
 //!   both `matrix_world_to_clip` (the camera) and `matrix_window_to_clip` (window pixels); a custom
 //!   shader multiplies by whichever fits the space its geometry is in.
-//! - `aphyn/standard_bindings.wgsl`: the standard bind groups (`global_data`, `lights`, `shadow_views`,
-//!   `shadow_atlas`, `shadow_sampler`, `cluster_grid`, `cluster_light_indices`, `scene_normals`,
-//!   `ambient_occlusion`, `material_data`, and the five material texture/sampler pairs). `scene_normals` (group 0 binding 7)
+//! - `aphyn/frame_bindings.wgsl`: the engine's per-view bindings, group 0 (`global_data`, `lights`,
+//!   `shadow_views`, `shadow_atlas`, `shadow_sampler`, `cluster_grid`, `cluster_light_indices`,
+//!   `scene_normals`, `ambient_occlusion`, `environment`, the SSR inputs and `scene_depth`). Only the
+//!   bindings a shader's entry points use count toward its layout and the binding limits, so
+//!   including it costs nothing for the bindings left unused. `scene_normals` (group 0 binding 7)
 //!   holds the octahedral-encoded world normals the depth-normals prepass wrote; read it with
 //!   `textureLoad` at the fragment's pixel. It is left out when the `DEPTH_NORMALS` define is set,
 //!   because a prepass renders into it. `ambient_occlusion` (group 0 binding 8) holds the view's
@@ -395,10 +401,15 @@
 //!   raw depth at a pixel to linear view depth with `view_depth_from_depth(pixel, depth)` (through
 //!   `matrix_clip_to_view`; pass `in.position.xy` and `in.position.z` for the fragment's own), or
 //!   do both with `scene_view_depth_load(pixel)`. Includes `ssr_bindings` (and so `standard_types`).
+//! - `aphyn/standard_material_bindings.wgsl`: the standard material bindings, group 1
+//!   (`material_data` at binding 0, then the `color`, `roughness`, `metallic`, `normal` and
+//!   `emission` texture/sampler pairs at bindings 1 to 10), which the built-in standard templates map.
+//!   Includes only `standard_types`, so a material shader includes it next to `frame_bindings`, and a
+//!   shader without the standard material data leaves it out.
 //! - `aphyn/ssr_bindings.wgsl`: the group 0 bindings the SSR march reads, at their standard numbers:
 //!   `global_data` (0), `scene_normals` (7, left out with `DEPTH_NORMALS`), `ssr_data` (11) and
 //!   `ssr_depth` (12, an `R32Float` texture of linear view depth whose mips hold the nearest depth of
-//!   the texels they cover; `3e38` where nothing was drawn). Shared by `standard_bindings` and compute
+//!   the texels they cover; `3e38` where nothing was drawn). Shared by `frame_bindings` and compute
 //!   shaders that trace. Includes `standard_types`.
 //! - `aphyn/ssr_march.wgsl`: `ssr_trace_hit(position_world, normal_world, view_dir, pixel,
 //!   history_world_to_clip)` marches a reflected ray against `ssr_depth` and returns the history uv of
@@ -414,13 +425,13 @@
 //!   are what the culling passes test with. Includes `standard_types`. A custom lit shader shades like
 //!   the standard one: the first `directional_lights_count` lights plus its cluster's lights.
 //! - `aphyn/shadows.wgsl`: `light_shadow(light, position_world, normal_world)`, the 0..1 shadow
-//!   factor of a light (1 without shadows). Includes `standard_bindings`.
+//!   factor of a light (1 without shadows). Includes `frame_bindings`.
 //! - `aphyn/ssr.wgsl`: `ssr_trace(position_world, normal_world, view_dir, roughness, pixel)`, the
 //!   screen-space reflection of a lit fragment: `.xyz` is the reflected color, `.w` how much of it
 //!   replaces the environment map's specular radiance (0 when [`StandardSsrUniform`] is off, the
 //!   material's `reflections` is 0, or the ray hit nothing). The lit standard variants mix their
 //!   radiance with it. It reads `material_data` and `scene_normals`, so it can't be used with
-//!   `DEPTH_NORMALS`. Includes `standard_bindings` and `ssr_march`.
+//!   `DEPTH_NORMALS`. Includes `frame_bindings`, `standard_material_bindings` and `ssr_march`.
 //! - `aphyn/fullscreen.wgsl`: `fullscreen_triangle_position(vertex_index)` and `fullscreen_uv(position)`
 //!   for drawing a fullscreen triangle with 3 vertices and no vertex buffer.
 //! - `aphyn/skybox.wgsl`: what a skybox shader (`SkyboxResource` of `aphyn_render_features`) builds
@@ -744,7 +755,11 @@
 //! 4 bytes, dirty flag) and one value slot per mapped input (input name, uniform index, member offset,
 //! last uploaded snapshot, `0` = never). `build` validates each pass against the shader's
 //! `bind_group_layouts()` (core reflection: binding type, buffer size, struct members with offset and
-//! type), allocates the uniforms, and uploads every value once. `upload_changes` writes a value's
+//! type), allocates the uniforms, and uploads every value once. A value mapped to a binding the layout
+//! lacks gets no uniform and no slot, and a texture is checked only for the texture and sampler
+//! bindings the layout has (the material feature binds a texture only when one of them is there);
+//! the layout holds only used bindings, so a typo in a binding number also goes unreported.
+//! `upload_changes` writes a value's
 //! little-endian bytes into the cache when its entry's snapshot differs from the slot's, then writes
 //! every dirty cache whole. Texture inputs need no GPU data: draws resolve them on every draw.
 //! `Material`'s `Clone` keeps the template and data but leaves the GPU data empty (it cannot be
@@ -791,11 +806,13 @@
 //! compilation errors from core still refer to lines of the composed output.
 //!
 //! The engine libraries live in `src/assets/wgsl/` and are embedded with `include_str!`. The
-//! structs in `standard_types.wgsl` and the bindings in `standard_bindings.wgsl` must stay in
+//! structs in `standard_types.wgsl` and the bindings in `frame_bindings.wgsl` and
+//! `standard_material_bindings.wgsl` must stay in
 //! sync with [`StandardUniformGlobal`], [`StandardSsrUniform`] (`SsrData`), [`StandardGenericLight`], [`StandardShadowView`], [`StandardVertex::desc`],
 //! [`StandardInstance::desc`], the group 0 bindings (0 to 16) the material feature of `aphyn_render_features`
 //! passes, and that crate's built-in standard templates. `shader_standard.wgsl` sits next to them
-//! but is not a library ([`STANDARD_SHADER_WGSL`]); it includes `aphyn/standard_bindings.wgsl`,
+//! but is not a library ([`STANDARD_SHADER_WGSL`]); it includes `aphyn/frame_bindings.wgsl`,
+//! `aphyn/standard_material_bindings.wgsl`,
 //! `aphyn/pbr.wgsl`, `aphyn/shadows.wgsl` and `aphyn/clusters.wgsl`, plus `aphyn/ssr.wgsl` in the `LIT` variants. Its defines are `LIT`,
 //! `TRANSPARENT`, `UI`, and `DEPTH_NORMALS`, which replaces everything else with the depth-normals prepass:
 //! the same alpha cutout as the opaque variants, writing the octahedral-encoded interpolated vertex
@@ -804,7 +821,7 @@
 //! its own. `shader_shadow_caster.wgsl` ([`SHADOW_CASTER_SHADER_WGSL`]) is
 //! the depth-only caster: its own `ShadowCasterData` uniform at group 0 binding 0, `standard_types`
 //! for the vertex layout, an empty `fs_main`.
-//! `skybox.wgsl` places its uniform at group 0 binding 0 like `standard_bindings`, so no shader can
+//! `skybox.wgsl` places its uniform at group 0 binding 0 like `frame_bindings`, so no shader can
 //! include both; `octahedral_environment_uv` therefore lives in `standard_types`, and must stay the
 //! inverse of the octahedral branch of `skybox_direction` (`fullscreen_uv` of the encoded direction).
 //! `shader_skybox_gradient.wgsl` ([`SKYBOX_GRADIENT_SHADER_WGSL`]) is the built-in gradient sky.

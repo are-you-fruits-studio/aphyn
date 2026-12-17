@@ -1,4 +1,4 @@
-#include "aphyn/standard_bindings.wgsl"
+#include "aphyn/frame_bindings.wgsl"
 
 fn light_shadow(light: GenericLight, position_world: vec3<f32>, normal_world: vec3<f32>) -> f32 {
     if (light.shadow_count == 0u) {

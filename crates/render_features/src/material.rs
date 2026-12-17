@@ -986,7 +986,10 @@ impl MaterialRenderFeature {
                 }
 
                 for texture in template_pass.textures.iter() {
-                    let Some(group) = groups.get_mut(texture.group) else {
+                    let is_bound = |binding| shader.bind_group_layout_entry(texture.group, binding).is_some();
+                    let is_used = is_bound(texture.texture_binding)
+                        || texture.sampler_binding.as_ref().is_some_and(|&binding| is_bound(binding));
+                    let Some(group) = groups.get_mut(texture.group).filter(|_| is_used) else {
                         continue;
                     };
 

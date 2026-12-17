@@ -439,12 +439,10 @@ fn build_pass(
             ));
         }
 
-        let entry = shader.bind_group_layout_entry(value.group, value.binding).ok_or_else(|| {
-            format!(
-                "the shader has no binding @group({}) @binding({})",
-                value.group, value.binding
-            )
-        })?;
+        // bindings the shader doesn't use are not reflected, so the mapping has nothing to fill
+        let Some(entry) = shader.bind_group_layout_entry(value.group, value.binding) else {
+            continue;
+        };
 
         if !matches!(
             entry.ty,
@@ -521,7 +519,7 @@ fn build_pass(
             dimension,
         };
 
-        if !texture_entry.is_some_and(|entry| entry.ty == expected_ty) {
+        if texture_entry.is_some_and(|entry| entry.ty != expected_ty) {
             let wgsl_ty = match dimension {
                 GpuTextureViewDimension::D2 => "texture_2d<f32>",
                 GpuTextureViewDimension::D2Array => "texture_2d_array<f32>",
@@ -537,7 +535,7 @@ fn build_pass(
         if let FfiOption::Some(sampler_binding) = texture.sampler_binding {
             let sampler_entry = shader.bind_group_layout_entry(texture.group, sampler_binding);
 
-            if !sampler_entry.is_some_and(|entry| entry.ty == GpuBindingTy::Sampler) {
+            if sampler_entry.is_some_and(|entry| entry.ty != GpuBindingTy::Sampler) {
                 return Err(format!(
                     "@group({}) @binding({}) is not a filtering sampler",
                     texture.group, sampler_binding

@@ -110,7 +110,7 @@
 //! Order such a `Start` system after [`SYSTEM_GROUP_RENDER`]. While the shader is missing or not
 //! loaded, the screen is left as is and the ambient color stands in for the environment map; with a
 //! sky, the ambient color is ignored by the standard materials. A custom shader reads the map from
-//! `environment` / `environment_sampler` (group 0 bindings 9 and 10 in `aphyn/standard_bindings.wgsl`).
+//! `environment` / `environment_sampler` (group 0 bindings 9 and 10 in `aphyn/frame_bindings.wgsl`).
 //!
 //! A sky shader gets its own parameters through [`SkyboxResource::bind_group`], bound as `@group(1)`
 //! (group 0 is the engine's `skybox_data`). Its entries are `(binding, GpuBindingOwned)` pairs of GPU
@@ -179,7 +179,7 @@
 //! [`MaterialPassTarget::DepthNormals`](aphyn_render::MaterialPassTarget) pass fills the view's
 //! [`DepthTextureResource`] and [`SceneNormalsTextureResource`] (an `Rg16Float` texture of
 //! octahedral-encoded world-space vertex normals), then the opaque pass shades with the normal it reads
-//! back from group 0 binding 7 (`scene_normals` in `aphyn/standard_bindings.wgsl`) and keeps testing
+//! back from group 0 binding 7 (`scene_normals` in `aphyn/frame_bindings.wgsl`) and keeps testing
 //! depth with `GreaterEqual`. The built-in opaque, non-UI templates have this pass (with
 //! [`BUILTIN_SHADER_DEPTH_NORMALS`], which discards like the opaque pass below `alpha_threshold`);
 //! transparent and UI ones don't, and transparent lit materials shade with their own interpolated
@@ -214,7 +214,7 @@
 //! ```
 //!
 //! A custom shader reads the result from `ambient_occlusion` (group 0 binding 8 in
-//! `aphyn/standard_bindings.wgsl`), which holds a 1x1 white texture while SSAO is off.
+//! `aphyn/frame_bindings.wgsl`), which holds a 1x1 white texture while SSAO is off.
 //!
 //! #### Screen-space reflections
 //!
@@ -257,7 +257,7 @@
 //!
 //! Material passes whose shader doesn't write depth (`depth_write: false` in its `GpuShaderDesc`, like
 //! the built-in transparent and blended UI variants) can read the view's [`DepthTextureResource`]
-//! through `scene_depth` (group 0 binding 16 in `aphyn/standard_bindings.wgsl`): their depth
+//! through `scene_depth` (group 0 binding 16 in `aphyn/frame_bindings.wgsl`): their depth
 //! attachment is read-only, so the same texture can be sampled. Passes that draw after the opaques
 //! see the depth of every opaque; passes before them only what the depth-normals prepass wrote. Depth-writing
 //! shaders (the opaque variants, the depth-normals prepass) get a 1x1 texture holding 0, the far
@@ -265,7 +265,7 @@
 //! meets opaque geometry:
 //!
 //! ```ignore
-//! // in a shader including "aphyn/standard_bindings.wgsl", created with depth_write: false
+//! // in a shader including "aphyn/frame_bindings.wgsl", created with depth_write: false
 //! let scene = scene_view_depth_load(vec2<u32>(in.position.xy));
 //! let own = view_depth_from_depth(in.position.xy, in.position.z);
 //! color.a *= saturate((scene - own) / 0.5);
@@ -600,7 +600,8 @@
 //! A draw binds group 0 to the globals (uniform at 0, lights at 1, shadow views at 2, shadow atlas at
 //! 3, its comparison sampler at 4, cluster grid at 5, cluster light indices at 6, scene normals at 7 except
 //! for `DepthNormals` passes, which render into them, [`AmbientOcclusionTextureResource`] at 8, [`EnvironmentTextureResource`] at 9 (texture) and 10 (sampler), the SSR uniform at 11, [`SsrTexturesResource`] at 12 to 15, and at 16 [`DepthTextureResource`] when the pass's shader has `depth_write: false` (core then attaches it read-only), else the feature's lazily created 1x1 `Depth32Float` cleared to 0), the material's uniform buffers
-//! at their mapped `(group, binding)`, and every texture input resolved on each draw from the storage of
+//! at their mapped `(group, binding)`, and every texture input whose texture or sampler binding the shader uses (core
+//! reflects only the bindings a shader uses and ignores passed entries its layout lacks) resolved on each draw from the storage of
 //! the template input's kind (`AssetStorageResource<StandardTexture>`, `<StandardTextureArray>` or
 //! `<StandardCubemap>`), bound whole (`layer: None`). A missing asset, or data of another kind than the
 //! input, falls back to the input's `MaterialTextureFallback` texture, array or cubemap of `RenderApiResource`. It draws into the view's target

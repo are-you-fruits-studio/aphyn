@@ -159,7 +159,7 @@ const STANDARD_VALUES: [(&str, MaterialDataValue); 6] = [
     ("reflections", MaterialDataValue::F32(1.0)),
 ];
 
-// binding indices follow `standard_bindings.wgsl`
+// binding indices follow `standard_material_bindings.wgsl`
 const STANDARD_TEXTURES: [(&str, usize, MaterialTextureFallback); 5] = [
     ("color_tex", 1, MaterialTextureFallback::White),
     ("roughness_tex", 3, MaterialTextureFallback::White),

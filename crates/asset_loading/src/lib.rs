@@ -18,7 +18,7 @@
 //!
 //! A shader's `.wgsl` file is a payload, not an asset: only its `.asset` file is loaded. The WGSL
 //! may use `#include` and `#ifdef`-style directives (see `WgslComposer` in `aphyn_render`); an
-//! include path is either an engine part (`aphyn/standard_bindings.wgsl`, ...) or an
+//! include path is either an engine part (`aphyn/frame_bindings.wgsl`, ...) or an
 //! `assets/`-relative file. The built-in shaders and material templates of `aphyn_render_features`
 //! are registered under `aphyn/shaders/...` and `aphyn/templates/...` before assets load, so asset
 //! files can reference those keys.

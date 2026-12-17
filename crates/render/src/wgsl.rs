@@ -11,9 +11,10 @@ pub const SKYBOX_GRADIENT_SHADER_WGSL: &str = include_str!("./assets/wgsl/shader
 const ENGINE_LIBRARIES: &[(&str, &str)] = &[
     ("aphyn/fullscreen.wgsl", include_str!("./assets/wgsl/fullscreen.wgsl")),
     ("aphyn/standard_types.wgsl", include_str!("./assets/wgsl/standard_types.wgsl")),
+    ("aphyn/frame_bindings.wgsl", include_str!("./assets/wgsl/frame_bindings.wgsl")),
     (
-        "aphyn/standard_bindings.wgsl",
-        include_str!("./assets/wgsl/standard_bindings.wgsl"),
+        "aphyn/standard_material_bindings.wgsl",
+        include_str!("./assets/wgsl/standard_material_bindings.wgsl"),
     ),
     ("aphyn/pbr.wgsl", include_str!("./assets/wgsl/pbr.wgsl")),
     ("aphyn/shadows.wgsl", include_str!("./assets/wgsl/shadows.wgsl")),
@@ -300,7 +301,8 @@ mod tests {
     #[test]
     fn custom_shader_with_user_library_is_valid() {
         let library = "fn tint(color: vec4<f32>) -> vec4<f32> {\n    return color * material_data.color;\n}\n";
-        let source = r#"#include "aphyn/standard_bindings.wgsl"
+        let source = r#"#include "aphyn/frame_bindings.wgsl"
+#include "aphyn/standard_material_bindings.wgsl"
 #include "shaders/tint.lib.wgsl"
 
 struct VertexOutput {
@@ -325,7 +327,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         assert_eq!(
             super::wgsl_include_paths(source).collect::<Vec<_>>(),
-            ["aphyn/standard_bindings.wgsl", "shaders/tint.lib.wgsl"],
+            [
+                "aphyn/frame_bindings.wgsl",
+                "aphyn/standard_material_bindings.wgsl",
+                "shaders/tint.lib.wgsl",
+            ],
         );
 
         let mut composer = WgslComposer::with_engine_libraries();

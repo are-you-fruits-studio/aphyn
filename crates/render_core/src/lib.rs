@@ -478,7 +478,11 @@
 //! The `@location` inputs of `fs_main` are checked against the outputs of `vs_main` by location and
 //! naga `TypeInner`; builtins and interpolation are not compared. `create_compute_shader` shares
 //! `reflect_bind_group_layouts` and reads the workgroup size of `cs_main` instead of the stage
-//! interface. Reflection covers every global of the module, not only those an entry point uses.
+//! interface. Like wgpu's automatic layouts, reflection covers only the globals the entry points
+//! (`vs_main` and `fs_main`, or `cs_main`) use: those named by an `Expression::GlobalVariable` in
+//! the entry point or in any function it calls, directly or transitively (`used_globals`). Unused
+//! globals take no binding slot and are not checked, so an unsupported binding type is rejected only
+//! when it is used.
 //!
 //! #### Draws
 //!

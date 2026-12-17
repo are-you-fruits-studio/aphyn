@@ -4,6 +4,7 @@
 
 use std::{
     borrow::Borrow,
+    collections::HashSet,
     ffi::c_void,
     hash::Hash,
     num::NonZeroU64,
@@ -606,13 +607,68 @@ fn vertex_layouts_satisfy_attributes(attributes: &[VertexAttributeEntry], layout
             .all(|&(location, ty)| entries.iter().any(|entry| entry.location == location && entry.ty == ty))
 }
 
-fn reflect_bind_group_layouts(module: &naga::Module) -> Option<GpuBindGroupLayouts> {
+fn used_globals(module: &naga::Module, entry_points: &[&str]) -> HashSet<naga::Handle<naga::GlobalVariable>> {
+    fn collect_calls(block: &naga::Block, calls: &mut Vec<naga::Handle<naga::Function>>) {
+        for statement in block.iter() {
+            match statement {
+                naga::Statement::Block(inner) => collect_calls(inner, calls),
+                naga::Statement::If { accept, reject, .. } => {
+                    collect_calls(accept, calls);
+                    collect_calls(reject, calls);
+                }
+                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|case| collect_calls(&case.body, calls)),
+                naga::Statement::Loop { body, continuing, .. } => {
+                    collect_calls(body, calls);
+                    collect_calls(continuing, calls);
+                }
+                naga::Statement::Call { function, .. } => calls.push(*function),
+                _ => {}
+            }
+        }
+    }
+
+    let mut used = HashSet::new();
+    let mut visited = HashSet::new();
+    let mut pending = Vec::new();
+
+    let mut visit = |function: &naga::Function, pending: &mut Vec<naga::Handle<naga::Function>>| {
+        for (_, expression) in function.expressions.iter() {
+            if let naga::Expression::GlobalVariable(global) = expression {
+                used.insert(*global);
+            }
+        }
+        collect_calls(&function.body, pending);
+    };
+
+    for entry_point in module
+        .entry_points
+        .iter()
+        .filter(|entry_point| entry_points.contains(&entry_point.name.as_str()))
+    {
+        visit(&entry_point.function, &mut pending);
+    }
+
+    while let Some(function) = pending.pop() {
+        if visited.insert(function) {
+            visit(&module.functions[function], &mut pending);
+        }
+    }
+
+    used
+}
+
+fn reflect_bind_group_layouts(module: &naga::Module, entry_points: &[&str]) -> Option<GpuBindGroupLayouts> {
+    let used = used_globals(module, entry_points);
     let mut groups = Vec::<Vec<GpuBindGroupLayoutEntry>>::new();
 
-    for (_, global) in module.global_variables.iter() {
+    for (handle, global) in module.global_variables.iter() {
         let Some(binding) = &global.binding else {
             continue;
         };
+
+        if !used.contains(&handle) {
+            continue;
+        }
 
         let ty = match global.space {
             naga::AddressSpace::Uniform => GpuBindingTy::UniformBuffer,
@@ -1400,7 +1456,7 @@ impl RenderApiInner {
 
     fn create_shader(&self, label: Option<&str>, wgsl: &str, desc: GpuShaderDesc) -> Option<GpuShader> {
         let parsed_module = parse_shader(wgsl)?;
-        let bind_group_layouts = FfiArc::new(reflect_bind_group_layouts(&parsed_module)?);
+        let bind_group_layouts = FfiArc::new(reflect_bind_group_layouts(&parsed_module, &["vs_main", "fs_main"])?);
         let vertex_attributes = reflect_vertex_attributes(&parsed_module)?;
         check_stage_interface(&parsed_module)?;
 
@@ -1434,7 +1490,7 @@ impl RenderApiInner {
 
     fn create_compute_shader(&self, label: Option<&str>, wgsl: &str) -> Option<GpuComputeShader> {
         let parsed_module = parse_shader(wgsl)?;
-        let bind_group_layouts = FfiArc::new(reflect_bind_group_layouts(&parsed_module)?);
+        let bind_group_layouts = FfiArc::new(reflect_bind_group_layouts(&parsed_module, &["cs_main"])?);
         let workgroup_size = reflect_workgroup_size(&parsed_module)?;
         let layout_keys = layout_keys(&bind_group_layouts);
 
@@ -6049,7 +6105,9 @@ mod tests {
         let uniform_shader = api
             .create_shader(
                 None,
-                &COLUMNS_WGSL.replace("@vertex", "@group(0) @binding(0) var<uniform> u: vec4u;\n@vertex"),
+                &COLUMNS_WGSL
+                    .replace("@vertex", "@group(0) @binding(0) var<uniform> u: vec4u;\n@vertex")
+                    .replace("vec4f(1.0);", "vec4f(f32(u.x));"),
                 GpuShaderDesc::default(),
             )
             .unwrap();
@@ -6062,10 +6120,12 @@ mod tests {
         let writable_shader = api
             .create_shader(
                 None,
-                &COLUMNS_WGSL.replace(
-                    "@vertex",
-                    "@group(0) @binding(0) var<storage, read_write> s: array<u32>;\n@vertex",
-                ),
+                &COLUMNS_WGSL
+                    .replace(
+                        "@vertex",
+                        "@group(0) @binding(0) var<storage, read_write> s: array<u32>;\n@vertex",
+                    )
+                    .replace("vec4f(1.0);", "vec4f(1.0 + f32(arrayLength(&s)) * 0.0);"),
                 GpuShaderDesc::default(),
             )
             .unwrap();
@@ -6752,7 +6812,7 @@ mod tests {
             }
         "#;
 
-        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap()).unwrap();
+        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap(), &["vs_main", "fs_main"]).unwrap();
 
         assert_eq!(
             layout_keys(&layouts),
@@ -6808,7 +6868,7 @@ mod tests {
             }
         "#;
 
-        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap()).unwrap();
+        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap(), &["vs_main", "fs_main"]).unwrap();
         let entry = &layouts[1][0];
 
         assert_eq!(entry.binding, 2);
@@ -6834,6 +6894,61 @@ mod tests {
     }
 
     #[test]
+    fn reflects_only_globals_the_entry_points_reach() {
+        let wgsl = r#"
+            @group(0) @binding(0) var<uniform> direct: vec4f;
+            @group(0) @binding(1) var<uniform> unused: vec4f;
+            @group(0) @binding(2) var<storage, read_write> by_void_call: array<vec4f>;
+            @group(1) @binding(0) var<uniform> by_nested_call: vec4f;
+            @group(1) @binding(1) var unsupported_but_unused: texture_3d<f32>;
+            @group(2) @binding(0) var<uniform> other_entry_point: vec4f;
+
+            fn nested() -> vec4f {
+                return by_nested_call;
+            }
+
+            fn with_result() -> vec4f {
+                return nested();
+            }
+
+            fn store() {
+                by_void_call[0] = vec4f(1.0);
+            }
+
+            @vertex
+            fn vs_main() -> @builtin(position) vec4f {
+                return direct;
+            }
+
+            @fragment
+            fn fs_main() -> @location(0) vec4f {
+                if (direct.x > 0.0) {
+                    store();
+                }
+                return with_result();
+            }
+
+            @compute @workgroup_size(1)
+            fn cs_main() {
+                _ = other_entry_point;
+            }
+        "#;
+
+        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap(), &["vs_main", "fs_main"]).unwrap();
+
+        assert_eq!(
+            layout_keys(&layouts),
+            vec![
+                vec![
+                    (0, GpuBindingTy::UniformBuffer),
+                    (2, GpuBindingTy::StorageBuffer { read_only: false }),
+                ],
+                vec![(0, GpuBindingTy::UniformBuffer)],
+            ]
+        );
+    }
+
+    #[test]
     fn reflects_storage_textures() {
         let wgsl = r#"
             @group(0) @binding(0) var a: texture_storage_2d<rgba8unorm, write>;
@@ -6846,7 +6961,7 @@ mod tests {
             }
         "#;
 
-        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap()).unwrap();
+        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap(), &["cs_main"]).unwrap();
         let tys = layouts[0].iter().map(|entry| entry.ty).collect::<Vec<_>>();
 
         assert_eq!(
@@ -6891,7 +7006,11 @@ mod tests {
             "#
             );
 
-            assert_eq!(reflect_bind_group_layouts(&parse_shader(&wgsl).unwrap()), None, "{ty}");
+            assert_eq!(
+                reflect_bind_group_layouts(&parse_shader(&wgsl).unwrap(), &["cs_main"]),
+                None,
+                "{ty}"
+            );
         }
     }
 
@@ -6916,7 +7035,7 @@ mod tests {
             }
         "#;
 
-        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap()).unwrap();
+        let layouts = reflect_bind_group_layouts(&parse_shader(wgsl).unwrap(), &["cs_main"]).unwrap();
         let tys = layouts[0].iter().map(|entry| entry.ty).collect::<Vec<_>>();
         let texture = |sample_kind, dimension| GpuBindingTy::Texture { sample_kind, dimension };
 
@@ -6959,7 +7078,11 @@ mod tests {
             "#
             );
 
-            assert_eq!(reflect_bind_group_layouts(&parse_shader(&wgsl).unwrap()), None, "{ty}");
+            assert_eq!(
+                reflect_bind_group_layouts(&parse_shader(&wgsl).unwrap(), &["cs_main"]),
+                None,
+                "{ty}"
+            );
         }
     }
 
