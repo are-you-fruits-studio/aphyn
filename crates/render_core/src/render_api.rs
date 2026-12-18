@@ -868,6 +868,7 @@ fn create_instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) ->
         None => wgpu::InstanceDescriptor::new_without_display_handle(),
     };
     desc.backends = wgpu::Backends::PRIMARY.with_env();
+    desc.flags = wgpu::InstanceFlags::from_env_or_default();
 
     wgpu::Instance::new(desc)
 }
