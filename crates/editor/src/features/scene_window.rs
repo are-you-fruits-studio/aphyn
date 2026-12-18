@@ -110,7 +110,7 @@ impl Default for SceneCameraResource {
             pitch: 0.0,
             camera: Camera {
                 near: 0.1,
-                far: 1_000.0,
+                far: 100_000.0,
                 projection: CameraProjection::Perspective {
                     fov: 90_f32.to_radians(),
                 },
